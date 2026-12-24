@@ -1588,7 +1588,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <strong>Warna CSV terbatas:</strong> file <code className="font-mono">.csv</code> tidak menyimpan informasi warna teks/font Excel.
             </p>
             <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              Untuk menampilkan warna font asli seperti hijau, kuning, oranye, biru, atau merah sesuai file sumber, impor file <code className="font-mono">.xlsx</code> atau <code className="font-mono">.xls</code> melalui tombol Impor/Ekspor di bilah atas.
+              Untuk menampilkan warna font asli seperti hijau, kuning, oranye, biru, atau merah sesuai file sumber, impor file <code className="font-mono">.xlsx</code>, <code className="font-mono">.xls</code>, atau <code className="font-mono">.ods</code> melalui tombol Impor/Ekspor di bilah atas.
             </p>
             <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
               <span className="text-[11px] text-slate-500 dark:text-slate-400">

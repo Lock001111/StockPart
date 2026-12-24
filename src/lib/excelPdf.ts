@@ -12,6 +12,7 @@ import {
   parseCsvLine,
   parseSaldo,
 } from './codeParser';
+import { getOdsCellColors, parseOdsColorMap } from './odsStyles';
 
 function triggerDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -725,9 +726,11 @@ export async function parseImportFile(
     };
   }
 
-  // .xls, .ods, .xlsm, .tsv import via SheetJS (offline) — Req #24
+  // .xls, .ods, .xlsm, .tsv import via SheetJS (offline) + direct XML style reader for .ods
   if (lower.endsWith('.xls') || lower.endsWith('.ods') || lower.endsWith('.xlsm') || lower.endsWith('.tsv')) {
     const buf = await file.arrayBuffer();
+    const isOds = lower.endsWith('.ods');
+    const odsColorMap = isOds ? parseOdsColorMap(buf) : null;
     const wb = XLSX.read(buf, { type: 'array', cellStyles: true });
     const stockName =
       wb.SheetNames.find((n) => n.toLowerCase().includes('stock')) || wb.SheetNames[0];
@@ -821,12 +824,21 @@ export async function parseImportFile(
         const saldo = parseSaldo(saldoRaw);
         const { lokasi, relocationNote } = extractRelocationNote(lokRaw);
 
-        // Try reading SheetJS font color if present (.xls cellStyles)
+        // Read font & background colors: direct XML map for .ods, SheetJS cellStyles fallback for .xls/.xlsm
+        const namaCol = cNama >= 0 ? cNama : offset + 1;
+        const odsKodeColor = isOds ? getOdsCellColors(odsColorMap, stockName, r, offset) : undefined;
+        const odsNamaColor = isOds ? getOdsCellColors(odsColorMap, stockName, r, namaCol) : undefined;
+
         const cellAddr = XLSX.utils.encode_cell({ r, c: offset });
         const sheetCell = ws[cellAddr] as { s?: { font?: { color?: { rgb?: string } } } } | undefined;
         const rgb = sheetCell?.s?.font?.color?.rgb;
+
+        const fontHex = odsKodeColor?.fontHex || odsNamaColor?.fontHex || rgb;
+        const bgHex = odsKodeColor?.bgHex || odsNamaColor?.bgHex;
+
         const colorKey =
-          matchColorKeyFromFontHex(rgb, colorRules) ||
+          matchColorKeyFromFontHex(fontHex, colorRules) ||
+          matchColorKeyFromHex(bgHex, colorRules) ||
           (saldo !== null && saldo > 0 ? 'available' : 'empty');
 
         if (!machinesMap.has(link.machineCode)) {
