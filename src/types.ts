@@ -272,6 +272,8 @@ export interface MachineDiffItem {
   name: string;
   status: 'added' | 'removed' | 'modified';
   changes?: PartFieldChange[];
+  before?: Machine;
+  after?: Machine;
 }
 
 export interface ImportDiffSummary {

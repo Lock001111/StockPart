@@ -66,6 +66,9 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     machines: Machine[];
   } | null>(null);
   const [overrideChoices, setOverrideChoices] = useState<Record<string, boolean>>({});
+  const [diffFilter, setDiffFilter] = useState<
+    'all' | 'added' | 'modified' | 'removed' | 'machines_added'
+  >('all');
   const [errorMsg, setErrorMsg] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -77,6 +80,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
       setDiffSummary(null);
       setParsedCache(null);
       setOverrideChoices({});
+      setDiffFilter('all');
     }
   }, [open, initialTab]);
 
@@ -545,30 +549,68 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   </div>
 
                   <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    <div className="rounded border border-emerald-200 bg-white p-2.5 dark:border-emerald-900 dark:bg-slate-900">
+                    <button
+                      type="button"
+                      onClick={() => setDiffFilter((f) => (f === 'added' ? 'all' : 'added'))}
+                      title="Klik untuk memfilter detail Part Baru"
+                      className={`rounded border bg-white p-2.5 text-left transition-all dark:bg-slate-900 cursor-pointer ${
+                        diffFilter === 'added'
+                          ? 'border-emerald-500 ring-2 ring-emerald-500/30'
+                          : 'border-emerald-200 hover:border-emerald-400 dark:border-emerald-900'
+                      }`}
+                    >
                       <div className="text-[11px] text-emerald-700 dark:text-emerald-400">Part Baru</div>
                       <div className="font-mono text-lg font-bold text-slate-900 dark:text-slate-100">
                         +{diffSummary.partsAdded.length.toLocaleString('id-ID')}
                       </div>
-                    </div>
-                    <div className="rounded border border-blue-200 bg-white p-2.5 dark:border-blue-900 dark:bg-slate-900">
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDiffFilter((f) => (f === 'modified' ? 'all' : 'modified'))}
+                      title="Klik untuk memfilter detail Part Berubah"
+                      className={`rounded border bg-white p-2.5 text-left transition-all dark:bg-slate-900 cursor-pointer ${
+                        diffFilter === 'modified'
+                          ? 'border-blue-500 ring-2 ring-blue-500/30'
+                          : 'border-blue-200 hover:border-blue-400 dark:border-blue-900'
+                      }`}
+                    >
                       <div className="text-[11px] text-blue-700 dark:text-blue-400">Part Berubah</div>
                       <div className="font-mono text-lg font-bold text-slate-900 dark:text-slate-100">
                         ~{diffSummary.partsModified.length.toLocaleString('id-ID')}
                       </div>
-                    </div>
-                    <div className="rounded border border-red-200 bg-white p-2.5 dark:border-red-900 dark:bg-slate-900">
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDiffFilter((f) => (f === 'removed' ? 'all' : 'removed'))}
+                      title="Klik untuk memfilter detail Part Dihapus / Tidak Ada"
+                      className={`rounded border bg-white p-2.5 text-left transition-all dark:bg-slate-900 cursor-pointer ${
+                        diffFilter === 'removed'
+                          ? 'border-red-500 ring-2 ring-red-500/30'
+                          : 'border-red-200 hover:border-red-400 dark:border-red-900'
+                      }`}
+                    >
                       <div className="text-[11px] text-red-700 dark:text-red-400">Part Dihapus / Tidak Ada</div>
                       <div className="font-mono text-lg font-bold text-slate-900 dark:text-slate-100">
                         -{diffSummary.partsRemoved.length.toLocaleString('id-ID')}
                       </div>
-                    </div>
-                    <div className="rounded border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900">
-                      <div className="text-[11px] text-slate-500">Mesin Baru</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDiffFilter((f) => (f === 'machines_added' ? 'all' : 'machines_added'))
+                      }
+                      title="Klik untuk memfilter detail Mesin Baru"
+                      className={`rounded border bg-white p-2.5 text-left transition-all dark:bg-slate-900 cursor-pointer ${
+                        diffFilter === 'machines_added'
+                          ? 'border-indigo-500 ring-2 ring-indigo-500/30'
+                          : 'border-slate-200 hover:border-slate-400 dark:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">Mesin Baru</div>
                       <div className="font-mono text-lg font-bold text-slate-900 dark:text-slate-100">
                         +{diffSummary.machinesAdded.length.toLocaleString('id-ID')}
                       </div>
-                    </div>
+                    </button>
                   </div>
 
                   {/* Previously Adjusted Invalid Codes Confirmation Panel (#3) */}
@@ -635,39 +677,149 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     </div>
                   )}
 
-                  {/* Detail preview list of changed items */}
-                  {(diffSummary.partsModified.length > 0 || diffSummary.partsAdded.length > 0) && (
-                    <div className="max-h-56 overflow-auto rounded border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
-                      <table className="w-full border-collapse text-[11px]">
-                        <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800">
-                          <tr>
-                            <th className="px-2 py-1.5 text-left">Status</th>
-                            <th className="px-2 py-1.5 text-left">Kode</th>
-                            <th className="px-2 py-1.5 text-left">Nama Barang</th>
-                            <th className="px-2 py-1.5 text-left">Detail Perubahan</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                          {diffSummary.partsAdded.slice(0, 25).map((item) => (
-                            <tr key={`a_${item.kode}`}>
-                              <td className="px-2 py-1 font-medium text-emerald-700 dark:text-emerald-400">Baru</td>
-                              <td className="px-2 py-1 font-mono">{item.kode}</td>
-                              <td className="px-2 py-1">{item.namaBarang || '-'}</td>
-                              <td className="px-2 py-1 text-slate-500">Stok: {item.after?.saldoRaw || '0'}</td>
+                  {/* Detail preview list of all changes (clickable card filter) */}
+                  {(diffSummary.partsRemoved.length > 0 ||
+                    diffSummary.partsAdded.length > 0 ||
+                    diffSummary.partsModified.length > 0 ||
+                    diffSummary.machinesAdded.length > 0) && (
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-600 dark:text-slate-400">
+                          Menampilkan:{' '}
+                          <strong className="text-slate-900 dark:text-slate-100">
+                            {diffFilter === 'all'
+                              ? 'Semua Perubahan'
+                              : diffFilter === 'added'
+                                ? `Part Baru (${diffSummary.partsAdded.length})`
+                                : diffFilter === 'modified'
+                                  ? `Part Berubah (${diffSummary.partsModified.length})`
+                                  : diffFilter === 'removed'
+                                    ? `Part Dihapus / Tidak Ada (${diffSummary.partsRemoved.length})`
+                                    : `Mesin Baru (${diffSummary.machinesAdded.length})`}
+                          </strong>
+                        </span>
+                        {diffFilter !== 'all' && (
+                          <button
+                            type="button"
+                            onClick={() => setDiffFilter('all')}
+                            className="text-blue-700 hover:underline dark:text-blue-300 cursor-pointer"
+                          >
+                            Tampilkan semua
+                          </button>
+                        )}
+                      </div>
+                      <div className="max-h-64 overflow-auto rounded border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+                        <table className="w-full border-collapse text-[11px]">
+                          <thead className="sticky top-0 z-10 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                            <tr>
+                              <th className="w-24 px-2 py-1.5 text-left font-semibold">Status</th>
+                              <th className="w-32 px-2 py-1.5 text-left font-semibold">Kode</th>
+                              <th className="px-2 py-1.5 text-left font-semibold">Nama Barang / Mesin</th>
+                              <th className="px-2 py-1.5 text-left font-semibold">Detail</th>
                             </tr>
-                          ))}
-                          {diffSummary.partsModified.slice(0, 40).map((item) => (
-                            <tr key={`m_${item.kode}`}>
-                              <td className="px-2 py-1 font-medium text-blue-700 dark:text-blue-400">Ubah</td>
-                              <td className="px-2 py-1 font-mono">{item.kode}</td>
-                              <td className="px-2 py-1">{item.namaBarang || '-'}</td>
-                              <td className="px-2 py-1 text-slate-600 dark:text-slate-300">
-                                {(item.changes || []).map((c) => `${c.field}: ${c.before} → ${c.after}`).join(' · ')}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                            {(diffFilter === 'all' || diffFilter === 'removed') &&
+                              diffSummary.partsRemoved.slice(0, 200).map((item) => (
+                                <tr
+                                  key={`r_${item.kode}`}
+                                  className="bg-red-50/40 dark:bg-red-950/15"
+                                >
+                                  <td className="px-2 py-1.5 font-semibold text-red-700 dark:text-red-400">
+                                    Dihapus
+                                  </td>
+                                  <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100">
+                                    {item.kode}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">
+                                    {item.namaBarang || '-'}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-slate-600 dark:text-slate-300">
+                                    Mesin: <strong className="font-mono">{item.before?.machineCode || '-'}</strong>
+                                    {' · '}Stok: <strong className="font-mono">{item.before?.saldoRaw || (item.before?.saldo ?? '0')}</strong>
+                                    {item.before?.satuan ? ` ${item.before.satuan}` : ''}
+                                    {item.before?.lokasi ? ` · Rak: ${item.before.lokasi}` : ''}
+                                    {item.before?.notes?.length
+                                      ? ` · ${item.before.notes.length} catatan`
+                                      : ''}
+                                  </td>
+                                </tr>
+                              ))}
+                            {(diffFilter === 'all' || diffFilter === 'added') &&
+                              diffSummary.partsAdded.slice(0, 200).map((item) => (
+                                <tr
+                                  key={`a_${item.kode}`}
+                                  className="bg-emerald-50/30 dark:bg-emerald-950/10"
+                                >
+                                  <td className="px-2 py-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                                    Part Baru
+                                  </td>
+                                  <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100">
+                                    {item.kode}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">
+                                    {item.namaBarang || '-'}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-slate-600 dark:text-slate-300">
+                                    Mesin: <strong className="font-mono">{item.after?.machineCode || '-'}</strong>
+                                    {' · '}Stok: <strong className="font-mono">{item.after?.saldoRaw || (item.after?.saldo ?? '0')}</strong>
+                                    {item.after?.satuan ? ` ${item.after.satuan}` : ''}
+                                    {item.after?.lokasi ? ` · Rak: ${item.after.lokasi}` : ''}
+                                  </td>
+                                </tr>
+                              ))}
+                            {(diffFilter === 'all' || diffFilter === 'machines_added') &&
+                              diffSummary.machinesAdded.slice(0, 200).map((item) => (
+                                <tr
+                                  key={`ma_${item.code}`}
+                                  className="bg-indigo-50/40 dark:bg-indigo-950/15"
+                                >
+                                  <td className="px-2 py-1.5 font-semibold text-indigo-700 dark:text-indigo-400">
+                                    Mesin Baru
+                                  </td>
+                                  <td className="px-2 py-1.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                    {item.code}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">
+                                    {item.name || '-'}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-slate-600 dark:text-slate-300">
+                                    Kategori: <strong>{item.after?.category || '-'}</strong>
+                                    {item.after?.location ? ` · Gedung: ${item.after.location}` : ''}
+                                  </td>
+                                </tr>
+                              ))}
+                            {(diffFilter === 'all' || diffFilter === 'modified') &&
+                              diffSummary.partsModified.slice(0, 200).map((item) => (
+                                <tr key={`m_${item.kode}`}>
+                                  <td className="px-2 py-1.5 font-semibold text-blue-700 dark:text-blue-400">
+                                    Ubah
+                                  </td>
+                                  <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100">
+                                    {item.kode}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">
+                                    {item.namaBarang || '-'}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-slate-600 dark:text-slate-300">
+                                    {(item.changes || [])
+                                      .map((c) => `${c.field}: ${c.before} → ${c.after}`)
+                                      .join(' · ')}
+                                  </td>
+                                </tr>
+                              ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      {((diffFilter === 'removed' && diffSummary.partsRemoved.length === 0) ||
+                        (diffFilter === 'added' && diffSummary.partsAdded.length === 0) ||
+                        (diffFilter === 'modified' && diffSummary.partsModified.length === 0) ||
+                        (diffFilter === 'machines_added' &&
+                          diffSummary.machinesAdded.length === 0)) && (
+                        <p className="py-2 text-center text-[11px] italic text-slate-500">
+                          Tidak ada item pada kategori ini.
+                        </p>
+                      )}
                     </div>
                   )}
 

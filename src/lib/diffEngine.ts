@@ -198,7 +198,7 @@ export function computeImportDiff(params: {
   for (const inc of incomingMachines) {
     const ex = curMachMap.get(inc.code);
     if (!ex) {
-      machinesAdded.push({ code: inc.code, name: inc.name, status: 'added' });
+      machinesAdded.push({ code: inc.code, name: inc.name, status: 'added', after: inc });
       mergedMachines.push(inc);
     } else {
       const candidate: Machine =
@@ -213,7 +213,14 @@ export function computeImportDiff(params: {
           : inc;
       const ch = compareMachineFields(ex, candidate);
       if (ch.length > 0) {
-        machinesModified.push({ code: candidate.code, name: candidate.name, status: 'modified', changes: ch });
+        machinesModified.push({
+          code: candidate.code,
+          name: candidate.name,
+          status: 'modified',
+          changes: ch,
+          before: ex,
+          after: candidate,
+        });
       }
       mergedMachines.push(candidate);
     }
@@ -224,7 +231,7 @@ export function computeImportDiff(params: {
       if (mode === 'update') {
         mergedMachines.push(cur);
       } else {
-        machinesRemoved.push({ code: cur.code, name: cur.name, status: 'removed' });
+        machinesRemoved.push({ code: cur.code, name: cur.name, status: 'removed', before: cur });
       }
     }
   }
