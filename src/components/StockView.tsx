@@ -14,6 +14,7 @@ import {
   Filter,
   Hash,
   MessageSquarePlus,
+  PackageCheck,
   Pencil,
   Pin,
   PinOff,
@@ -308,6 +309,7 @@ export const StockView: React.FC<StockViewProps> = ({
 
   const hasAnyFilter =
     searchOptions.query.trim() !== '' ||
+    !!searchOptions.inStockOnly ||
     Object.values(searchOptions.columnFilters).some((v) => v.trim() !== '');
 
   const setColFilter = (key: keyof SearchOptions['columnFilters'], value: string) => {
@@ -319,6 +321,7 @@ export const StockView: React.FC<StockViewProps> = ({
   const resetFilters = () => {
     onChangeSearchOptions({
       query: '',
+      inStockOnly: false,
       columnFilters: { ...EMPTY_COLUMN_FILTERS },
     });
   };
@@ -486,6 +489,25 @@ export const StockView: React.FC<StockViewProps> = ({
               })}
             </div>
 
+            <button
+              type="button"
+              onClick={() => onChangeSearchOptions({ inStockOnly: !searchOptions.inStockOnly })}
+              aria-pressed={!!searchOptions.inStockOnly}
+              title={
+                searchOptions.inStockOnly
+                  ? 'Filter saldo aktif: hanya menampilkan part dengan saldo > 0 (klik untuk tampilkan semua)'
+                  : 'Tampilkan hanya sparepart yang memiliki saldo (> 0)'
+              }
+              className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                searchOptions.inStockOnly
+                  ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700 dark:border-emerald-500 dark:bg-emerald-500'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              <PackageCheck className="h-3.5 w-3.5" />
+              <span>Ada Saldo</span>
+            </button>
+
             <div className="flex items-center gap-0.5">
               <IconBtn
                 size="sm"
@@ -603,6 +625,20 @@ export const StockView: React.FC<StockViewProps> = ({
                   title="Klik untuk menghapus filter lokasi rak"
                 >
                   Rak {searchOptions.columnFilters.lokasi}
+                  <X className="h-3 w-3" />
+                </button>
+              </>
+            )}
+            {searchOptions.inStockOnly && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => onChangeSearchOptions({ inStockOnly: false })}
+                  className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline dark:text-emerald-300 cursor-pointer"
+                  title="Klik untuk menampilkan semua saldo termasuk 0"
+                >
+                  Saldo &gt; 0
                   <X className="h-3 w-3" />
                 </button>
               </>

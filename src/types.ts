@@ -140,6 +140,7 @@ export interface SearchOptions {
   includeHashtags: boolean;
   includeNotes: boolean;
   activePartTypeId: string; // Used to interpret Defined Search dimension order
+  inStockOnly?: boolean;
   columnFilters: ColumnFilters;
 }
 
@@ -224,6 +225,7 @@ export interface AppSettings {
   warehouseLayout: WarehouseLayout;
   dimensionTypes: PartDimensionType[];
   defaultPageSize: number;
+  defaultMatchMode?: SmartMatchMode;
   showColumnFilters: boolean;
   pinSearchToolbar?: boolean;
   autoBackup: AutoBackupSettings;

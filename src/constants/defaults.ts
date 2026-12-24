@@ -345,7 +345,7 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
     id: 'oil_seal',
     name: 'Oil Seal',
     template: 'oil_seal',
-    keywords: ['oil seal', 'oilseal', 'tc seal', 'shaft seal', 'seal'],
+    keywords: ['oil seal', 'oilseal', 'tc seal', 'shaft seal'],
     params: [
       { key: 'ID', label: 'Diameter Dalam / As (ID)', shortLabel: 'ID', unit: 'mm', role: 'id' },
       { key: 'OD', label: 'Diameter Luar / Rumah (OD)', shortLabel: 'OD', unit: 'mm', role: 'od' },
@@ -361,7 +361,7 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
     id: 'bearing',
     name: 'Bearing (Bola Radial)',
     template: 'bearing',
-    keywords: ['bearing', 'laher', 'ball bearing', '600', '620', '630'],
+    keywords: ['bearing', 'laher', 'ball bearing'],
     params: [
       { key: 'ID', label: 'Bore / Diameter Dalam (d)', shortLabel: 'ID', unit: 'mm', role: 'id' },
       { key: 'OD', label: 'Diameter Luar (D)', shortLabel: 'OD', unit: 'mm', role: 'od' },
@@ -403,6 +403,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   warehouseLayout: DEFAULT_WAREHOUSE_LAYOUT,
   dimensionTypes: DEFAULT_DIMENSION_TYPES,
   defaultPageSize: 50,
+  defaultMatchMode: 'or',
   showColumnFilters: true,
   pinSearchToolbar: true,
   autoBackup: DEFAULT_AUTO_BACKUP,

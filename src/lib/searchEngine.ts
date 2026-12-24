@@ -93,7 +93,10 @@ function compactKey(s: string): string {
   return normalizeDashes(s).toLowerCase().replace(/[\s\-_]+/g, '');
 }
 
-/** Build alias matchers so searching "oring" matches "o-ring", "o ring", "oring", etc. */
+/**
+ * Build alias matchers so spelling variants ("oring", "o-ring", "o ring") match each other
+ * without collapsing distinct words (like "oil seal" -> "seal") in strict AND searches.
+ */
 function buildAliasGroupLookup(dimensionTypes?: PartDimensionType[]): {
   byCompact: Map<string, string[]>;
   phrases: { phrase: string; compact: string; aliases: string[] }[];
@@ -111,16 +114,27 @@ function buildAliasGroupLookup(dimensionTypes?: PartDimensionType[]): {
       ),
     );
     if (cleanAliases.length < 2) continue;
+    // Bucket ONLY spelling equivalents sharing the same compactKey (e.g. "o-ring", "oring", "o ring")
+    const buckets = new Map<string, string[]>();
     for (const al of cleanAliases) {
       const ck = compactKey(al);
-      if (ck.length >= 2) {
-        const existing = byCompact.get(ck) || [];
-        for (const other of cleanAliases) {
-          if (!existing.includes(other)) existing.push(other);
-        }
+      if (ck.length < 2) continue;
+      const list = buckets.get(ck) || [];
+      if (!list.includes(al)) list.push(al);
+      buckets.set(ck, list);
+    }
+
+    for (const [ck, variants] of buckets.entries()) {
+      const existing = byCompact.get(ck) || [];
+      for (const v of variants) {
+        if (!existing.includes(v)) existing.push(v);
+      }
+      if (existing.length > 0) {
         byCompact.set(ck, existing);
-        if (al.includes(' ') || al.includes('-')) {
-          phrases.push({ phrase: al, compact: ck, aliases: cleanAliases });
+      }
+      for (const v of variants) {
+        if ((v.includes(' ') || v.includes('-')) && variants.length >= 2) {
+          phrases.push({ phrase: v, compact: ck, aliases: existing });
         }
       }
     }
@@ -129,26 +143,29 @@ function buildAliasGroupLookup(dimensionTypes?: PartDimensionType[]): {
   return { byCompact, phrases };
 }
 
-/** Expand Smart Search query into token groups (each group matches if ANY alias hits) */
+/** Expand Smart Search query into token groups (each group matches if ANY spelling variant hits) */
 function tokenizeSmartQueryWithAliases(
   qNorm: string,
   qCanonical: string,
+  matchMode: SearchOptions['matchMode'],
   lookup: ReturnType<typeof buildAliasGroupLookup>,
 ): { variants: string[] }[] {
   let working = qCanonical;
   const groups: { variants: string[] }[] = [];
 
-  // 1. Extract multi-word / hyphenated alias phrases first (e.g. "o ring", "o-ring", "lip seal")
+  // 1. Extract spelling-equivalent multi-word phrases (e.g. "o ring", "o-ring" -> ['o-ring','oring','o ring'])
+  // In strict AND mode, only collapse phrases that have multiple spelling variants (same compact key).
   for (const item of lookup.phrases) {
+    if (matchMode === 'and' && item.aliases.length < 2) continue;
     const escaped = item.phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`(^|\\s)#?${escaped}(?=\\s|$)`, 'gi');
     if (re.test(working)) {
-      groups.push({ variants: item.aliases });
+      groups.push({ variants: Array.from(new Set([...item.aliases, item.compact])) });
       working = working.replace(re, ' ');
     }
   }
 
-  // 2. Process remaining tokens
+  // 2. Process remaining tokens individually
   const rawTokens = working
     .split(/\s+/)
     .map((t) => t.replace(/^#/, '').trim())
@@ -157,10 +174,9 @@ function tokenizeSmartQueryWithAliases(
   for (const tok of rawTokens) {
     const ck = compactKey(tok);
     const aliasList = lookup.byCompact.get(ck);
-    if (aliasList && aliasList.length > 0) {
-      groups.push({ variants: aliasList });
+    if (aliasList && aliasList.length > 1) {
+      groups.push({ variants: Array.from(new Set([...aliasList, ck])) });
     } else {
-      // Also support hyphen-stripped variant for single tokens
       const rawHasHyphen = qNorm.includes(tok) ? tok : '';
       groups.push({ variants: rawHasHyphen && rawHasHyphen !== ck ? [tok, ck] : [tok] });
     }
@@ -231,13 +247,19 @@ export function filterAndSortParts(
   const aliasLookup = buildAliasGroupLookup(dimensionTypes);
   const smartTokenGroups =
     engineMode === 'smart' && hasGlobalQ
-      ? tokenizeSmartQueryWithAliases(qNorm, qCanonical, aliasLookup)
+      ? tokenizeSmartQueryWithAliases(qNorm, qCanonical, matchMode, aliasLookup)
       : [];
 
   const matched: SparePart[] = [];
 
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
+
+    // 0. Quick filter: only parts with saldo > 0
+    if (options.inStockOnly && !(part.saldo !== null && part.saldo > 0)) {
+      continue;
+    }
+
     const machine = machineMap.get(part.machineCode);
 
     // 1. In-field column filters (always exact substring AND)
@@ -330,7 +352,7 @@ export function filterAndSortParts(
           if (!rawBlob.includes(qNorm) && !canBlob.includes(qCanonical)) continue;
         }
       } else {
-        // SMART SEARCH: flexible order, alias expansion, dimension normalization, selectable match mode
+        // SMART SEARCH: flexible order, spelling-variant expansion, dimension normalization, selectable match mode
         if (matchMode === 'exact') {
           const exactHit = rawBlob.includes(qNorm) || canBlob.includes(qCanonical);
           if (!exactHit) continue;
@@ -343,6 +365,7 @@ export function filterAndSortParts(
             }
           }
           const totalGroups = smartTokenGroups.length;
+          if (totalGroups === 0) continue;
           if (matchMode === 'and' && hitCount !== totalGroups) continue;
           if (matchMode === 'or' && hitCount === 0) continue;
           if (matchMode === 'min2' && hitCount < Math.min(2, totalGroups)) continue;

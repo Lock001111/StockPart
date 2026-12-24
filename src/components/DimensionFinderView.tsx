@@ -25,6 +25,13 @@ import type {
 import { IconBtn } from './IconBtn';
 import { Part3DViewer } from './Part3DViewer';
 
+export interface DimensionViewState {
+  quickQuery: string;
+  matchedTypeId: string | null;
+  inputs: Record<string, string>;
+  showNearby: boolean;
+}
+
 interface DimensionFinderViewProps {
   dimensionTypes: PartDimensionType[];
   savedRefs: SavedDimensionRef[];
@@ -32,6 +39,8 @@ interface DimensionFinderViewProps {
   machineMap: Map<string, Machine>;
   isDark: boolean;
   isOnline: boolean;
+  persistedState?: DimensionViewState;
+  onStateChange?: (next: DimensionViewState) => void;
   onSaveRef: (ref: SavedDimensionRef) => void;
   onDeleteRef: (id: string) => void;
   onUpdateDimensionTypes: (next: PartDimensionType[]) => void;
@@ -49,6 +58,8 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   machineMap,
   isDark,
   isOnline,
+  persistedState,
+  onStateChange,
   onSaveRef,
   onDeleteRef,
   onUpdateDimensionTypes,
@@ -60,15 +71,23 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   // Only set when user types keywords matching a registered part type or loads a saved ref (#10)
-  const [matchedTypeId, setMatchedTypeId] = useState<string | null>(null);
+  const [matchedTypeId, setMatchedTypeId] = useState<string | null>(
+    persistedState?.matchedTypeId ?? null,
+  );
   const activeType = useMemo(
     () => (matchedTypeId ? dimensionTypes.find((d) => d.id === matchedTypeId) || null : null),
     [dimensionTypes, matchedTypeId],
   );
   // Unified smart dimension search input (#10, #19)
-  const [quickQuery, setQuickQuery] = useState('');
+  const [quickQuery, setQuickQuery] = useState(persistedState?.quickQuery ?? '');
   const lastEscRef = useRef<number>(0);
-  const [inputs, setInputs] = useState<Record<string, string>>({});
+  const [inputs, setInputs] = useState<Record<string, string>>(persistedState?.inputs ?? {});
+  const [showNearby, setShowNearby] = useState<boolean>(persistedState?.showNearby ?? false);
+
+  // Sync Dimensi state upward so switching main menu tabs does not reset it
+  useEffect(() => {
+    onStateChange?.({ quickQuery, matchedTypeId, inputs, showNearby });
+  }, [quickQuery, matchedTypeId, inputs, showNearby, onStateChange]);
 
   // Restore scroll position when returning via Back button (#6)
   useEffect(() => {
@@ -176,15 +195,15 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     );
   };
 
-  // Switch which parameter is auto-calculated (or None) (#11)
+  // Switch which parameter is auto-calculated (or None) — reset ALL parameters to empty
   const handleChangeAutoParam = (val: string) => {
     if (!activeType) return;
+    setInputs({});
     if (val === '__none__') {
       updateActiveType({ autoCalcMode: 'none', autoParamKey: null });
       return;
     }
     updateActiveType({ autoCalcMode: 'torus', autoParamKey: val });
-    setInputs((prev) => ({ ...prev, [val]: '' }));
   };
 
   // Compute values respecting activeType.autoCalcMode & activeType.autoParamKey
@@ -335,6 +354,98 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       dimensionTypes,
     );
   }, [areParamsComplete, effectiveMatchQuery, activeType, parts, machineMap, dimensionTypes]);
+
+  // Closest/approximate size recommendations (enabled via checkbox toggle)
+  const nearbyMatches = useMemo(() => {
+    if (!showNearby || !areParamsComplete || effectiveOrder.length === 0) return [];
+    const targetNums = effectiveOrder.map((k) => {
+      if (autoTargetKey && k === autoTargetKey) return computed.values[k] ?? 0;
+      return parsePositive(inputs[k]) ?? 0;
+    });
+    if (targetNums.some((n) => !Number.isFinite(n) || n <= 0)) return [];
+
+    const exactIds = new Set(liveMatches.map((p) => p.id));
+    const kwList = activeType
+      ? activeType.keywords
+          .map((kw) => kw.trim().toLowerCase())
+          .filter((kw) => kw.length >= 2)
+      : [];
+
+    const labels = effectiveOrder.map((k) => {
+      const def = displayedParams.find((p) => p.key === k);
+      return def?.shortLabel || k;
+    });
+
+    const formatSignedDiff = (val: number) => {
+      const rounded = Number(val.toFixed(2));
+      if (Math.abs(rounded) < 1e-6) return '0';
+      return rounded > 0 ? `+${rounded}` : `${rounded}`;
+    };
+
+    const candidates: {
+      part: SparePart;
+      tupleLabel: string;
+      diffLabel: string;
+      score: number;
+      sameType: boolean;
+    }[] = [];
+
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (exactIds.has(p.id) || !p.namaBarang) continue;
+      const tuples = extractDimensionTuples(p.namaBarang);
+      if (tuples.length === 0) continue;
+
+      let bestScore = Infinity;
+      let bestNums: number[] | null = null;
+      for (const tup of tuples) {
+        const nums = tup.split('x').map((x) => Number.parseFloat(x));
+        if (nums.length !== targetNums.length) continue;
+        if (nums.some((n) => !Number.isFinite(n) || n <= 0)) continue;
+        let score = 0;
+        for (let j = 0; j < nums.length; j++) {
+          score += Math.abs(nums[j] - targetNums[j]);
+        }
+        if (score > 0 && score < bestScore) {
+          bestScore = score;
+          bestNums = nums;
+        }
+      }
+      if (!bestNums) continue;
+
+      const lowerName = p.namaBarang.toLowerCase();
+      const compactName = lowerName.replace(/[\s\-_]+/g, '');
+      const sameType =
+        kwList.length > 0 &&
+        kwList.some((kw) => lowerName.includes(kw) || compactName.includes(kw.replace(/[\s\-_]+/g, '')));
+
+      candidates.push({
+        part: p,
+        tupleLabel: bestNums.join(' × '),
+        diffLabel: bestNums.map((n, j) => `${labels[j]} ${formatSignedDiff(n - targetNums[j])}`).join(', '),
+        score: bestScore,
+        sameType,
+      });
+    }
+
+    candidates.sort((a, b) => {
+      if (kwList.length > 0 && a.sameType !== b.sameType) return a.sameType ? -1 : 1;
+      return a.score - b.score;
+    });
+
+    return candidates.slice(0, 10);
+  }, [
+    showNearby,
+    areParamsComplete,
+    effectiveOrder,
+    autoTargetKey,
+    computed.values,
+    inputs,
+    liveMatches,
+    activeType,
+    displayedParams,
+    parts,
+  ]);
 
   const saveCurrentOffline = (source: 'manual' | 'online-auto') => {
     if (!activeType) return;
@@ -665,6 +776,22 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
+            <label
+              className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+                showNearby
+                  ? 'border-amber-500 bg-amber-50 text-amber-800 dark:border-amber-600 dark:bg-amber-950/50 dark:text-amber-200'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+              title="Tampilkan daftar part dengan ukuran mendekati parameter yang diisi"
+            >
+              <input
+                type="checkbox"
+                checked={showNearby}
+                onChange={(e) => setShowNearby(e.target.checked)}
+                className="h-3.5 w-3.5 accent-amber-600"
+              />
+              <span>Rekomendasi ukuran terdekat</span>
+            </label>
             <button
               type="button"
               disabled={!areParamsComplete || !queryTuple}
@@ -791,6 +918,79 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   Menampilkan 10 dari {liveMatches.length} hasil. Gunakan tombol di atas untuk melihat semuanya di Stok.
                 </div>
               )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Approximate / Closest Size Recommendations Panel */}
+      {showNearby && areParamsComplete && (
+        <div className="rounded-lg border border-amber-200 bg-white p-3.5 dark:border-amber-900/60 dark:bg-slate-900">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              Rekomendasi Ukuran Terdekat ({nearbyMatches.length})
+            </div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Diurutkan berdasarkan selisih ukuran terkecil (mm)
+            </span>
+          </div>
+          {nearbyMatches.length === 0 ? (
+            <p className="py-2 text-xs italic text-slate-500 dark:text-slate-400">
+              Tidak ditemukan sparepart lain dengan susunan jumlah parameter yang sama untuk dibandingkan.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-[11px]">
+                <thead className="border-b border-slate-200 bg-amber-50/70 text-slate-700 dark:border-slate-800 dark:bg-amber-950/30 dark:text-slate-300">
+                  <tr>
+                    <th className="px-2 py-1.5 font-semibold">Mesin</th>
+                    <th className="px-2 py-1.5 font-semibold">Kode</th>
+                    <th className="px-2 py-1.5 font-semibold">Nama Barang</th>
+                    <th className="px-2 py-1.5 font-semibold">Ukuran</th>
+                    <th className="px-2 py-1.5 font-semibold">Selisih</th>
+                    <th className="px-2 py-1.5 text-right font-semibold">Saldo</th>
+                    <th className="px-2 py-1.5 font-semibold">Lokasi Rak</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {nearbyMatches.map(({ part: p, tupleLabel, diffLabel }) => (
+                    <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-2 py-1.5 font-mono font-semibold text-slate-700 dark:text-slate-300">
+                        {p.machineCode}
+                      </td>
+                      <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100">
+                        {extractDisplayPartCode(p.kode)}
+                      </td>
+                      <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">
+                        {p.namaBarang || '-'}
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-1.5 font-mono text-slate-800 dark:text-slate-200">
+                        {tupleLabel}
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-1.5 font-mono text-amber-700 dark:text-amber-300">
+                        {diffLabel}
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono font-semibold tabular-nums">
+                        {formatSaldoId(p.saldo, p.saldoRaw)} {p.satuan}
+                      </td>
+                      <td className="px-2 py-1.5 font-mono">
+                        {p.lokasi && onCheckLocation ? (
+                          <button
+                            type="button"
+                            onClick={() => onCheckLocation(p)}
+                            className="inline-flex items-center gap-1 text-blue-700 hover:underline dark:text-blue-300 cursor-pointer"
+                          >
+                            <MapPin className="h-3 w-3" />
+                            {p.lokasi}
+                          </button>
+                        ) : (
+                          p.lokasi || '-'
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>

@@ -21,7 +21,7 @@ import {
   SEED_VERSION,
   SETTINGS_VERSION,
 } from './constants/defaults';
-import { DimensionFinderView } from './components/DimensionFinderView';
+import { DimensionFinderView, type DimensionViewState } from './components/DimensionFinderView';
 import { IconBtn } from './components/IconBtn';
 import { ImportExportModal } from './components/ImportExportModal';
 import { MachinesView } from './components/MachinesView';
@@ -175,22 +175,29 @@ export default function App() {
   const [loadError, setLoadError] = useState('');
   const [editMode, setEditMode] = useState(false);
 
-  // Search, sort, pagination — default matchMode is OR (#5)
-  const [searchOptions, setSearchOptions] = useState<SearchOptions>({
+  // Search, sort, pagination — default matchMode comes from Setting (default: 'or')
+  const [searchOptions, setSearchOptions] = useState<SearchOptions>(() => ({
     query: '',
     engineMode: 'smart',
-    matchMode: 'or',
+    matchMode: settings.defaultMatchMode || 'or',
+    inStockOnly: false,
     includeHashtags: true,
     includeNotes: true,
     activePartTypeId: settings.dimensionTypes[0]?.id || 'lip_seal',
     columnFilters: { ...EMPTY_COLUMN_FILTERS },
-  });
+  }));
   const deferredSearchOptions = useDeferredValue(searchOptions);
   const [sortField, setSortField] = useState<SortField>('kode');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [pageSize, setPageSize] = useState<number>(settings.defaultPageSize || 50);
   const [page, setPage] = useState<number>(1);
   const [machineInitialSearch, setMachineInitialSearch] = useState('');
+  const [dimViewState, setDimViewState] = useState<DimensionViewState>({
+    quickQuery: '',
+    matchedTypeId: null,
+    inputs: {},
+    showNearby: false,
+  });
 
   // Universal Back Stack preserving source filters/state + scroll position (#6, #17)
   const [navStack, setNavStack] = useState<NavSnapshot[]>([]);
@@ -341,11 +348,13 @@ export default function App() {
       q: searchOptions.query.trim(),
       m: searchOptions.engineMode,
       op: searchOptions.matchMode,
+      st: !!searchOptions.inStockOnly,
       f: searchOptions.columnFilters,
     });
     if (key === lastLoggedQueryRef.current) return;
     const hasFilter =
       searchOptions.query.trim() !== '' ||
+      !!searchOptions.inStockOnly ||
       Object.values(searchOptions.columnFilters).some((v) => v.trim() !== '');
     if (!hasFilter) {
       lastLoggedQueryRef.current = key;
@@ -359,6 +368,7 @@ export default function App() {
         .join(', ');
       const partsDesc = [
         searchOptions.query.trim() ? `"${searchOptions.query.trim()}"` : '',
+        searchOptions.inStockOnly ? 'saldo>0' : '',
         activeCols ? `filter(${activeCols})` : '',
       ]
         .filter(Boolean)
@@ -735,33 +745,17 @@ export default function App() {
     });
   }, [logActivity]);
 
-  // Main nav click resets filters/search, scroll & clears back stack (#5, #17)
+  // Main nav click switches views while preserving all filters, search, Dimensi state & scroll positions
   const handleMainNavClick = useCallback(
     (target: AppView) => {
       if (target !== view) {
         logActivity('navigation', 'Pindah Menu', `${VIEW_LABELS[view]} → ${VIEW_LABELS[target]}`);
       }
-      setNavStack([]);
       setView(target);
-      setSearchOptions({
-        query: '',
-        engineMode: 'smart',
-        matchMode: 'or',
-        includeHashtags: true,
-        includeNotes: true,
-        activePartTypeId: settings.dimensionTypes[0]?.id || 'lip_seal',
-        columnFilters: { ...EMPTY_COLUMN_FILTERS },
-      });
-      setSortField('kode');
-      setSortDir('asc');
-      setPage(1);
-      setMachineInitialSearch('');
-      setWarehouseTargetPart(null);
-      setWarehouseTargetMachineCode(null);
-      scrollTopByViewRef.current[target] = 0;
-      setRestoredScrolls((cur) => ({ ...cur, [target]: 0 }));
+      const savedScroll = scrollTopByViewRef.current[target] || 0;
+      setRestoredScrolls((cur) => ({ ...cur, [target]: savedScroll }));
     },
-    [settings.dimensionTypes, view, logActivity],
+    [view, logActivity],
   );
 
   const currentBackEntry = navStack.length > 0 ? navStack[navStack.length - 1] : null;
@@ -1311,6 +1305,8 @@ export default function App() {
             machineMap={machineMap}
             isDark={isDark}
             isOnline={pwa.isOnline}
+            persistedState={dimViewState}
+            onStateChange={setDimViewState}
             initialScrollTop={restoredScrolls.dimensions}
             onScrollTopChange={(top) => {
               scrollTopByViewRef.current.dimensions = top;
@@ -1358,6 +1354,12 @@ export default function App() {
             pwaState={pwa}
             onUpdateSettings={(patch) => {
               handleUpdateSettings(patch);
+              if (patch.defaultMatchMode) {
+                setSearchOptions((prev) => ({
+                  ...prev,
+                  matchMode: patch.defaultMatchMode!,
+                }));
+              }
               const keys = Object.keys(patch).join(', ');
               logActivity('settings', 'Ubah Setting', `Parameter diperbarui: ${keys}`);
             }}
