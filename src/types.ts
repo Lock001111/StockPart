@@ -199,6 +199,25 @@ export interface ImportOverrideMatch {
   apply: boolean;
 }
 
+export type ActivityLogCategory =
+  | 'crud'
+  | 'search'
+  | 'import_export'
+  | 'backup'
+  | 'sync'
+  | 'settings'
+  | 'navigation'
+  | 'system';
+
+export interface ActivityLogEntry {
+  id: string;
+  timestamp: string;
+  category: ActivityLogCategory;
+  action: string;
+  summary: string;
+  details?: string;
+}
+
 export interface AppSettings {
   themeMode: ThemeMode;
   colorRules: ColorRule[];
@@ -206,6 +225,7 @@ export interface AppSettings {
   dimensionTypes: PartDimensionType[];
   defaultPageSize: number;
   showColumnFilters: boolean;
+  pinSearchToolbar?: boolean;
   autoBackup: AutoBackupSettings;
 }
 

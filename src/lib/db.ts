@@ -1,7 +1,15 @@
-import type { AppMeta, BackupSnapshot, Machine, PartOverride, SavedDimensionRef, SparePart } from '../types';
+import type {
+  ActivityLogEntry,
+  AppMeta,
+  BackupSnapshot,
+  Machine,
+  PartOverride,
+  SavedDimensionRef,
+  SparePart,
+} from '../types';
 
 const DB_NAME = 'gudangpart_offline_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORE_PARTS = 'parts';
 const STORE_MACHINES = 'machines';
@@ -9,6 +17,7 @@ const STORE_DIM_REFS = 'dimensionRefs';
 const STORE_META = 'meta';
 const STORE_OVERRIDES = 'partOverrides';
 const STORE_BACKUPS = 'autoBackups';
+const STORE_LOGS = 'activityLogs';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -37,6 +46,10 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_BACKUPS)) {
         db.createObjectStore(STORE_BACKUPS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_LOGS)) {
+        const s = db.createObjectStore(STORE_LOGS, { keyPath: 'id' });
+        s.createIndex('timestamp', 'timestamp', { unique: false });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -218,5 +231,37 @@ export async function deleteDimensionRef(id: string): Promise<void> {
   const db = await openDb();
   const tx = db.transaction(STORE_DIM_REFS, 'readwrite');
   tx.objectStore(STORE_DIM_REFS).delete(id);
+  await txDone(tx);
+}
+
+export async function loadAllActivityLogs(): Promise<ActivityLogEntry[]> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_LOGS, 'readonly');
+  const all = (await reqToPromise(tx.objectStore(STORE_LOGS).getAll())) as ActivityLogEntry[];
+  return all.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+}
+
+export async function appendActivityLog(
+  entry: ActivityLogEntry,
+  maxKeep = 2000,
+): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_LOGS, 'readwrite');
+  const store = tx.objectStore(STORE_LOGS);
+  store.put(entry);
+  const all = (await reqToPromise(store.getAll())) as ActivityLogEntry[];
+  if (all.length > maxKeep) {
+    all.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    for (let i = maxKeep; i < all.length; i++) {
+      store.delete(all[i].id);
+    }
+  }
+  await txDone(tx);
+}
+
+export async function clearActivityLogs(): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_LOGS, 'readwrite');
+  tx.objectStore(STORE_LOGS).clear();
   await txDone(tx);
 }

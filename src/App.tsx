@@ -37,11 +37,14 @@ import {
   downloadBackupBundle,
 } from './lib/backup';
 import {
+  appendActivityLog,
+  clearActivityLogs,
   deleteBackupSnapshot,
   deleteDimensionRef,
   deleteMachineByCode,
   deletePartById,
   deletePartOverride,
+  loadAllActivityLogs,
   loadAllBackups,
   loadAllDimensionRefs,
   loadAllMachines,
@@ -59,6 +62,8 @@ import { extractMachineCode, isValidPartCodeFormat } from './lib/codeParser';
 import { filterAndSortParts } from './lib/searchEngine';
 import { loadSeedFromCsv } from './lib/seedLoader';
 import type {
+  ActivityLogCategory,
+  ActivityLogEntry,
   AppMeta,
   AppSettings,
   AppView,
@@ -85,6 +90,7 @@ interface NavSnapshot {
   machineInitialSearch: string;
   warehouseTargetPart: SparePart | null;
   warehouseTargetMachineCode: string | null;
+  scrollTop: number;
 }
 
 const VIEW_LABELS: Record<AppView, string> = {
@@ -156,6 +162,7 @@ export default function App() {
   const [dimensionRefs, setDimensionRefs] = useState<SavedDimensionRef[]>([]);
   const [partOverrides, setPartOverrides] = useState<PartOverride[]>([]);
   const [backups, setBackups] = useState<BackupSnapshot[]>([]);
+  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
   const [meta, setMeta] = useState<AppMeta>({
     lastBulkUpdateAt: new Date().toISOString(),
     lastSyncAt: null,
@@ -168,11 +175,11 @@ export default function App() {
   const [loadError, setLoadError] = useState('');
   const [editMode, setEditMode] = useState(false);
 
-  // Search, sort, pagination
+  // Search, sort, pagination — default matchMode is OR (#5)
   const [searchOptions, setSearchOptions] = useState<SearchOptions>({
     query: '',
     engineMode: 'smart',
-    matchMode: 'and',
+    matchMode: 'or',
     includeHashtags: true,
     includeNotes: true,
     activePartTypeId: settings.dimensionTypes[0]?.id || 'lip_seal',
@@ -185,8 +192,22 @@ export default function App() {
   const [page, setPage] = useState<number>(1);
   const [machineInitialSearch, setMachineInitialSearch] = useState('');
 
-  // Universal Back Stack preserving source filters/state across cross-view jumps (#17)
+  // Universal Back Stack preserving source filters/state + scroll position (#6, #17)
   const [navStack, setNavStack] = useState<NavSnapshot[]>([]);
+  const scrollTopByViewRef = useRef<Record<AppView, number>>({
+    stock: 0,
+    machines: 0,
+    warehouse: 0,
+    dimensions: 0,
+    settings: 0,
+  });
+  const [restoredScrolls, setRestoredScrolls] = useState<Record<AppView, number>>({
+    stock: 0,
+    machines: 0,
+    warehouse: 0,
+    dimensions: 0,
+    settings: 0,
+  });
 
   // Modals & cross-view target state
   const [editingPart, setEditingPart] = useState<SparePart | null>(null);
@@ -295,6 +316,63 @@ export default function App() {
     }, 2800);
   }, []);
 
+  // Comprehensive Activity Logger (#12)
+  const logActivity = useCallback(
+    (category: ActivityLogCategory, action: string, summary: string, details?: string) => {
+      const entry: ActivityLogEntry = {
+        id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: new Date().toISOString(),
+        category,
+        action,
+        summary,
+        details,
+      };
+      setActivityLogs((prev) => [entry, ...prev].slice(0, 2000));
+      appendActivityLog(entry).catch(() => {});
+    },
+    [],
+  );
+
+  // Debounced search query logging (#12)
+  const lastLoggedQueryRef = useRef<string>('');
+  useEffect(() => {
+    if (loading) return;
+    const key = JSON.stringify({
+      q: searchOptions.query.trim(),
+      m: searchOptions.engineMode,
+      op: searchOptions.matchMode,
+      f: searchOptions.columnFilters,
+    });
+    if (key === lastLoggedQueryRef.current) return;
+    const hasFilter =
+      searchOptions.query.trim() !== '' ||
+      Object.values(searchOptions.columnFilters).some((v) => v.trim() !== '');
+    if (!hasFilter) {
+      lastLoggedQueryRef.current = key;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      lastLoggedQueryRef.current = key;
+      const activeCols = Object.entries(searchOptions.columnFilters)
+        .filter(([, v]) => v.trim() !== '')
+        .map(([k, v]) => `${k}=${v}`)
+        .join(', ');
+      const partsDesc = [
+        searchOptions.query.trim() ? `"${searchOptions.query.trim()}"` : '',
+        activeCols ? `filter(${activeCols})` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      logActivity(
+        'search',
+        'Pencarian Stok',
+        partsDesc || 'Filter stok diubah',
+        `Mode: ${searchOptions.engineMode.toUpperCase()} / ${searchOptions.matchMode.toUpperCase()}`,
+      );
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [loading, searchOptions, logActivity]);
+
   // Dual-theme management synced to prefers-color-scheme
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -330,17 +408,26 @@ export default function App() {
     setLoadError('');
     try {
       if (!forceReset) {
-        const [storedParts, storedMachines, storedRefs, storedMeta, storedOverrides, storedBackups] =
-          await Promise.all([
-            loadAllParts(),
-            loadAllMachines(),
-            loadAllDimensionRefs(),
-            loadMeta(),
-            loadAllPartOverrides(),
-            loadAllBackups(),
-          ]);
+        const [
+          storedParts,
+          storedMachines,
+          storedRefs,
+          storedMeta,
+          storedOverrides,
+          storedBackups,
+          storedLogs,
+        ] = await Promise.all([
+          loadAllParts(),
+          loadAllMachines(),
+          loadAllDimensionRefs(),
+          loadMeta(),
+          loadAllPartOverrides(),
+          loadAllBackups(),
+          loadAllActivityLogs(),
+        ]);
         setPartOverrides(storedOverrides);
         setBackups(storedBackups);
+        setActivityLogs(storedLogs);
 
         if (storedParts.length > 0) {
           // Migrate legacy letter-prefixed machine codes (e.g. "E-401" -> "E") and categories ("Umum" -> "SPAREPART", "Subkode" -> "SUBKODE")
@@ -463,6 +550,21 @@ export default function App() {
     return m;
   }, [machines]);
 
+  // Detect whether dataset has non-default font colors from Excel (#2)
+  const hasNonDefaultColors = useMemo(
+    () =>
+      parts.some(
+        (p) =>
+          p.colorKey &&
+          p.colorKey !== 'default' &&
+          p.colorKey !== 'white' &&
+          p.colorKey !== 'black' &&
+          p.colorKey !== 'putih' &&
+          p.colorKey !== 'hitam',
+      ),
+    [parts],
+  );
+
   // Separate valid-format codes from invalid-format codes (#3)
   const { validParts, invalidParts } = useMemo(() => {
     const valid: SparePart[] = [];
@@ -579,8 +681,9 @@ export default function App() {
     saveSnapshotWithLimit,
   ]);
 
-  // Universal Back Stack helpers (#17)
+  // Universal Back Stack helpers preserving scroll position (#6, #17)
   const pushNavSnapshot = useCallback(() => {
+    const currentScroll = scrollTopByViewRef.current[view] || 0;
     setNavStack((prev) => [
       ...prev,
       {
@@ -597,6 +700,7 @@ export default function App() {
         machineInitialSearch,
         warehouseTargetPart,
         warehouseTargetMachineCode,
+        scrollTop: currentScroll,
       },
     ]);
   }, [
@@ -624,19 +728,25 @@ export default function App() {
       setMachineInitialSearch(last.machineInitialSearch);
       setWarehouseTargetPart(last.warehouseTargetPart);
       setWarehouseTargetMachineCode(last.warehouseTargetMachineCode);
+      scrollTopByViewRef.current[last.view] = last.scrollTop;
+      setRestoredScrolls((cur) => ({ ...cur, [last.view]: last.scrollTop }));
+      logActivity('navigation', 'Kembali', `Kembali ke ${VIEW_LABELS[last.view]}`);
       return prev.slice(0, -1);
     });
-  }, []);
+  }, [logActivity]);
 
-  // Main nav click resets filters/search & clears back stack (#17)
+  // Main nav click resets filters/search, scroll & clears back stack (#5, #17)
   const handleMainNavClick = useCallback(
     (target: AppView) => {
+      if (target !== view) {
+        logActivity('navigation', 'Pindah Menu', `${VIEW_LABELS[view]} → ${VIEW_LABELS[target]}`);
+      }
       setNavStack([]);
       setView(target);
       setSearchOptions({
         query: '',
         engineMode: 'smart',
-        matchMode: 'and',
+        matchMode: 'or',
         includeHashtags: true,
         includeNotes: true,
         activePartTypeId: settings.dimensionTypes[0]?.id || 'lip_seal',
@@ -648,8 +758,10 @@ export default function App() {
       setMachineInitialSearch('');
       setWarehouseTargetPart(null);
       setWarehouseTargetMachineCode(null);
+      scrollTopByViewRef.current[target] = 0;
+      setRestoredScrolls((cur) => ({ ...cur, [target]: 0 }));
     },
-    [settings.dimensionTypes],
+    [settings.dimensionTypes, view, logActivity],
   );
 
   const currentBackEntry = navStack.length > 0 ? navStack[navStack.length - 1] : null;
@@ -690,8 +802,21 @@ export default function App() {
         ...prev.filter((x) => x.originalKode !== ov.originalKode),
       ]);
       notify(`Sparepart ${part.kode} disesuaikan & akan diingat saat impor ulang.`);
+      logActivity(
+        'crud',
+        'Sesuaikan Kode',
+        `${originalKode} → ${part.kode} (${part.namaBarang || '-'})`,
+        `Mesin: ${part.machineCode} · Lokasi: ${part.lokasi || '-'}`,
+      );
     } else {
+      const existed = parts.some((p) => p.id === part.id);
       notify(`Sparepart ${part.kode} disimpan.`);
+      logActivity(
+        'crud',
+        existed ? 'Edit Sparepart' : 'Tambah Sparepart',
+        `${part.kode} — ${part.namaBarang || '-'}`,
+        `Mesin: ${part.machineCode} · Saldo: ${part.saldoRaw || (part.saldo ?? '-')} · Lokasi: ${part.lokasi || '-'}`,
+      );
     }
   };
 
@@ -707,6 +832,7 @@ export default function App() {
     await upsertPart(updated);
     setParts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
     notify('Catatan ditambahkan.');
+    logActivity('crud', 'Tambah Catatan', `Catatan pada ${part.kode}`, noteText);
   };
 
   const handleQuickDeleteNote = async (part: SparePart, noteId: string) => {
@@ -718,10 +844,12 @@ export default function App() {
     await upsertPart(updated);
     setParts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
     notify('Catatan dihapus.');
+    logActivity('crud', 'Hapus Catatan', `Hapus catatan pada ${part.kode}`);
   };
 
   // Machine CRUD
   const handleSaveMachine = async (machine: Machine) => {
+    const existed = machines.some((m) => m.code === machine.code);
     await upsertMachine(machine);
     setMachines((prev) => {
       const idx = prev.findIndex((m) => m.code === machine.code);
@@ -733,6 +861,12 @@ export default function App() {
       return [...prev, machine].sort((a, b) => a.code.localeCompare(b.code, 'id', { numeric: true }));
     });
     notify(`Mesin ${machine.code} disimpan.`);
+    logActivity(
+      'crud',
+      existed ? 'Edit Mesin' : 'Tambah Mesin',
+      `${machine.code} — ${machine.name}`,
+      `Gedung: ${machine.location || '-'}`,
+    );
   };
 
   // Confirmed deletion
@@ -742,10 +876,16 @@ export default function App() {
       await deletePartById(confirmDelete.item.id);
       setParts((prev) => prev.filter((p) => p.id !== confirmDelete.item.id));
       notify(`Sparepart ${confirmDelete.item.kode} dihapus.`);
+      logActivity(
+        'crud',
+        'Hapus Sparepart',
+        `${confirmDelete.item.kode} — ${confirmDelete.item.namaBarang || '-'}`,
+      );
     } else {
       await deleteMachineByCode(confirmDelete.code);
       setMachines((prev) => prev.filter((m) => m.code !== confirmDelete.code));
       notify(`Mesin ${confirmDelete.code} dihapus.`);
+      logActivity('crud', 'Hapus Mesin', `Kode mesin ${confirmDelete.code} dihapus`);
     }
     setConfirmDelete(null);
   };
@@ -762,12 +902,19 @@ export default function App() {
       }
       return [ref, ...prev];
     });
+    logActivity(
+      'crud',
+      'Simpan Referensi Dimensi',
+      ref.referenceTitle,
+      `${ref.partTypeName} · ${ref.queryKey} (${ref.source})`,
+    );
   };
 
   const handleDeleteDimRef = async (id: string) => {
     await deleteDimensionRef(id);
     setDimensionRefs((prev) => prev.filter((r) => r.id !== id));
     notify('Arsip dimensi dihapus.');
+    logActivity('crud', 'Hapus Referensi Dimensi', `Arsip ID: ${id}`);
   };
 
   // Import & Sync commits (with auto-backup before import if enabled, #5)
@@ -798,6 +945,12 @@ export default function App() {
     setMeta(nextMeta);
     setPage(1);
     notify(`Data diperbarui dari ${summary.sourceLabel}.`);
+    logActivity(
+      'import_export',
+      'Impor Data',
+      `Sumber: ${summary.sourceLabel} (mode ${summary.mode})`,
+      `+${summary.partsAdded.length} baru, ~${summary.partsModified.length} ubah, -${summary.partsRemoved.length} hapus`,
+    );
   };
 
   const handleRestoreBundle = async (bundle: SyncBundle) => {
@@ -833,6 +986,12 @@ export default function App() {
       }));
     }
     notify('Data berhasil dipulihkan dari backup.');
+    logActivity(
+      'backup',
+      'Restore Backup',
+      `Pulihkan ${bundle.parts.length} part & ${bundle.machines.length} mesin`,
+      `Sumber: ${bundle.sourceLabel}`,
+    );
   };
 
   const handleApplySyncDiff = async (
@@ -863,12 +1022,19 @@ export default function App() {
       }));
     }
     notify('Sinkronisasi lokal berhasil diterapkan.');
+    logActivity(
+      'sync',
+      'Sinkronisasi Lokal',
+      `Sinkronisasi P2P diterapkan (${summary.mergedParts.length} part)`,
+      `+${summary.partsAdded.length} baru, ~${summary.partsModified.length} ubah`,
+    );
   };
 
   const cycleTheme = () => {
     const next = settings.themeMode === 'system' ? 'light' : settings.themeMode === 'light' ? 'dark' : 'system';
     handleUpdateSettings({ themeMode: next });
     notify(`Tema: ${next === 'system' ? 'Ikuti Sistem' : next === 'light' ? 'Terang' : 'Gelap'}`);
+    logActivity('settings', 'Ubah Tema', `Tema diubah ke ${next}`);
   };
 
   const navItems: { id: AppView; label: string; icon: React.FC<{ className?: string }> }[] = [
@@ -880,20 +1046,20 @@ export default function App() {
   ];
 
   return (
-    <div className="flex h-screen flex-col bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
-      {/* Compact 3-zone top bar */}
-      <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-900 md:gap-8 md:px-5">
+    <div className="flex h-dvh w-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
+      {/* Compact 3-zone top bar tuned for 1366x768 (#11) */}
+      <header className="sticky top-0 z-30 flex h-11 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-3 dark:border-slate-800 dark:bg-slate-900 md:gap-6 md:px-4">
         {/* Zone 1: Single-line wordmark */}
         <button
           type="button"
           onClick={() => handleMainNavClick('stock')}
-          className="font-display whitespace-nowrap shrink-0 text-base font-bold tracking-tight text-slate-900 dark:text-white cursor-pointer"
+          className="font-display whitespace-nowrap shrink-0 text-sm font-bold tracking-tight text-slate-900 dark:text-white cursor-pointer md:text-base"
         >
           GudangPart
         </button>
 
         {/* Zone 2: Desktop single-line nav links */}
-        <nav className="hidden items-center gap-6 text-sm font-medium md:flex">
+        <nav className="hidden items-center gap-5 text-xs font-medium md:flex">
           {navItems.map((item) => {
             const active = view === item.id;
             return (
@@ -901,7 +1067,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => handleMainNavClick(item.id)}
-                className={`whitespace-nowrap shrink-0 border-b-2 py-3.5 transition-colors cursor-pointer ${
+                className={`whitespace-nowrap shrink-0 border-b-2 py-2.5 transition-colors cursor-pointer ${
                   active
                     ? 'border-blue-600 text-blue-700 dark:border-blue-400 dark:text-blue-300'
                     : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -971,8 +1137,8 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Viewport */}
-      <main className="min-h-0 flex-1 overflow-hidden p-2.5 md:p-4">
+      {/* Main Content Viewport — fits 1366x768 with zero outer scroll (#11) */}
+      <main className="min-h-0 flex-1 overflow-hidden p-2">
         {loading ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
             <div className="h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-blue-600" />
@@ -1019,11 +1185,26 @@ export default function App() {
             onToggleColumnFilters={() =>
               handleUpdateSettings({ showColumnFilters: !settings.showColumnFilters })
             }
+            pinSearchToolbar={settings.pinSearchToolbar ?? true}
+            onTogglePinSearch={() => {
+              const next = !(settings.pinSearchToolbar ?? true);
+              handleUpdateSettings({ pinSearchToolbar: next });
+              logActivity(
+                'settings',
+                'Pin Toolbar Pencarian',
+                next ? 'Toolbar pencarian di-pin' : 'Toolbar pencarian dilepas',
+              );
+            }}
+            initialScrollTop={restoredScrolls.stock}
+            onScrollTopChange={(top) => {
+              scrollTopByViewRef.current.stock = top;
+            }}
             onCheckLocation={(part) => {
               pushNavSnapshot();
               setWarehouseTargetMachineCode(null);
               setWarehouseTargetPart(part);
               setView('warehouse');
+              logActivity('navigation', 'Lihat Lokasi di Peta', `${part.kode} (${part.lokasi || '-'})`);
             }}
             onAddPart={() => {
               setEditingPart(null);
@@ -1063,6 +1244,10 @@ export default function App() {
             parts={parts}
             editMode={editMode}
             initialSearch={machineInitialSearch}
+            initialScrollTop={restoredScrolls.machines}
+            onScrollTopChange={(top) => {
+              scrollTopByViewRef.current.machines = top;
+            }}
             onSaveMachine={handleSaveMachine}
             onDeleteMachine={(code) => setConfirmDelete({ kind: 'machine', code })}
             onViewMachineParts={(code) => {
@@ -1074,12 +1259,14 @@ export default function App() {
               }));
               setPage(1);
               setView('stock');
+              logActivity('navigation', 'Filter Mesin ke Stok', `Mesin ${code}`);
             }}
             onViewMachineOnMap={(code) => {
               pushNavSnapshot();
               setWarehouseTargetPart(null);
               setWarehouseTargetMachineCode(code);
               setView('warehouse');
+              logActivity('navigation', 'Lihat Mesin di Peta', `Mesin ${code}`);
             }}
             onBack={currentBackEntry ? popNavSnapshot : undefined}
             backLabel={currentBackLabel}
@@ -1107,10 +1294,12 @@ export default function App() {
               }));
               setPage(1);
               setView('stock');
+              logActivity('navigation', 'Filter Rak dari Peta', `Lokasi ${cellCode}`);
             }}
-            onUpdateLayout={(next) => {
+            onUpdateLayout={(next, summary) => {
               handleUpdateSettings({ warehouseLayout: next });
               notify('Layout peta gudang disimpan.');
+              logActivity('crud', 'Ubah Peta Gudang', summary || 'Layout peta diperbarui');
             }}
             onOverlayChange={registerOverlay}
           />
@@ -1122,10 +1311,15 @@ export default function App() {
             machineMap={machineMap}
             isDark={isDark}
             isOnline={pwa.isOnline}
+            initialScrollTop={restoredScrolls.dimensions}
+            onScrollTopChange={(top) => {
+              scrollTopByViewRef.current.dimensions = top;
+            }}
             onSaveRef={handleSaveDimRef}
             onDeleteRef={handleDeleteDimRef}
             onUpdateDimensionTypes={(next) => {
               handleUpdateSettings({ dimensionTypes: next });
+              logActivity('settings', 'Update Tipe Dimensi', `${next.length} tipe part terdaftar`);
             }}
             onSearchInStock={(partTypeId, tupleQuery) => {
               pushNavSnapshot();
@@ -1138,12 +1332,14 @@ export default function App() {
               }));
               setPage(1);
               setView('stock');
+              logActivity('navigation', 'Cari Dimensi ke Stok', `Ukuran: ${tupleQuery}`);
             }}
             onCheckLocation={(part) => {
               pushNavSnapshot();
               setWarehouseTargetMachineCode(null);
               setWarehouseTargetPart(part);
               setView('warehouse');
+              logActivity('navigation', 'Dimensi ke Peta', `${part.kode} (${part.lokasi || '-'})`);
             }}
             onOverlayChange={registerOverlay}
           />
@@ -1157,32 +1353,50 @@ export default function App() {
             totalRefs={dimensionRefs.length}
             partOverrides={partOverrides}
             backups={backups}
+            activityLogs={activityLogs}
+            hasNonDefaultColors={hasNonDefaultColors}
             pwaState={pwa}
-            onUpdateSettings={handleUpdateSettings}
+            onUpdateSettings={(patch) => {
+              handleUpdateSettings(patch);
+              const keys = Object.keys(patch).join(', ');
+              logActivity('settings', 'Ubah Setting', `Parameter diperbarui: ${keys}`);
+            }}
             onResetFromSeed={async () => {
               await bootData(true);
               notify('Data dikembalikan ke CSV awal.');
+              logActivity('system', 'Reset CSV Awal', 'Seluruh data dikembalikan ke CSV bawaan');
             }}
             onDownloadManualBackup={async () => {
               await saveSnapshotWithLimit('manual', 'Backup manual', true);
+              logActivity('backup', 'Unduh Backup Manual', 'File backup diunduh & snapshot disimpan');
             }}
             onCreateSnapshotNow={async () => {
               await saveSnapshotWithLimit('manual', 'Snapshot manual lokal', false);
+              logActivity('backup', 'Snapshot Manual', 'Snapshot lokal dibuat');
             }}
             onRestoreBundle={handleRestoreBundle}
             onDownloadSnapshot={(snap) => {
               downloadBackupBundle(snap.bundle);
+              logActivity('backup', 'Unduh Snapshot', snap.label);
             }}
             onDeleteSnapshot={async (id) => {
               await deleteBackupSnapshot(id);
               setBackups((prev) => prev.filter((b) => b.id !== id));
               notify('Snapshot dihapus.');
+              logActivity('backup', 'Hapus Snapshot', `Snapshot ID: ${id}`);
             }}
             onDeleteOverride={async (origKode) => {
               await deletePartOverride(origKode);
               setPartOverrides((prev) => prev.filter((o) => o.originalKode !== origKode));
               notify('Penyesuaian kode dihapus.');
+              logActivity('crud', 'Hapus Override Kode', `Kode asal: ${origKode}`);
             }}
+            onClearActivityLogs={async () => {
+              await clearActivityLogs();
+              setActivityLogs([]);
+              notify('Log aktivitas dibersihkan.');
+            }}
+            onOverlayChange={registerOverlay}
           />
         )}
       </main>

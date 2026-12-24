@@ -15,6 +15,8 @@ import {
   Hash,
   MessageSquarePlus,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Trash2,
@@ -68,6 +70,10 @@ interface StockViewProps {
   lastBulkUpdateAt: string;
   showColumnFilters: boolean;
   onToggleColumnFilters: () => void;
+  pinSearchToolbar: boolean;
+  onTogglePinSearch: () => void;
+  initialScrollTop?: number;
+  onScrollTopChange?: (top: number) => void;
   onCheckLocation: (part: SparePart) => void;
   onAddPart: () => void;
   onEditPart: (part: SparePart) => void;
@@ -110,6 +116,10 @@ export const StockView: React.FC<StockViewProps> = ({
   lastBulkUpdateAt,
   showColumnFilters,
   onToggleColumnFilters,
+  pinSearchToolbar,
+  onTogglePinSearch,
+  initialScrollTop = 0,
+  onScrollTopChange,
   onCheckLocation,
   onAddPart,
   onEditPart,
@@ -156,26 +166,10 @@ export const StockView: React.FC<StockViewProps> = ({
     });
   }, []);
 
-  const hasNonDefaultColors = useMemo(
-    () =>
-      filteredParts.some(
-        (p) => p.colorKey !== 'available' && p.colorKey !== 'empty',
-      ),
-    [filteredParts],
-  );
-
   const colorMap = useMemo(() => new Map(colorRules.map((c) => [c.key, c])), [colorRules]);
 
-  const totalFiltered = filteredParts.length;
-  const pageSizeOptions = useMemo(() => buildPageSizeOptions(totalFiltered), [totalFiltered]);
-  const effectivePageSize = pageSize >= totalFiltered && totalFiltered > 0 ? totalFiltered : pageSize;
-  const totalPages = Math.max(1, Math.ceil(totalFiltered / Math.max(1, effectivePageSize)));
-  const safePage = Math.min(Math.max(1, page), totalPages);
-  const startIdx = (safePage - 1) * effectivePageSize;
-  const visibleRows = useMemo(
-    () => filteredParts.slice(startIdx, startIdx + effectivePageSize),
-    [filteredParts, startIdx, effectivePageSize],
-  );
+  // Enable machine grouping whenever sorted by machineCode or kode
+  const groupingEnabled = sortField === 'machineCode' || sortField === 'kode';
 
   // Group counts across all filtered rows (so group header shows total matching parts per machine)
   const filteredCountByMachine = useMemo(() => {
@@ -186,8 +180,77 @@ export const StockView: React.FC<StockViewProps> = ({
     return m;
   }, [filteredParts]);
 
-  // Enable machine grouping whenever sorted by machineCode or kode
-  const groupingEnabled = sortField === 'machineCode' || sortField === 'kode';
+  // Build collapse-aware visual entries BEFORE pagination so collapsing a machine pulls the next groups up (#1)
+  type VisualEntry =
+    | { kind: 'collapsed-group'; machineCode: string; groupCount: number; samplePart: SparePart }
+    | { kind: 'part'; part: SparePart; isFirstInGroup: boolean; groupCount: number };
+
+  const visualEntries = useMemo<VisualEntry[]>(() => {
+    const list: VisualEntry[] = [];
+    if (!groupingEnabled) {
+      for (const part of filteredParts) {
+        list.push({ kind: 'part', part, isFirstInGroup: false, groupCount: 0 });
+      }
+      return list;
+    }
+    let prevMachine: string | null = null;
+    for (const part of filteredParts) {
+      const isNewGroup = part.machineCode !== prevMachine;
+      const isCollapsed = collapsedGroups.has(part.machineCode);
+      if (isCollapsed) {
+        if (isNewGroup) {
+          list.push({
+            kind: 'collapsed-group',
+            machineCode: part.machineCode,
+            groupCount: filteredCountByMachine.get(part.machineCode) || 1,
+            samplePart: part,
+          });
+        }
+      } else {
+        list.push({
+          kind: 'part',
+          part,
+          isFirstInGroup: isNewGroup,
+          groupCount: filteredCountByMachine.get(part.machineCode) || 1,
+        });
+      }
+      prevMachine = part.machineCode;
+    }
+    return list;
+  }, [filteredParts, groupingEnabled, collapsedGroups, filteredCountByMachine]);
+
+  const totalFiltered = filteredParts.length;
+  const totalVisual = visualEntries.length;
+  const pageSizeOptions = useMemo(() => buildPageSizeOptions(totalVisual), [totalVisual]);
+  const effectivePageSize = pageSize >= totalVisual && totalVisual > 0 ? totalVisual : pageSize;
+  const totalPages = Math.max(1, Math.ceil(totalVisual / Math.max(1, effectivePageSize)));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const startIdx = (safePage - 1) * effectivePageSize;
+  const visibleEntries = useMemo(
+    () => visualEntries.slice(startIdx, startIdx + effectivePageSize),
+    [visualEntries, startIdx, effectivePageSize],
+  );
+
+  // Clamp current page when collapsing shrinks totalPages
+  useEffect(() => {
+    if (page > totalPages) onChangePage(totalPages);
+  }, [page, totalPages, onChangePage]);
+
+  // Restore scroll position once when returning via Back button (#6)
+  const didRestoreScrollRef = useRef(false);
+  useEffect(() => {
+    if (didRestoreScrollRef.current) return;
+    if (initialScrollTop > 0 && scrollWrapRef.current) {
+      const id = window.requestAnimationFrame(() => {
+        if (scrollWrapRef.current) {
+          scrollWrapRef.current.scrollTop = initialScrollTop;
+        }
+      });
+      didRestoreScrollRef.current = true;
+      return () => window.cancelAnimationFrame(id);
+    }
+    didRestoreScrollRef.current = true;
+  }, [initialScrollTop]);
 
   // Detect matching Dimension Type for subtle Defined Search annotation
   const detectDimType = useCallback(
@@ -211,18 +274,24 @@ export const StockView: React.FC<StockViewProps> = ({
     updateHeight();
     window.addEventListener('resize', updateHeight);
     return () => window.removeEventListener('resize', updateHeight);
-  }, [showColumnFilters, visibleRows.length]);
+  }, [showColumnFilters, visibleEntries.length]);
 
-  // Reset active floating group when visibleRows changes
-  const firstVisibleMachine = visibleRows[0]?.machineCode ?? null;
+  // Reset active floating group when visibleEntries changes
+  const firstVisibleMachine = visibleEntries[0]
+    ? visibleEntries[0].kind === 'collapsed-group'
+      ? visibleEntries[0].machineCode
+      : visibleEntries[0].part.machineCode
+    : null;
   useEffect(() => {
     setActiveGroupCode(groupingEnabled ? firstVisibleMachine : null);
     groupRefs.current.clear();
   }, [groupingEnabled, firstVisibleMachine, safePage, effectivePageSize, sortField, sortDir]);
 
-  // Track which machine group header is currently pinned at the top while scrolling
+  // Track which machine group header is currently pinned at the top while scrolling + save scroll position (#6)
   const handleTableScroll = useCallback(() => {
-    if (!groupingEnabled || !scrollWrapRef.current) return;
+    if (!scrollWrapRef.current) return;
+    onScrollTopChange?.(scrollWrapRef.current.scrollTop);
+    if (!groupingEnabled) return;
     const containerTop = scrollWrapRef.current.getBoundingClientRect().top + theadHeight + 6;
     let currentCode: string | null = firstVisibleMachine;
     let bestTop = -Infinity;
@@ -235,7 +304,7 @@ export const StockView: React.FC<StockViewProps> = ({
       }
     });
     setActiveGroupCode(currentCode);
-  }, [groupingEnabled, theadHeight, firstVisibleMachine]);
+  }, [groupingEnabled, theadHeight, firstVisibleMachine, onScrollTopChange]);
 
   const hasAnyFilter =
     searchOptions.query.trim() !== '' ||
@@ -295,24 +364,22 @@ export const StockView: React.FC<StockViewProps> = ({
   const activeGroupMachine = activeGroupCode ? machineMap.get(activeGroupCode) : undefined;
   const activeGroupCount = activeGroupCode ? filteredCountByMachine.get(activeGroupCode) || 0 : 0;
 
-  return (
-    <div className="flex h-full flex-col gap-3">
-      {/* Search & Controls Toolbar */}
-      <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
+  const toolbarNode = (
+      <div className="shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-2 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
           {onBack && (
             <button
               type="button"
               onClick={onBack}
-              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-3 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 cursor-pointer"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               {backLabel || 'Kembali'}
             </button>
           )}
           {/* Global search input */}
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={searchOptions.query}
@@ -335,7 +402,7 @@ export const StockView: React.FC<StockViewProps> = ({
                   : 'Smart Search — cth: oring, seal lip 40 x 50 x 25, #pompa · ESC 2× hapus'
               }
               aria-label="Cari sparepart"
-              className="h-10 w-full rounded-md border border-slate-300 bg-slate-50 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-400 dark:focus:bg-slate-950"
+              className="h-8 w-full rounded-md border border-slate-300 bg-slate-50 pl-8 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-400 dark:focus:bg-slate-950"
             />
             {searchOptions.query && (
               <button
@@ -343,15 +410,15 @@ export const StockView: React.FC<StockViewProps> = ({
                 onClick={() => onChangeSearchOptions({ query: '' })}
                 title="Hapus kata kunci (atau tekan ESC 2×)"
                 aria-label="Hapus kata kunci"
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
 
-          {/* Search mode switcher: Smart vs Defined + Toggle Buttons (#5, #7) */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Search mode switcher: Smart vs Defined + Toggle Buttons */}
+          <div className="flex flex-wrap items-center gap-1.5">
             <div
               role="group"
               aria-label="Mode mesin pencari"
@@ -361,7 +428,7 @@ export const StockView: React.FC<StockViewProps> = ({
                 type="button"
                 onClick={() => onChangeSearchOptions({ engineMode: 'smart' })}
                 title="Smart Search: fleksibel, urutan kata bebas, alias kata kunci aktif (diatur di Setting)"
-                className={`whitespace-nowrap rounded px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                className={`whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                   searchOptions.engineMode === 'smart'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-950 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -373,7 +440,7 @@ export const StockView: React.FC<StockViewProps> = ({
                 type="button"
                 onClick={() => onChangeSearchOptions({ engineMode: 'defined' })}
                 title="Defined Search: urutan ukuran ketat sesuai pengaturan part di menu Setting (40×50×25 ≠ 50×40×25)"
-                className={`whitespace-nowrap rounded px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                className={`whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                   searchOptions.engineMode === 'defined'
                     ? 'bg-blue-600 text-white shadow-sm dark:bg-blue-500'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -383,7 +450,7 @@ export const StockView: React.FC<StockViewProps> = ({
               </button>
             </div>
 
-            {/* Smart Search match options: always visible, disabled when Defined Search is active (#10) */}
+            {/* Smart Search match options: always visible, disabled when Defined Search is active */}
             <div
               role="group"
               aria-label="Opsi pencocokan Smart Search"
@@ -405,7 +472,7 @@ export const StockView: React.FC<StockViewProps> = ({
                     aria-label={btn.tooltip}
                     aria-pressed={smartEnabled && isActive}
                     onClick={() => onChangeSearchOptions({ matchMode: btn.key })}
-                    className={`inline-flex h-9 min-w-[34px] items-center justify-center rounded-md border px-2 text-[11px] font-semibold transition-colors ${
+                    className={`inline-flex h-8 min-w-[32px] items-center justify-center rounded-md border px-1.5 text-[11px] font-semibold transition-colors ${
                       !smartEnabled
                         ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-600'
                         : isActive
@@ -419,8 +486,9 @@ export const StockView: React.FC<StockViewProps> = ({
               })}
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-0.5">
               <IconBtn
+                size="sm"
                 tooltip={
                   searchOptions.includeHashtags
                     ? 'Pencarian hashtag: AKTIF (klik untuk matikan)'
@@ -429,9 +497,10 @@ export const StockView: React.FC<StockViewProps> = ({
                 active={searchOptions.includeHashtags}
                 onClick={() => onChangeSearchOptions({ includeHashtags: !searchOptions.includeHashtags })}
               >
-                <Hash className="h-4 w-4" />
+                <Hash className="h-3.5 w-3.5" />
               </IconBtn>
               <IconBtn
+                size="sm"
                 tooltip={
                   searchOptions.includeNotes
                     ? 'Pencarian catatan: AKTIF (klik untuk matikan)'
@@ -440,15 +509,29 @@ export const StockView: React.FC<StockViewProps> = ({
                 active={searchOptions.includeNotes}
                 onClick={() => onChangeSearchOptions({ includeNotes: !searchOptions.includeNotes })}
               >
-                <MessageSquarePlus className="h-4 w-4" />
+                <MessageSquarePlus className="h-3.5 w-3.5" />
               </IconBtn>
               <IconBtn
+                size="sm"
                 tooltip={showColumnFilters ? 'Sembunyikan filter per kolom' : 'Tampilkan filter per kolom'}
                 active={showColumnFilters}
                 onClick={onToggleColumnFilters}
                 className="hidden md:inline-flex"
               >
-                <Filter className="h-4 w-4" />
+                <Filter className="h-3.5 w-3.5" />
+              </IconBtn>
+              {/* Pin / Unpin search toolbar (#3) */}
+              <IconBtn
+                size="sm"
+                tooltip={
+                  pinSearchToolbar
+                    ? 'Toolbar pencarian ter-pin (klik agar ikut ter-scroll)'
+                    : 'Toolbar pencarian tidak ter-pin (klik untuk pin di atas)'
+                }
+                active={pinSearchToolbar}
+                onClick={onTogglePinSearch}
+              >
+                {pinSearchToolbar ? <Pin className="h-3.5 w-3.5" /> : <PinOff className="h-3.5 w-3.5" />}
               </IconBtn>
               {invalidParts.length > 0 && (
                 <button
@@ -456,33 +539,46 @@ export const StockView: React.FC<StockViewProps> = ({
                   onClick={() => setShowInvalidModal(true)}
                   title={`Lihat ${invalidParts.length} kode sparepart yang tidak sesuai format`}
                   aria-label={`Lihat ${invalidParts.length} kode tidak sesuai format`}
-                  className="inline-flex h-9 items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950 cursor-pointer"
+                  className="inline-flex h-8 items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950 cursor-pointer"
                 >
                   <AlertTriangle className="h-3.5 w-3.5" />
                   <span className="font-mono tabular-nums">{invalidParts.length}</span>
                 </button>
               )}
               {hasAnyFilter && (
-                <IconBtn tooltip="Reset semua pencarian & filter" tone="danger" onClick={resetFilters}>
-                  <X className="h-4 w-4" />
+                <IconBtn size="sm" tooltip="Reset semua pencarian & filter" tone="danger" onClick={resetFilters}>
+                  <X className="h-3.5 w-3.5" />
                 </IconBtn>
               )}
               {editMode && (
-                <IconBtn tooltip="Tambah sparepart baru" tone="primary" onClick={onAddPart}>
-                  <Plus className="h-4 w-4" />
+                <IconBtn size="sm" tooltip="Tambah sparepart baru" tone="primary" onClick={onAddPart}>
+                  <Plus className="h-3.5 w-3.5" />
                 </IconBtn>
               )}
             </div>
           </div>
         </div>
 
-        {/* Quiet unboxed metadata line */}
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        {/* Quiet unboxed metadata line (CSV color notice moved to Setting info button, Req #2) */}
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
               {totalFiltered.toLocaleString('id-ID')}
             </span>
             <span>dari {totalPartsCount.toLocaleString('id-ID')} kode valid</span>
+            {collapsedGroups.size > 0 && groupingEnabled && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => setCollapsedGroups(new Set())}
+                  className="text-blue-700 hover:underline dark:text-blue-300 cursor-pointer"
+                  title="Buka kembali semua grup mesin yang diciutkan"
+                >
+                  {collapsedGroups.size} grup diciutkan (buka semua)
+                </button>
+              </>
+            )}
             {searchOptions.columnFilters.machineCode && (
               <>
                 <span aria-hidden="true">·</span>
@@ -497,31 +593,32 @@ export const StockView: React.FC<StockViewProps> = ({
                 </button>
               </>
             )}
+            {searchOptions.columnFilters.lokasi && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => setColFilter('lokasi', '')}
+                  className="inline-flex items-center gap-1 font-medium text-blue-700 hover:underline dark:text-blue-300 cursor-pointer"
+                  title="Klik untuk menghapus filter lokasi rak"
+                >
+                  Rak {searchOptions.columnFilters.lokasi}
+                  <X className="h-3 w-3" />
+                </button>
+              </>
+            )}
             <span aria-hidden="true">·</span>
-            <span>Update data: {formatTimestampId(lastBulkUpdateAt)}</span>
+            <span>Update: {formatTimestampId(lastBulkUpdateAt)}</span>
             {searchOptions.engineMode === 'defined' && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-blue-700 dark:text-blue-300">
-                  Defined Search aktif (parameter & urutan diatur di menu Setting)
-                </span>
-              </>
-            )}
-            {!hasNonDefaultColors && totalPartsCount > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span
-                  className="text-amber-700/90 dark:text-amber-400/90"
-                  title="File CSV tidak menyimpan informasi warna teks Excel. Impor file Excel (.xlsx/.xls) untuk menampilkan warna font asli seperti hijau, kuning, oranye, dll."
-                >
-                  Warna CSV terbatas (impor .xlsx/.xls untuk warna font asli)
-                </span>
+                <span className="text-blue-700 dark:text-blue-300">Defined Search aktif</span>
               </>
             )}
           </div>
 
-          {/* Color legend inline quick-filter (shows crisp font-color swatch matching source spreadsheet) */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Color legend inline quick-filter */}
+          <div className="flex flex-wrap items-center gap-1.5">
             {colorRules
               .filter((c) => c.label.trim() !== '' || c.key === searchOptions.columnFilters.colorKey)
               .map((cr) => {
@@ -532,7 +629,7 @@ export const StockView: React.FC<StockViewProps> = ({
                     type="button"
                     onClick={() => setColFilter('colorKey', isSelected ? '' : cr.key)}
                     title={`Filter warna font ${cr.name}${cr.label ? `: ${cr.label}` : ''}`}
-                    className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                         : 'hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -554,16 +651,22 @@ export const StockView: React.FC<StockViewProps> = ({
           </div>
         </div>
       </div>
+  );
 
-      {/* DESKTOP TABLE VIEW */}
-      <div className="relative hidden min-h-0 flex-1 overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:block">
-        {/* Floating sticky machine group banner (#1, #4) */}
-        {groupingEnabled && activeGroupCode && visibleRows.length > 0 && (
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden">
+      {/* Pinned Search Toolbar (#3) */}
+      {pinSearchToolbar && toolbarNode}
+
+      {/* DESKTOP TABLE VIEW (zero horizontal scroll at 1366x768, #11) */}
+      <div className="relative hidden min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:flex">
+        {/* Floating sticky machine group banner (only shown when toolbar is pinned) */}
+        {pinSearchToolbar && groupingEnabled && activeGroupCode && visibleEntries.length > 0 && (
           <div
             style={{ top: theadHeight }}
             onClick={() => toggleGroupCollapse(activeGroupCode)}
             title="Klik area kosong untuk ciutkan/buka grup, klik kode/nama untuk filter"
-            className="absolute left-0 right-4 z-[15] flex cursor-pointer items-center justify-between border-b border-slate-200 bg-slate-100/95 px-3 py-1.5 text-xs backdrop-blur-xs select-none dark:border-slate-700 dark:bg-slate-800/95"
+            className="absolute left-0 right-2 z-[15] flex cursor-pointer items-center justify-between border-b border-slate-200 bg-slate-100/95 px-3 py-1 text-[11px] backdrop-blur-xs select-none dark:border-slate-700 dark:bg-slate-800/95"
           >
             <div className="flex min-w-0 items-center gap-2">
               {collapsedGroups.has(activeGroupCode) ? (
@@ -594,6 +697,7 @@ export const StockView: React.FC<StockViewProps> = ({
               )}
             </div>
             <span className="shrink-0 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {collapsedGroups.has(activeGroupCode) ? '(diciutkan) · ' : ''}
               {activeGroupCount.toLocaleString('id-ID')} item
             </span>
           </div>
@@ -602,33 +706,35 @@ export const StockView: React.FC<StockViewProps> = ({
         <div
           ref={scrollWrapRef}
           onScroll={handleTableScroll}
-          className="h-full overflow-auto"
+          className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
         >
-          <table className="w-full border-collapse text-left text-xs">
+          {/* Unpinned Search Toolbar scrolls naturally with table (#3) */}
+          {!pinSearchToolbar && <div className="p-2 pb-1">{toolbarNode}</div>}
+
+          <table className="w-full table-fixed border-collapse text-left text-[11px]">
             <thead
               ref={theadRef}
               className="sticky top-0 z-20 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
               <tr className="border-b border-slate-200 dark:border-slate-700">
-                <th className="w-8 px-2 py-2.5 text-center font-semibold"> </th>
-                {/* Req #2: Mesin on the LEFT of Kode; Req #9: Kategori column removed */}
+                <th className="w-[3%] px-1 py-2 text-center font-semibold"> </th>
                 {(
                   [
-                    ['machineCode', 'Mesin', 'w-16'],
-                    ['kode', 'Kode', 'w-24'],
-                    ['machineLocation', 'Gedung', 'w-28'],
-                    ['namaBarang', 'Nama Barang & Catatan', 'min-w-[260px]'],
-                    ['satuan', 'Sat', 'w-14 text-center'],
-                    ['saldo', 'Saldo', 'w-20 text-right'],
-                    ['lokasi', 'Lokasi Rak', 'w-40'],
-                    ['colorKey', 'Status', 'w-28'],
+                    ['machineCode', 'Mesin', 'w-[6%]'],
+                    ['kode', 'Kode', 'w-[8%]'],
+                    ['machineLocation', 'Gedung', 'w-[9%]'],
+                    ['namaBarang', 'Nama Barang & Catatan', 'w-[34%]'],
+                    ['satuan', 'Sat', 'w-[5%] text-center'],
+                    ['saldo', 'Saldo', 'w-[7%] text-right'],
+                    ['lokasi', 'Lokasi Rak', 'w-[12%]'],
+                    ['colorKey', 'Status', 'w-[9%]'],
                   ] as [SortField, string, string][]
                 ).map(([field, label, cls]) => (
-                  <th key={field} className={`px-2.5 py-2.5 font-semibold whitespace-nowrap ${cls}`}>
+                  <th key={field} className={`px-2 py-2 font-semibold whitespace-nowrap ${cls}`}>
                     <button
                       type="button"
                       onClick={() => onToggleSort(field)}
-                      className={`inline-flex items-center gap-1 hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer ${
+                      className={`inline-flex items-center gap-0.5 hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer ${
                         field === 'saldo' ? 'ml-auto flex-row-reverse' : ''
                       }`}
                     >
@@ -637,76 +743,72 @@ export const StockView: React.FC<StockViewProps> = ({
                     </button>
                   </th>
                 ))}
-                <th className="w-24 px-2.5 py-2.5 text-center font-semibold whitespace-nowrap">Aksi</th>
+                <th className="w-[7%] px-1.5 py-2 text-center font-semibold whitespace-nowrap">Aksi</th>
               </tr>
 
-              {/* In-field column filter row (Req #1: NO filter for Sat, Saldo, Status) */}
               {showColumnFilters && (
                 <tr className="border-b border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-900/95">
-                  <th className="px-1 py-1.5" />
-                  <th className="px-1.5 py-1.5">
+                  <th className="px-1 py-1" />
+                  <th className="px-1 py-1">
                     <input
                       value={searchOptions.columnFilters.machineCode}
                       onChange={(e) => setColFilter('machineCode', e.target.value)}
-                      placeholder="100 / E"
-                      className="h-7 w-full rounded border border-slate-300 bg-white px-2 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      placeholder="100/E"
+                      className="h-6 w-full rounded border border-slate-300 bg-white px-1.5 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </th>
-                  <th className="px-1.5 py-1.5">
+                  <th className="px-1 py-1">
                     <input
                       value={searchOptions.columnFilters.kode}
                       onChange={(e) => setColFilter('kode', e.target.value)}
-                      placeholder="6 digit..."
-                      className="h-7 w-full rounded border border-slate-300 bg-white px-2 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      placeholder="6 digit"
+                      className="h-6 w-full rounded border border-slate-300 bg-white px-1.5 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </th>
-                  <th className="px-1.5 py-1.5">
+                  <th className="px-1 py-1">
                     <input
                       value={searchOptions.columnFilters.machineLocation}
                       onChange={(e) => setColFilter('machineLocation', e.target.value)}
-                      placeholder="Gedung..."
-                      className="h-7 w-full rounded border border-slate-300 bg-white px-2 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      placeholder="Gedung"
+                      className="h-6 w-full rounded border border-slate-300 bg-white px-1.5 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </th>
-                  <th className="px-1.5 py-1.5">
+                  <th className="px-1 py-1">
                     <div className="flex gap-1">
                       <input
                         value={searchOptions.columnFilters.namaBarang}
                         onChange={(e) => setColFilter('namaBarang', e.target.value)}
                         placeholder="Nama barang..."
-                        className="h-7 flex-1 rounded border border-slate-300 bg-white px-2 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        className="h-6 min-w-0 flex-1 rounded border border-slate-300 bg-white px-1.5 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                       />
                       <input
                         value={searchOptions.columnFilters.hashtag}
                         onChange={(e) => setColFilter('hashtag', e.target.value)}
                         placeholder="#tag"
-                        className="h-7 w-20 rounded border border-slate-300 bg-white px-2 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        className="h-6 w-16 shrink-0 rounded border border-slate-300 bg-white px-1.5 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                       />
                     </div>
                   </th>
-                  {/* Sat - intentionally no filter (#1) */}
-                  <th className="px-1.5 py-1.5" />
-                  {/* Saldo - intentionally no filter (#1) */}
-                  <th className="px-1.5 py-1.5" />
-                  <th className="px-1.5 py-1.5">
+                  <th className="px-1 py-1" />
+                  <th className="px-1 py-1" />
+                  <th className="px-1 py-1">
                     <input
                       value={searchOptions.columnFilters.lokasi}
                       onChange={(e) => setColFilter('lokasi', e.target.value)}
-                      placeholder="A.1-5..."
-                      className="h-7 w-full rounded border border-slate-300 bg-white px-2 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      placeholder="A.1-5"
+                      className="h-6 w-full rounded border border-slate-300 bg-white px-1.5 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </th>
-                  {/* Status - intentionally no filter (#1) */}
-                  <th className="px-1.5 py-1.5" />
-                  <th className="px-1 py-1.5" />
+                  <th className="px-1 py-1" />
+                  <th className="px-1 py-1" />
                 </tr>
               )}
             </thead>
 
             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
-              {visibleRows.length === 0 ? (
+              {visibleEntries.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="px-6 py-16 text-center text-sm text-slate-500 dark:text-slate-400">
+                  <td colSpan={10} className="px-6 py-14 text-center text-sm text-slate-500 dark:text-slate-400">
                     Tidak ada sparepart yang cocok dengan kriteria pencarian.
                     {hasAnyFilter && (
                       <div className="mt-3">
@@ -722,14 +824,61 @@ export const StockView: React.FC<StockViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                visibleRows.map((part, idx) => {
+                visibleEntries.map((entry, idx) => {
+                  if (entry.kind === 'collapsed-group') {
+                    const machine = machineMap.get(entry.machineCode);
+                    const groupKey = `col_${entry.machineCode}_${idx}`;
+                    return (
+                      <tr
+                        key={groupKey}
+                        ref={(el) => {
+                          if (el) groupRefs.current.set(groupKey, el);
+                          else groupRefs.current.delete(groupKey);
+                        }}
+                        data-machine-code={entry.machineCode}
+                        onClick={() => toggleGroupCollapse(entry.machineCode)}
+                        title="Klik area kosong untuk membuka grup · klik kode/nama untuk filter"
+                        className="cursor-pointer border-t border-slate-300 bg-slate-100/90 text-slate-800 select-none hover:bg-slate-200/70 dark:border-slate-700 dark:bg-slate-800/85 dark:text-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <td colSpan={10} className="px-3 py-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onFilterByMachine(entry.machineCode);
+                                }}
+                                title={`Filter stok untuk mesin ${entry.machineCode}`}
+                                className="flex min-w-0 items-center gap-2 text-left hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer"
+                              >
+                                <span className="font-mono font-bold">{entry.machineCode}</span>
+                                <span className="truncate font-medium">
+                                  {machine?.name || `Mesin ${entry.machineCode}`}
+                                </span>
+                                {machine?.location && (
+                                  <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                                    · {machine.location}
+                                  </span>
+                                )}
+                              </button>
+                            </div>
+                            <span className="shrink-0 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              (diciutkan) · {entry.groupCount.toLocaleString('id-ID')} item
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  const part = entry.part;
                   const machine = machineMap.get(part.machineCode);
                   const cr = colorMap.get(part.colorKey);
                   const isExpanded = expandedId === part.id;
-                  const prevMachineCode = idx > 0 ? visibleRows[idx - 1].machineCode : null;
-                  const showGroupHeader = groupingEnabled && part.machineCode !== prevMachineCode;
+                  const showGroupHeader = groupingEnabled && entry.isFirstInGroup;
                   const groupKey = `${part.machineCode}_${idx}`;
-                  const isGroupCollapsed = groupingEnabled && collapsedGroups.has(part.machineCode);
                   const displayKode = extractDisplayPartCode(part.kode);
                   const subPrefix = extractSubPrefix(part.kode);
                   const rowStyle = getRowStyle(cr, idx);
@@ -753,14 +902,10 @@ export const StockView: React.FC<StockViewProps> = ({
                           title="Klik area kosong untuk ciutkan/buka grup · klik kode/nama untuk filter"
                           className="cursor-pointer border-t border-slate-300 bg-slate-100 text-slate-800 select-none hover:bg-slate-200/70 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-100 dark:hover:bg-slate-800"
                         >
-                          <td colSpan={10} className="px-3 py-1.5">
+                          <td colSpan={10} className="px-3 py-1">
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex min-w-0 items-center gap-1.5">
-                                {isGroupCollapsed ? (
-                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                                ) : (
-                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                                )}
+                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -782,32 +927,29 @@ export const StockView: React.FC<StockViewProps> = ({
                                 </button>
                               </div>
                               <span className="shrink-0 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                {isGroupCollapsed ? '(diciutkan) · ' : ''}
-                                {(filteredCountByMachine.get(part.machineCode) || 0).toLocaleString('id-ID')} item
+                                {entry.groupCount.toLocaleString('id-ID')} item
                               </span>
                             </div>
                           </td>
                         </tr>
                       )}
 
-                      {!isGroupCollapsed && (
                       <tr
                         style={rowStyle}
                         className="transition-colors hover:bg-blue-50/50 dark:hover:bg-slate-800/60"
                       >
-                        <td className="px-1.5 py-2 text-center">
+                        <td className="px-1 py-1.5 text-center">
                           <button
                             type="button"
                             onClick={() => setExpandedId(isExpanded ? null : part.id)}
                             title={isExpanded ? 'Tutup rincian' : 'Lihat catatan & rincian'}
                             aria-label={isExpanded ? 'Tutup rincian' : 'Lihat catatan & rincian'}
-                            className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
                           >
-                            {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                            {isExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                           </button>
                         </td>
-                        {/* Req #2 & #8: Mesin on LEFT of Kode; clicking filters Stock by machineCode in place */}
-                        <td className="px-2.5 py-2 font-mono whitespace-nowrap">
+                        <td className="truncate px-2 py-1.5 font-mono">
                           <button
                             type="button"
                             onClick={() => onFilterByMachine(part.machineCode)}
@@ -817,25 +959,24 @@ export const StockView: React.FC<StockViewProps> = ({
                             {part.machineCode}
                           </button>
                         </td>
-                        {/* Req #2 & #8: Kode displays ONLY the 6-digit part code (e.g. 401002 for E-401.002) */}
                         <td
-                          className="px-2.5 py-2 font-mono font-semibold whitespace-nowrap tabular-nums"
+                          className="truncate px-2 py-1.5 font-mono font-semibold tabular-nums"
                           title={`Kode penuh: ${part.kode}${subPrefix ? ` (Subkode ${part.machineCode} / ${subPrefix})` : ''}`}
                         >
                           {displayKode}
                         </td>
-                        <td className="px-2.5 py-2 whitespace-nowrap opacity-90">
+                        <td className="truncate px-2 py-1.5 opacity-90" title={machine?.location || '-'}>
                           {machine?.location || <span className="opacity-40">-</span>}
                         </td>
-                        <td className="px-2.5 py-2">
-                          <div className="flex flex-col gap-0.5">
-                            <span className="font-medium leading-snug">
+                        <td className="px-2 py-1.5">
+                          <div className="flex min-w-0 flex-col gap-0.5">
+                            <span className="truncate font-medium leading-snug" title={part.namaBarang}>
                               {part.namaBarang || (
                                 <span className="italic opacity-55">(Nama belum diisi)</span>
                               )}
                             </span>
                             {(tuples.length > 0 || allTags.length > 0 || part.notes.length > 0) && (
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] opacity-80">
+                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] opacity-80">
                                 {tuples.length > 0 && rowDimType && (
                                   <span className="font-mono text-blue-700 dark:text-blue-300">
                                     {formatDimensionLabels(tuples[0], rowDimType)}
@@ -865,19 +1006,18 @@ export const StockView: React.FC<StockViewProps> = ({
                             )}
                           </div>
                         </td>
-                        <td className="px-2 py-2 text-center whitespace-nowrap opacity-90">{part.satuan || '-'}</td>
-                        <td className="px-2.5 py-2 text-right font-mono font-semibold whitespace-nowrap tabular-nums">
+                        <td className="truncate px-1 py-1.5 text-center opacity-90">{part.satuan || '-'}</td>
+                        <td className="truncate px-2 py-1.5 text-right font-mono font-semibold tabular-nums">
                           {formatSaldoId(part.saldo, part.saldoRaw)}
                         </td>
-                        {/* Req #9: Clicking Lokasi Rak jumps directly to Warehouse Map highlighting that location */}
-                        <td className="px-2.5 py-2">
-                          <div className="flex flex-col items-start">
+                        <td className="px-2 py-1.5">
+                          <div className="flex min-w-0 flex-col items-start">
                             {part.lokasi ? (
                               <button
                                 type="button"
                                 onClick={() => onCheckLocation(part)}
                                 title={`Buka peta gudang untuk lokasi ${part.lokasi}`}
-                                className="font-mono whitespace-nowrap underline-offset-2 hover:underline cursor-pointer text-left"
+                                className="max-w-full truncate font-mono underline-offset-2 hover:underline cursor-pointer text-left"
                               >
                                 {part.lokasi}
                               </button>
@@ -885,15 +1025,16 @@ export const StockView: React.FC<StockViewProps> = ({
                               <span className="font-mono opacity-40">-</span>
                             )}
                             {part.relocationNote && (
-                              <span className="text-[10px] font-medium opacity-80">{part.relocationNote}</span>
+                              <span className="max-w-full truncate text-[10px] font-medium opacity-80" title={part.relocationNote}>
+                                {part.relocationNote}
+                              </span>
                             )}
                           </div>
                         </td>
-                        <td className="px-2.5 py-2 whitespace-nowrap text-[11px] font-medium">
+                        <td className="truncate px-2 py-1.5 text-[10px] font-medium" title={cr ? cr.label || cr.name : part.colorKey}>
                           {cr ? cr.label || cr.name : part.colorKey}
                         </td>
-                        {/* Req #9: Removed separate MapPin button from Actions column */}
-                        <td className="px-2 py-1.5">
+                        <td className="px-1 py-1">
                           <div className="flex items-center justify-center gap-0.5">
                             <IconBtn
                               size="sm"
@@ -920,27 +1061,26 @@ export const StockView: React.FC<StockViewProps> = ({
                           </div>
                         </td>
                       </tr>
-                      )}
 
                       {/* Expandable Notes & Details Panel */}
-                      {!isGroupCollapsed && isExpanded && (
+                      {isExpanded && (
                         <tr className="bg-slate-50/90 dark:bg-slate-950/70">
-                          <td colSpan={10} className="px-6 py-3">
+                          <td colSpan={10} className="px-6 py-2.5">
                             <div className="grid gap-3 md:grid-cols-3">
                               <div className="md:col-span-2">
-                                <div className="mb-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                                  Catatan Fungsi & Pemakaian ({part.notes.length})
+                                <div className="mb-1 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                  Catatan Fungsi &amp; Pemakaian ({part.notes.length})
                                 </div>
                                 {part.notes.length === 0 ? (
                                   <p className="text-xs italic text-slate-500 dark:text-slate-400">
                                     Belum ada catatan untuk sparepart ini.
                                   </p>
                                 ) : (
-                                  <ul className="space-y-1.5">
+                                  <ul className="space-y-1">
                                     {part.notes.map((n) => (
                                       <li
                                         key={n.id}
-                                        className="flex items-start justify-between gap-2 border-b border-slate-200 pb-1.5 text-xs text-slate-700 last:border-b-0 dark:border-slate-800 dark:text-slate-300"
+                                        className="flex items-start justify-between gap-2 border-b border-slate-200 pb-1 text-xs text-slate-700 last:border-b-0 dark:border-slate-800 dark:text-slate-300"
                                       >
                                         <div>
                                           <p>{n.text}</p>
@@ -963,7 +1103,7 @@ export const StockView: React.FC<StockViewProps> = ({
                                   </ul>
                                 )}
                                 {editMode && (
-                                  <div className="mt-2.5 flex gap-2">
+                                  <div className="mt-2 flex gap-2">
                                     <input
                                       type="text"
                                       value={noteDraft[part.id] || ''}
@@ -974,7 +1114,7 @@ export const StockView: React.FC<StockViewProps> = ({
                                         if (e.key === 'Enter') handleNoteSubmit(part);
                                       }}
                                       placeholder="Tambah catatan fungsi / dipakai di mesin mana..."
-                                      className="h-8 flex-1 rounded border border-slate-300 bg-white px-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                      className="h-7 flex-1 rounded border border-slate-300 bg-white px-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                                     />
                                     <IconBtn
                                       size="sm"
@@ -982,7 +1122,7 @@ export const StockView: React.FC<StockViewProps> = ({
                                       tooltip="Tambah catatan (+)"
                                       onClick={() => handleNoteSubmit(part)}
                                     >
-                                      <Plus className="h-4 w-4" />
+                                      <Plus className="h-3.5 w-3.5" />
                                     </IconBtn>
                                   </div>
                                 )}
@@ -1023,19 +1163,46 @@ export const StockView: React.FC<StockViewProps> = ({
       </div>
 
       {/* MOBILE CARD VIEW */}
-      <div className="flex-1 space-y-2 overflow-y-auto pb-20 md:hidden">
-        {visibleRows.length === 0 ? (
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pb-16 md:hidden">
+        {!pinSearchToolbar && <div className="mb-2">{toolbarNode}</div>}
+        {visibleEntries.length === 0 ? (
           <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
             Tidak ada sparepart yang cocok.
           </div>
         ) : (
-          visibleRows.map((part, idx) => {
+          visibleEntries.map((entry, idx) => {
+            if (entry.kind === 'collapsed-group') {
+              const machine = machineMap.get(entry.machineCode);
+              return (
+                <div
+                  key={`mcol_${entry.machineCode}_${idx}`}
+                  onClick={() => toggleGroupCollapse(entry.machineCode)}
+                  className="sticky top-0 z-10 flex cursor-pointer items-center justify-between rounded bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800 select-none dark:bg-slate-800 dark:text-slate-100"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onFilterByMachine(entry.machineCode);
+                      }}
+                      className="truncate text-left hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer"
+                    >
+                      <span className="font-mono">{entry.machineCode}</span> · {machine?.name || `Mesin ${entry.machineCode}`}
+                    </button>
+                  </div>
+                  <span className="shrink-0 font-mono text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                    (diciutkan) · {entry.groupCount} item
+                  </span>
+                </div>
+              );
+            }
+            const part = entry.part;
             const machine = machineMap.get(part.machineCode);
             const cr = colorMap.get(part.colorKey);
             const isExpanded = expandedId === part.id;
-            const prevMachineCode = idx > 0 ? visibleRows[idx - 1].machineCode : null;
-            const showGroupHeader = groupingEnabled && part.machineCode !== prevMachineCode;
-            const isGroupCollapsed = groupingEnabled && collapsedGroups.has(part.machineCode);
+            const showGroupHeader = groupingEnabled && entry.isFirstInGroup;
             const cardStyle = getRowStyle(cr, 0);
             const displayKode = extractDisplayPartCode(part.kode);
 
@@ -1047,11 +1214,7 @@ export const StockView: React.FC<StockViewProps> = ({
                     className="sticky top-0 z-10 flex cursor-pointer items-center justify-between rounded bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800 select-none dark:bg-slate-800 dark:text-slate-100"
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
-                      {isGroupCollapsed ? (
-                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                      )}
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1064,12 +1227,11 @@ export const StockView: React.FC<StockViewProps> = ({
                       </button>
                     </div>
                     <span className="shrink-0 font-mono text-[10px] font-normal text-slate-500 dark:text-slate-400">
-                      {filteredCountByMachine.get(part.machineCode) || 0} item
+                      {entry.groupCount} item
                     </span>
                   </div>
                 )}
 
-                {!isGroupCollapsed && (
                 <div
                   style={cardStyle}
                   className="rounded-lg border border-slate-200/80 dark:border-slate-800"
@@ -1199,15 +1361,14 @@ export const StockView: React.FC<StockViewProps> = ({
                     </div>
                   )}
                 </div>
-                )}
               </React.Fragment>
             );
           })
         )}
       </div>
 
-      {/* Dynamic Pagination Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+      {/* Dynamic Pagination Bar (adjusts automatically when groups collapse, #1) */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
         <div className="flex items-center gap-2">
           <span>Baris:</span>
           <select
@@ -1217,16 +1378,17 @@ export const StockView: React.FC<StockViewProps> = ({
               onChangePage(1);
             }}
             aria-label="Jumlah baris per halaman"
-            className="h-8 rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            className="h-7 rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           >
             {pageSizeOptions.map((opt) => (
               <option key={opt} value={opt}>
-                {opt === totalFiltered && totalFiltered > 25 ? `Semua (${opt.toLocaleString('id-ID')})` : opt.toLocaleString('id-ID')}
+                {opt === totalVisual && totalVisual > 25 ? `Semua (${opt.toLocaleString('id-ID')})` : opt.toLocaleString('id-ID')}
               </option>
             ))}
           </select>
           <span className="hidden font-mono tabular-nums sm:inline">
-            {totalFiltered === 0 ? '0' : `${startIdx + 1}–${Math.min(startIdx + effectivePageSize, totalFiltered)}`} / {totalFiltered.toLocaleString('id-ID')}
+            {totalVisual === 0 ? '0' : `${startIdx + 1}–${Math.min(startIdx + effectivePageSize, totalVisual)}`} / {totalVisual.toLocaleString('id-ID')}
+            {collapsedGroups.size > 0 && groupingEnabled ? ` (${totalFiltered.toLocaleString('id-ID')} part)` : ''}
           </span>
         </div>
 

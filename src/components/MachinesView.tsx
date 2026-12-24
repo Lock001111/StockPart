@@ -15,6 +15,8 @@ interface MachinesViewProps {
   onBack?: () => void;
   backLabel?: string;
   onOverlayChange?: (id: string, closer: (() => void) | null) => void;
+  initialScrollTop?: number;
+  onScrollTopChange?: (top: number) => void;
 }
 
 export const MachinesView: React.FC<MachinesViewProps> = ({
@@ -29,12 +31,21 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   onBack,
   backLabel,
   onOverlayChange,
+  initialScrollTop = 0,
+  onScrollTopChange,
 }) => {
   const [query, setQuery] = useState(initialSearch);
   const [locFilter, setLocFilter] = useState('');
   const [editing, setEditing] = useState<Machine | null>(null);
   const [isAdding, setIsAdding] = useState(false);
   const lastEscRef = useRef<number>(0);
+  const desktopScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (desktopScrollRef.current && initialScrollTop > 0) {
+      desktopScrollRef.current.scrollTop = initialScrollTop;
+    }
+  }, [initialScrollTop]);
 
   useEffect(() => {
     if (!onOverlayChange) return;
@@ -200,7 +211,11 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       </div>
 
       {/* Desktop compact table — zero horizontal scroll (#4, #12) */}
-      <div className="hidden min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:block">
+      <div
+        ref={desktopScrollRef}
+        onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
+        className="hidden min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:block"
+      >
         <table className="w-full table-fixed border-collapse text-left text-[11px]">
           <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
             <tr>

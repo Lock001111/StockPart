@@ -404,6 +404,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   dimensionTypes: DEFAULT_DIMENSION_TYPES,
   defaultPageSize: 50,
   showColumnFilters: true,
+  pinSearchToolbar: true,
   autoBackup: DEFAULT_AUTO_BACKUP,
 };
 

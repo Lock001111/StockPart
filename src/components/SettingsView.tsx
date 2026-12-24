@@ -1,12 +1,14 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowDown,
   ArrowUp,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   Database,
   Download,
+  Info,
   Laptop,
   Monitor,
   Moon,
@@ -15,13 +17,17 @@ import {
   Plus,
   RotateCcw,
   Ruler,
+  Search,
   Sun,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { formatTimestampId } from '../constants/defaults';
 import { formatBytesId, parseBackupFile } from '../lib/backup';
 import type {
+  ActivityLogCategory,
+  ActivityLogEntry,
   AppMeta,
   AppSettings,
   AutoBackupSettings,
@@ -36,7 +42,29 @@ import type {
 } from '../types';
 import { IconBtn } from './IconBtn';
 
-type SettingTab = 'appearance' | 'colors' | 'dimensions' | 'backup' | 'system';
+type SettingTab = 'appearance' | 'colors' | 'dimensions' | 'backup' | 'logs' | 'system';
+
+const LOG_CATEGORY_LABELS: Record<ActivityLogCategory, string> = {
+  crud: 'Perubahan Data',
+  search: 'Pencarian',
+  import_export: 'Impor/Ekspor',
+  backup: 'Backup/Restore',
+  sync: 'Sinkronisasi',
+  settings: 'Setting',
+  navigation: 'Navigasi',
+  system: 'Sistem',
+};
+
+const LOG_CATEGORY_STYLES: Record<ActivityLogCategory, string> = {
+  crud: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300',
+  search: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+  import_export: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300',
+  backup: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+  sync: 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300',
+  settings: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
+  navigation: 'bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300',
+  system: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+};
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -47,6 +75,8 @@ interface SettingsViewProps {
   totalRefs: number;
   partOverrides: PartOverride[];
   backups: BackupSnapshot[];
+  activityLogs: ActivityLogEntry[];
+  hasNonDefaultColors: boolean;
   pwaState: {
     isInstallable: boolean;
     isInstalled: boolean;
@@ -63,6 +93,8 @@ interface SettingsViewProps {
   onDownloadSnapshot: (snap: BackupSnapshot) => void;
   onDeleteSnapshot: (id: string) => Promise<void>;
   onDeleteOverride: (originalKode: string) => Promise<void>;
+  onClearActivityLogs: () => Promise<void>;
+  onOverlayChange?: (id: string, closer: (() => void) | null) => void;
 }
 
 const SETTING_TABS: {
@@ -75,6 +107,7 @@ const SETTING_TABS: {
   { id: 'colors', label: 'Warna Font', desc: 'Aturan warna teks stok', icon: Palette },
   { id: 'dimensions', label: 'Ukuran & Search', desc: 'Susunan & alias part', icon: Ruler },
   { id: 'backup', label: 'Backup & Restore', desc: 'Otomatis & manual', icon: Archive },
+  { id: 'logs', label: 'Log Aktivitas', desc: 'Riwayat lengkap aksi', icon: ClipboardList },
   { id: 'system', label: 'Data & Sistem', desc: 'Ringkasan & reset data', icon: Database },
 ];
 
@@ -87,6 +120,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   totalRefs,
   partOverrides,
   backups,
+  activityLogs,
+  hasNonDefaultColors,
   pwaState,
   onUpdateSettings,
   onResetFromSeed,
@@ -96,9 +131,75 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDownloadSnapshot,
   onDeleteSnapshot,
   onDeleteOverride,
+  onClearActivityLogs,
+  onOverlayChange,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingTab>('appearance');
   const [expandedDimId, setExpandedDimId] = useState<string | null>(null);
+  const [showColorNotice, setShowColorNotice] = useState(false);
+
+  // Activity Log filters (#12)
+  const [logSearch, setLogSearch] = useState('');
+  const [logCategory, setLogCategory] = useState<'all' | ActivityLogCategory>('all');
+  const [logDateFrom, setLogDateFrom] = useState('');
+  const [logDateTo, setLogDateTo] = useState('');
+  const [confirmClearLogs, setConfirmClearLogs] = useState(false);
+
+  useEffect(() => {
+    if (!onOverlayChange) return;
+    if (showColorNotice) onOverlayChange('settings-color-notice', () => setShowColorNotice(false));
+    else onOverlayChange('settings-color-notice', null);
+    return () => onOverlayChange('settings-color-notice', null);
+  }, [showColorNotice, onOverlayChange]);
+
+  const filteredLogs = useMemo(() => {
+    const q = logSearch.trim().toLowerCase();
+    const fromMs = logDateFrom ? new Date(`${logDateFrom}T00:00:00`).getTime() : null;
+    const toMs = logDateTo ? new Date(`${logDateTo}T23:59:59.999`).getTime() : null;
+    return activityLogs.filter((entry) => {
+      if (logCategory !== 'all' && entry.category !== logCategory) return false;
+      if (fromMs !== null || toMs !== null) {
+        const ts = new Date(entry.timestamp).getTime();
+        if (fromMs !== null && ts < fromMs) return false;
+        if (toMs !== null && ts > toMs) return false;
+      }
+      if (!q) return true;
+      return `${entry.action} ${entry.summary} ${entry.details || ''} ${LOG_CATEGORY_LABELS[entry.category]}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [activityLogs, logSearch, logCategory, logDateFrom, logDateTo]);
+
+  const exportLogsCsv = () => {
+    const header = ['Waktu', 'Kategori', 'Aksi', 'Ringkasan', 'Detail'];
+    const esc = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
+    const rows = filteredLogs.map((l) =>
+      [l.timestamp, LOG_CATEGORY_LABELS[l.category], l.action, l.summary, l.details || '']
+        .map(esc)
+        .join(','),
+    );
+    const blob = new Blob([[header.join(','), ...rows].join('\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `log-aktivitas-gudangpart-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const exportLogsJson = () => {
+    const blob = new Blob([JSON.stringify(filteredLogs, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `log-aktivitas-gudangpart-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const [newColorName, setNewColorName] = useState('');
   const [newColorHex, setNewColorHex] = useState('#0D9488');
@@ -313,14 +414,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   return (
     <div className="flex h-full w-full flex-col gap-3 overflow-hidden text-xs md:flex-row">
       {/* Category Sidebar (Desktop) / Horizontal Tabs (Mobile) — full-width layout (#21, #22) */}
-      <aside className="shrink-0 overflow-x-auto rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900 md:w-60 md:overflow-y-auto md:p-3">
-        <div className="mb-2 hidden border-b border-slate-100 pb-2 dark:border-slate-800 md:block">
-          <h1 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-            Setting
-          </h1>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            Pilih kategori pengaturan di bawah
-          </p>
+      <aside className="shrink-0 overflow-x-auto rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900 md:w-56 md:overflow-y-auto md:p-2.5">
+        <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-100 pb-2 dark:border-slate-800">
+          <div className="min-w-0">
+            <h1 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              Setting
+            </h1>
+            <p className="hidden text-[10px] text-slate-500 dark:text-slate-400 md:block">
+              Pengaturan & log aktivitas
+            </p>
+          </div>
+          {/* Info button for CSV font color notification (#2) */}
+          <button
+            type="button"
+            onClick={() => setShowColorNotice(true)}
+            title="Informasi pemberitahuan warna font CSV / Excel"
+            aria-label="Informasi warna font CSV"
+            className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer"
+          >
+            <Info className="h-4 w-4" />
+            {!hasNonDefaultColors && (
+              <span
+                aria-hidden="true"
+                className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-500 ring-1 ring-white dark:ring-slate-800"
+              />
+            )}
+          </button>
         </div>
         <nav className="flex gap-1 md:flex-col md:gap-1" aria-label="Kategori Setting">
           {SETTING_TABS.map((t) => {
@@ -338,8 +457,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }`}
               >
                 <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-white' : 'text-slate-400'}`} />
-                <div className="min-w-0">
-                  <div className="whitespace-nowrap font-semibold">{t.label}</div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-1 whitespace-nowrap font-semibold">
+                    <span>{t.label}</span>
+                    {t.id === 'logs' && activityLogs.length > 0 && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[9px] tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {activityLogs.length}
+                      </span>
+                    )}
+                  </div>
                   <div
                     className={`hidden truncate text-[10px] md:block ${
                       active ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
@@ -1123,7 +1255,196 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           )}
 
-          {/* TAB 5: DATA & SISTEM */}
+          {/* TAB 5: LOG AKTIVITAS (#12) */}
+          {activeTab === 'logs' && (
+            <section className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Log Aktivitas Aplikasi ({filteredLogs.length}/{activityLogs.length})
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Mencatat perubahan data, pencarian, impor/ekspor, backup, sinkronisasi, peta, setting, dan navigasi.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={filteredLogs.length === 0}
+                    onClick={exportLogsCsv}
+                    className="inline-flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    CSV
+                  </button>
+                  <button
+                    type="button"
+                    disabled={filteredLogs.length === 0}
+                    onClick={exportLogsJson}
+                    className="inline-flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    JSON
+                  </button>
+                  {!confirmClearLogs ? (
+                    <button
+                      type="button"
+                      disabled={activityLogs.length === 0}
+                      onClick={() => setConfirmClearLogs(true)}
+                      className="inline-flex h-8 items-center gap-1 rounded border border-red-300 bg-white px-2.5 text-[11px] font-medium text-red-700 hover:bg-red-50 disabled:opacity-40 dark:border-red-800 dark:bg-slate-950 dark:text-red-300 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Bersihkan
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearLogs(false)}
+                        className="h-8 rounded border border-slate-300 px-2 text-[11px] dark:border-slate-700 cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setConfirmClearLogs(false);
+                          await onClearActivityLogs();
+                        }}
+                        className="h-8 rounded bg-red-600 px-2.5 text-[11px] font-medium text-white hover:bg-red-700 cursor-pointer"
+                      >
+                        Ya, Hapus
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Filters */}
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950">
+                <div className="relative min-w-[180px] flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={logSearch}
+                    onChange={(e) => setLogSearch(e.target.value)}
+                    placeholder="Cari aksi, kode, atau ringkasan log..."
+                    className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-7 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                  {logSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setLogSearch('')}
+                      aria-label="Hapus filter log"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+                <select
+                  value={logCategory}
+                  onChange={(e) => setLogCategory(e.target.value as 'all' | ActivityLogCategory)}
+                  aria-label="Filter kategori log"
+                  className="h-8 rounded border border-slate-300 bg-white px-2 text-[11px] text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <option value="all">Semua Kategori</option>
+                  {(Object.keys(LOG_CATEGORY_LABELS) as ActivityLogCategory[]).map((cat) => (
+                    <option key={cat} value={cat}>
+                      {LOG_CATEGORY_LABELS[cat]}
+                    </option>
+                  ))}
+                </select>
+                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                  <span>Dari</span>
+                  <input
+                    type="date"
+                    value={logDateFrom}
+                    onChange={(e) => setLogDateFrom(e.target.value)}
+                    className="h-8 rounded border border-slate-300 bg-white px-1.5 text-[11px] text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                  <span>Sampai</span>
+                  <input
+                    type="date"
+                    value={logDateTo}
+                    onChange={(e) => setLogDateTo(e.target.value)}
+                    className="h-8 rounded border border-slate-300 bg-white px-1.5 text-[11px] text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                  />
+                </label>
+                {(logSearch || logCategory !== 'all' || logDateFrom || logDateTo) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLogSearch('');
+                      setLogCategory('all');
+                      setLogDateFrom('');
+                      setLogDateTo('');
+                    }}
+                    className="h-8 rounded border border-slate-300 bg-white px-2 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+
+              {filteredLogs.length === 0 ? (
+                <p className="py-8 text-center italic text-slate-500 dark:text-slate-400">
+                  Belum ada catatan aktivitas yang cocok.
+                </p>
+              ) : (
+                <div className="max-h-[420px] overflow-y-auto overflow-x-hidden rounded-md border border-slate-200 dark:border-slate-800">
+                  <table className="w-full table-fixed border-collapse text-left text-[11px]">
+                    <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                      <tr>
+                        <th className="w-[18%] px-2.5 py-2 font-semibold">Waktu</th>
+                        <th className="w-[15%] px-2 py-2 font-semibold">Kategori</th>
+                        <th className="w-[18%] px-2 py-2 font-semibold">Aksi</th>
+                        <th className="w-[49%] px-2 py-2 font-semibold">Ringkasan / Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
+                      {filteredLogs.slice(0, 500).map((entry) => (
+                        <tr key={entry.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                          <td className="truncate px-2.5 py-1.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                            {formatTimestampId(entry.timestamp)}
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <span
+                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${LOG_CATEGORY_STYLES[entry.category]}`}
+                            >
+                              {LOG_CATEGORY_LABELS[entry.category]}
+                            </span>
+                          </td>
+                          <td className="truncate px-2 py-1.5 font-medium text-slate-800 dark:text-slate-200" title={entry.action}>
+                            {entry.action}
+                          </td>
+                          <td className="px-2 py-1.5 text-slate-700 dark:text-slate-300">
+                            <div className="truncate" title={entry.summary}>
+                              {entry.summary}
+                            </div>
+                            {entry.details && (
+                              <div className="truncate font-mono text-[10px] text-slate-400" title={entry.details}>
+                                {entry.details}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {filteredLogs.length > 500 && (
+                    <div className="border-t border-slate-200 bg-slate-50 py-1.5 text-center text-[10px] text-slate-500 dark:border-slate-800 dark:bg-slate-950">
+                      Menampilkan 500 terbaru dari {filteredLogs.length} log. Ekspor CSV/JSON untuk melihat semua.
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* TAB 6: DATA & SISTEM */}
           {activeTab === 'system' && (
             <div className="space-y-4">
               <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
@@ -1245,6 +1566,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Info Notification Modal for CSV Font Color Limitation (#2) */}
+      {showColorNotice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                  <Info className="h-4 w-4" />
+                </span>
+                <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Pemberitahuan Warna Font Sumber
+                </h3>
+              </div>
+              <IconBtn size="sm" tooltip="Tutup" onClick={() => setShowColorNotice(false)}>
+                <X className="h-4 w-4" />
+              </IconBtn>
+            </div>
+            <p className="mt-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              <strong>Warna CSV terbatas:</strong> file <code className="font-mono">.csv</code> tidak menyimpan informasi warna teks/font Excel.
+            </p>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Untuk menampilkan warna font asli seperti hijau, kuning, oranye, biru, atau merah sesuai file sumber, impor file <code className="font-mono">.xlsx</code> atau <code className="font-mono">.xls</code> melalui tombol Impor/Ekspor di bilah atas.
+            </p>
+            <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Status data saat ini:{' '}
+                <strong className={hasNonDefaultColors ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}>
+                  {hasNonDefaultColors ? 'Warna font kustom terdeteksi' : 'Hanya warna default (CSV)'}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowColorNotice(false)}
+                className="rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer"
+              >
+                Mengerti
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

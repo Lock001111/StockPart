@@ -6,7 +6,7 @@ import type {
   SortField,
   SparePart,
 } from '../types';
-import { extractDisplayPartCode, normalizeDashes } from './codeParser';
+import { extractDisplayPartCode, normalizeDashes, parseRackLocation } from './codeParser';
 
 /**
  * Normalize dimensions inside text so "40 x 50 x 25", "40×50×25", "40*50*25", "40 - 50 - 25"
@@ -210,6 +210,12 @@ export function filterAndSortParts(
     !!cfColor ||
     !!cfTag;
 
+  // Pre-parse location filter structurally so "A.1-5" matches "A.1 - 5", "A. 1 - 5", etc.
+  const cfLokasiCompact = cfLokasi ? normalizeDashes(cfLokasi).replace(/[\s._-]+/g, '').toLowerCase() : '';
+  const cfLokasiParsed = cfLokasi ? parseRackLocation(cfLokasi) : null;
+  const cfLokasiHasCell =
+    !!cfLokasiParsed?.area && (cfLokasiParsed.box !== null || cfLokasiParsed.tier !== null);
+
   // Pre-parse global query
   const qNorm = normalizeDashes(trimmedQ).toLowerCase();
   const qCanonical = canonicalizeDimensions(trimmedQ);
@@ -272,8 +278,25 @@ export function filterAndSortParts(
         }
       }
       if (cfLokasi) {
-        const locStr = `${part.lokasi} ${part.relocationNote || ''}`.toLowerCase();
-        if (!normalizeDashes(locStr).includes(normalizeDashes(cfLokasi))) continue;
+        const locRaw = `${part.lokasi} ${part.relocationNote || ''}`.trim();
+        const locNorm = normalizeDashes(locRaw).toLowerCase();
+        if (cfLokasiHasCell && cfLokasiParsed?.area) {
+          const partParsed = parseRackLocation(part.lokasi, part.relocationNote || '');
+          const areaMatch = partParsed.area?.toUpperCase() === cfLokasiParsed.area.toUpperCase();
+          const boxMatch = cfLokasiParsed.box === null || partParsed.box === cfLokasiParsed.box;
+          const tierMatch = cfLokasiParsed.tier === null || partParsed.tier === cfLokasiParsed.tier;
+          if (!(areaMatch && boxMatch && tierMatch)) {
+            const locCompact = locNorm.replace(/[\s._-]+/g, '');
+            if (!locNorm.includes(normalizeDashes(cfLokasi)) && !locCompact.includes(cfLokasiCompact)) {
+              continue;
+            }
+          }
+        } else {
+          const locCompact = locNorm.replace(/[\s._-]+/g, '');
+          if (!locNorm.includes(normalizeDashes(cfLokasi)) && !locCompact.includes(cfLokasiCompact)) {
+            continue;
+          }
+        }
       }
       if (cfKat && !part.kategori.toLowerCase().includes(cfKat)) continue;
       if (cfColor && part.colorKey !== cfColor) continue;

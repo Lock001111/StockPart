@@ -38,6 +38,8 @@ interface DimensionFinderViewProps {
   onSearchInStock: (partTypeId: string, query: string) => void;
   onCheckLocation?: (part: SparePart) => void;
   onOverlayChange?: (id: string, closer: (() => void) | null) => void;
+  initialScrollTop?: number;
+  onScrollTopChange?: (top: number) => void;
 }
 
 export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
@@ -53,23 +55,29 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   onSearchInStock,
   onCheckLocation,
   onOverlayChange,
+  initialScrollTop = 0,
+  onScrollTopChange,
 }) => {
-  const [activeId, setActiveId] = useState(dimensionTypes[0]?.id || 'oring');
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  // Only set when user types keywords matching a registered part type or loads a saved ref (#10)
+  const [matchedTypeId, setMatchedTypeId] = useState<string | null>(null);
   const activeType = useMemo(
-    () => dimensionTypes.find((d) => d.id === activeId) || dimensionTypes[0],
-    [dimensionTypes, activeId],
+    () => (matchedTypeId ? dimensionTypes.find((d) => d.id === matchedTypeId) || null : null),
+    [dimensionTypes, matchedTypeId],
   );
-  // Unified smart dimension search input (#19)
+  // Unified smart dimension search input (#10, #19)
   const [quickQuery, setQuickQuery] = useState('');
   const [hasUserEnteredParams, setHasUserEnteredParams] = useState(false);
   const lastEscRef = useRef<number>(0);
 
-  const [inputs, setInputs] = useState<Record<string, string>>(() => ({
-    CS: '2',
-    ID: '15',
-    OD: '',
-    W: '25',
-  }));
+  const [inputs, setInputs] = useState<Record<string, string>>({});
+
+  // Restore scroll position when returning via Back button (#6)
+  useEffect(() => {
+    if (scrollContainerRef.current && initialScrollTop > 0) {
+      scrollContainerRef.current.scrollTop = initialScrollTop;
+    }
+  }, [initialScrollTop]);
   const [refTitle, setRefTitle] = useState('');
   const [refUrl, setRefUrl] = useState('');
   const [refNotes, setRefNotes] = useState('');
@@ -109,11 +117,12 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     setTimeout(() => setToastMsg(''), 2800);
   };
 
-  // Unified search parser: detects part type from keywords + fills dimension parameters automatically (#19)
+  // Unified search parser: detects registered part type from keywords + fills dimension parameters automatically (#10, #19)
   const handleQuickQueryChange = (val: string) => {
     setQuickQuery(val);
     const trimmed = val.trim();
     if (!trimmed) {
+      setMatchedTypeId(null);
       setHasUserEnteredParams(false);
       return;
     }
@@ -126,41 +135,41 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       }),
     );
     const tuples = extractDimensionTuples(trimmed);
-    const targetType = matchedType || activeType;
 
-    if (matchedType && matchedType.id !== activeId) {
-      setActiveId(matchedType.id);
-    }
-
-    if (tuples.length > 0 && targetType) {
-      const nums = tuples[0].split('x');
-      const nextInputs: Record<string, string> = {};
-      targetType.params.forEach((p) => {
-        nextInputs[p.key] = '';
-      });
-      targetType.dimensionOrder.forEach((paramKey, idx) => {
-        if (nums[idx] !== undefined) nextInputs[paramKey] = nums[idx];
-      });
-      setInputs(nextInputs);
-      setHasUserEnteredParams(true);
-    } else if (matchedType) {
-      setHasUserEnteredParams(true);
-    }
-  };
-
-  const handleSelectType = (type: PartDimensionType) => {
-    setActiveId(type.id);
-    const next: Record<string, string> = {};
-    const autoKey = type.autoCalcMode === 'torus' ? type.autoParamKey || null : null;
-    type.params.forEach((p) => {
-      if (autoKey && p.key === autoKey) {
-        next[p.key] = '';
-      } else {
-        next[p.key] = String(type.sampleValues[p.key] ?? '');
+    if (matchedType) {
+      setMatchedTypeId(matchedType.id);
+      if (tuples.length > 0) {
+        const nums = tuples[0].split('x');
+        const nextInputs: Record<string, string> = {};
+        matchedType.params.forEach((p) => {
+          nextInputs[p.key] = '';
+        });
+        matchedType.dimensionOrder.forEach((paramKey, idx) => {
+          if (nums[idx] !== undefined) nextInputs[paramKey] = nums[idx];
+        });
+        setInputs(nextInputs);
+      } else if (matchedType.id !== matchedTypeId) {
+        const nextInputs: Record<string, string> = {};
+        const autoKey = matchedType.autoCalcMode === 'torus' ? matchedType.autoParamKey || null : null;
+        matchedType.params.forEach((p) => {
+          nextInputs[p.key] = autoKey && p.key === autoKey ? '' : String(matchedType.sampleValues[p.key] ?? '');
+        });
+        setInputs(nextInputs);
       }
-    });
-    setInputs(next);
-    setHasUserEnteredParams(true);
+      setHasUserEnteredParams(true);
+    } else {
+      setMatchedTypeId(null);
+      if (tuples.length > 0) {
+        const nums = tuples[0].split('x');
+        const nextInputs: Record<string, string> = {
+          ID: nums[0] || '',
+          OD: nums[1] || '',
+          W: nums[2] || '',
+        };
+        setInputs(nextInputs);
+        setHasUserEnteredParams(true);
+      }
+    }
   };
 
   const updateActiveType = (patch: Partial<PartDimensionType>) => {
@@ -251,9 +260,28 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     };
   }, [activeType, inputs]);
 
-  const queryTuple = activeType
-    ? activeType.dimensionOrder.map((k) => computed.values[k] ?? 0).join('x')
-    : '';
+  // Fallback generic params when user hasn't typed a registered part name yet (#10)
+  const genericParams: DimParamDef[] = useMemo(
+    () => [
+      { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id' },
+      { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od' },
+      { key: 'W', label: 'Tebal / Lebar (T)', shortLabel: 'T', unit: 'mm', role: 'width' },
+    ],
+    [],
+  );
+
+  const displayedParams = activeType ? activeType.params : genericParams;
+  const effectiveOrder = activeType ? activeType.dimensionOrder : ['ID', 'OD', 'W'];
+
+  const queryTuple = useMemo(() => {
+    if (activeType) {
+      return activeType.dimensionOrder.map((k) => computed.values[k] ?? 0).join('x');
+    }
+    return effectiveOrder
+      .map((k) => (inputs[k] || '').trim())
+      .filter(Boolean)
+      .join('x');
+  }, [activeType, computed.values, effectiveOrder, inputs]);
 
   // Automatic live stock matching below calculator (max 10 shown inline) (#18)
   const effectiveMatchQuery = useMemo(() => {
@@ -263,8 +291,8 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       if (tuples.length > 0) return tuples[0].replace(/x/g, ' x ');
       return q;
     }
-    if (hasUserEnteredParams && activeType) {
-      const filledOrderValues = activeType.dimensionOrder
+    if (hasUserEnteredParams) {
+      const filledOrderValues = effectiveOrder
         .map((k) => (inputs[k] || '').trim())
         .filter(Boolean);
       if (filledOrderValues.length >= 2) {
@@ -272,21 +300,21 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       }
     }
     return '';
-  }, [quickQuery, hasUserEnteredParams, activeType, inputs]);
+  }, [quickQuery, hasUserEnteredParams, effectiveOrder, inputs]);
 
   const liveMatches = useMemo(() => {
-    if (!effectiveMatchQuery || !activeType) return [];
+    if (!effectiveMatchQuery) return [];
     const hasTuple = extractDimensionTuples(effectiveMatchQuery).length > 0;
     return filterAndSortParts(
       parts,
       machineMap,
       {
         query: effectiveMatchQuery,
-        engineMode: hasTuple ? 'defined' : 'smart',
-        matchMode: 'and',
+        engineMode: hasTuple && activeType ? 'defined' : 'smart',
+        matchMode: 'or',
         includeHashtags: true,
         includeNotes: true,
-        activePartTypeId: activeType.id,
+        activePartTypeId: activeType?.id || dimensionTypes[0]?.id || '',
         columnFilters: { ...EMPTY_COLUMN_FILTERS },
       },
       'kode',
@@ -333,12 +361,14 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   };
 
   const applySavedRef = (r: SavedDimensionRef) => {
-    setActiveId(r.partTypeId);
+    setMatchedTypeId(r.partTypeId);
+    setQuickQuery(r.partTypeName);
     const next: Record<string, string> = {};
     Object.entries(r.values).forEach(([k, v]) => {
       next[k] = String(v);
     });
     setInputs(next);
+    setHasUserEnteredParams(true);
     setRefTitle(r.referenceTitle);
     setRefUrl(r.referenceUrl || '');
     setRefNotes(r.notes);
@@ -378,7 +408,8 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       sampleValues: newTemplate === 'torus' ? { CS: 3, ID: 20, OD: 26 } : { ID: 30, OD: 50, W: 10 },
     };
     onUpdateDimensionTypes([...dimensionTypes, created]);
-    setActiveId(id);
+    setMatchedTypeId(id);
+    setQuickQuery(name);
     setNewName('');
     setNewKeywords('');
     setNewAutoMode('none');
@@ -433,15 +464,20 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     });
   };
 
-  if (!activeType) return null;
-
-  const autoSelectVal = activeType.autoCalcMode === 'torus' && activeType.autoParamKey ? activeType.autoParamKey : '__none__';
+  const autoSelectVal =
+    activeType && activeType.autoCalcMode === 'torus' && activeType.autoParamKey
+      ? activeType.autoParamKey
+      : '__none__';
 
   return (
-    <div className="flex h-full flex-col gap-3 overflow-y-auto pb-20 md:pb-4">
-      {/* Unified smart search + auto-detect part type & parameters (#19) */}
-      <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+    <div
+      ref={scrollContainerRef}
+      onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
+      className="flex h-full min-h-0 flex-col gap-2.5 overflow-y-auto overflow-x-hidden pb-16 md:pb-2"
+    >
+      {/* Unified search + parameters only — no part selector buttons (#10, #19) */}
+      <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-blue-600 dark:text-blue-400" />
             <input
@@ -454,6 +490,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   const now = Date.now();
                   if (now - lastEscRef.current < 800) {
                     setQuickQuery('');
+                    setMatchedTypeId(null);
                     setHasUserEnteredParams(false);
                     lastEscRef.current = 0;
                   } else {
@@ -461,14 +498,15 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   }
                 }
               }}
-              placeholder="Ketik langsung part & ukuran — cth: o-ring 2x15, lip seal 40 x 50 x 25, atau 40x50x25 (ESC 2× hapus)"
-              className="h-10 w-full rounded-md border border-blue-300 bg-blue-50/40 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-blue-900 dark:bg-blue-950/30 dark:text-slate-100"
+              placeholder="Ketik part & ukuran (cth: o-ring 2x15, lip seal 40 x 50 x 25, bearing 6204) — ESC 2× hapus"
+              className="h-9 w-full rounded-md border border-blue-300 bg-blue-50/40 pl-9 pr-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-blue-900 dark:bg-blue-950/30 dark:text-slate-100"
             />
             {quickQuery && (
               <button
                 type="button"
                 onClick={() => {
                   setQuickQuery('');
+                  setMatchedTypeId(null);
                   setHasUserEnteredParams(false);
                 }}
                 aria-label="Hapus pencarian"
@@ -478,88 +516,79 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               </button>
             )}
           </div>
-          <span className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400">
-            Terdeteksi: <strong className="text-slate-800 dark:text-slate-100">{activeType.name}</strong>
-          </span>
-        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {dimensionTypes.map((dt) => (
-              <button
-                key={dt.id}
-                type="button"
-                onClick={() => handleSelectType(dt)}
-                className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                  dt.id === activeType.id
-                    ? 'border-blue-600 bg-blue-600 text-white'
-                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
-              >
-                {dt.name}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setShowAddPart(true)}
-              className="inline-flex items-center gap-1 rounded-md border border-dashed border-blue-400 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 dark:border-blue-700 dark:text-blue-300 dark:hover:bg-blue-950/40 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Part
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-              <span className="text-[11px]">Otomatis:</span>
-              <select
-                value={autoSelectVal}
-                onChange={(e) => handleChangeAutoParam(e.target.value)}
-                aria-label="Pilih parameter otomatis"
-                className="h-8 rounded border border-slate-300 bg-slate-50 px-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-              >
-                <option value="__none__">Tidak ada</option>
-                {activeType.params
-                  .filter((p) => p.role === 'id' || p.role === 'od' || p.role === 'cs')
-                  .map((p) => (
-                    <option key={p.key} value={p.key}>
-                      {p.shortLabel} otomatis
-                    </option>
-                  ))}
-              </select>
-            </label>
+          <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
+            {activeType ? (
+              <>
+                <span className="text-slate-500 dark:text-slate-400">
+                  Terdeteksi:{' '}
+                  <strong className="text-blue-700 dark:text-blue-300">{activeType.name}</strong>
+                </span>
+                <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300">
+                  <select
+                    value={autoSelectVal}
+                    onChange={(e) => handleChangeAutoParam(e.target.value)}
+                    aria-label="Pilih parameter otomatis"
+                    className="h-8 rounded border border-slate-300 bg-slate-50 px-1.5 text-[11px] font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                  >
+                    <option value="__none__">Manual</option>
+                    {activeType.params
+                      .filter((p) => p.role === 'id' || p.role === 'od' || p.role === 'cs')
+                      .map((p) => (
+                        <option key={p.key} value={p.key}>
+                          Auto {p.shortLabel}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <IconBtn
+                  size="sm"
+                  tooltip="Atur parameter kustom part ini"
+                  onClick={() => setShowParamEditor(true)}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                </IconBtn>
+              </>
+            ) : (
+              <span className="text-slate-400 dark:text-slate-500">
+                Ketik nama part terdaftar untuk tampilkan skematik
+              </span>
+            )}
             <IconBtn
               size="sm"
-              tooltip="Atur parameter kustom untuk part ini"
-              onClick={() => setShowParamEditor(true)}
+              tone="primary"
+              tooltip="Daftarkan jenis part baru"
+              onClick={() => setShowAddPart(true)}
             >
-              <SlidersHorizontal className="h-4 w-4" />
+              <Plus className="h-3.5 w-3.5" />
             </IconBtn>
           </div>
         </div>
 
-        <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
-          Susunan Defined Search:{' '}
-          <strong className="font-mono text-slate-800 dark:text-slate-100">
-            {activeType.dimensionOrder.join(' × ')}
-          </strong>
-          {activeType.keywords.length > 0 && (
-            <>
-              {' '}· Alias Smart Search:{' '}
-              <span className="font-mono">{activeType.keywords.join(', ')}</span>
-            </>
-          )}
-        </div>
+        {activeType && (
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            Susunan Defined Search:{' '}
+            <strong className="font-mono text-slate-800 dark:text-slate-100">
+              {activeType.dimensionOrder.join(' × ')}
+            </strong>
+            {activeType.keywords.length > 0 && (
+              <>
+                {' '}· Alias:{' '}
+                <span className="font-mono">{activeType.keywords.join(', ')}</span>
+              </>
+            )}
+          </div>
+        )}
 
-        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          {activeType.params.map((p) => {
+        <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          {displayedParams.map((p) => {
             const rawVal = inputs[p.key] ?? '';
-            const calcVal = computed.values[p.key];
+            const calcVal = activeType ? computed.values[p.key] : undefined;
             const isAutoTarget =
-              activeType.autoCalcMode === 'torus' && activeType.autoParamKey === p.key;
+              !!activeType && activeType.autoCalcMode === 'torus' && activeType.autoParamKey === p.key;
             return (
               <label key={p.key} className="block">
-                <span className="mb-1 flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
+                <span className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-300">
                   <span>{p.label}</span>
                   {isAutoTarget && (
                     <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
@@ -578,14 +607,14 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                       setHasUserEnteredParams(true);
                       setInputs((prev) => ({ ...prev, [p.key]: e.target.value }));
                     }}
-                    placeholder={calcVal !== undefined ? String(calcVal) : ''}
-                    className={`h-10 w-full rounded-md border px-3 pr-10 font-mono text-sm focus:border-blue-600 focus:outline-none ${
+                    placeholder={calcVal !== undefined ? String(calcVal) : '0'}
+                    className={`h-8 w-full rounded-md border px-2.5 pr-9 font-mono text-xs focus:border-blue-600 focus:outline-none ${
                       isAutoTarget
                         ? 'border-blue-300 bg-blue-50/70 text-blue-900 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200'
                         : 'border-slate-300 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
                     }`}
                   />
-                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">
+                  <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400">
                     {p.unit}
                   </span>
                 </div>
@@ -594,54 +623,77 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
           })}
         </div>
 
-        {computed.error && (
-          <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">{computed.error}</p>
+        {activeType && computed.error && (
+          <p className="mt-1.5 text-[11px] font-medium text-red-600 dark:text-red-400">
+            {computed.error}
+          </p>
         )}
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
-          <div className="text-xs text-slate-600 dark:text-slate-400">
-            Hasil terukur:{' '}
-            <strong className="font-mono text-slate-900 dark:text-slate-100">
-              ID {computed.id} · OD {computed.od} ·{' '}
-              {activeType.template === 'torus' ? `CS ${computed.cs}` : `T/B ${computed.width}`} mm
-            </strong>
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+          <div className="text-[11px] text-slate-600 dark:text-slate-400">
+            {activeType ? (
+              <>
+                Hasil terukur:{' '}
+                <strong className="font-mono text-slate-900 dark:text-slate-100">
+                  ID {computed.id} · OD {computed.od} ·{' '}
+                  {activeType.template === 'torus' ? `CS ${computed.cs}` : `T/B ${computed.width}`} mm
+                </strong>
+              </>
+            ) : (
+              <span>
+                Part terdaftar:{' '}
+                <span className="font-mono text-slate-700 dark:text-slate-300">
+                  {dimensionTypes.map((d) => d.name).join(', ')}
+                </span>
+              </span>
+            )}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => onSearchInStock(activeType.id, `${queryTuple}`)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer"
+              disabled={!effectiveMatchQuery && !queryTuple}
+              onClick={() =>
+                onSearchInStock(
+                  activeType?.id || dimensionTypes[0]?.id || '',
+                  queryTuple || effectiveMatchQuery,
+                )
+              }
+              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
             >
               <Search className="h-3.5 w-3.5" />
-              Cari Stok ({queryTuple.replace(/x/g, '×')})
+              Cari Stok{queryTuple ? ` (${queryTuple.replace(/x/g, '×')})` : ''}
             </button>
-            <button
-              type="button"
-              onClick={() => saveCurrentOffline('manual')}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              <Save className="h-3.5 w-3.5" />
-              Simpan Offline
-            </button>
-            <button
-              type="button"
-              onClick={handleOnlineLookup}
-              disabled={!isOnline}
-              title={
-                isOnline
-                  ? 'Buka pencarian referensi online & simpan otomatis ke offline'
-                  : 'Sedang offline — gunakan arsip tersimpan di bawah'
-              }
-              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-emerald-600 px-3 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-45 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/50 cursor-pointer"
-            >
-              <Globe className="h-3.5 w-3.5" />
-              Cari Online & Auto-Simpan
-            </button>
+            {activeType && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => saveCurrentOffline('manual')}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  Simpan Offline
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOnlineLookup}
+                  disabled={!isOnline}
+                  title={
+                    isOnline
+                      ? 'Buka pencarian referensi online & simpan otomatis ke offline'
+                      : 'Sedang offline — gunakan arsip tersimpan di bawah'
+                  }
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-600 px-2.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-45 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/50 cursor-pointer"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  Cari Online & Auto-Simpan
+                </button>
+              </>
+            )}
           </div>
         </div>
 
         {toastMsg && (
-          <div className="mt-2 rounded bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+          <div className="mt-2 rounded bg-emerald-50 px-3 py-1.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
             {toastMsg}
           </div>
         )}
@@ -658,7 +710,12 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             {liveMatches.length > 10 && (
               <button
                 type="button"
-                onClick={() => onSearchInStock(activeType.id, effectiveMatchQuery)}
+                onClick={() =>
+                  onSearchInStock(
+                    activeType?.id || dimensionTypes[0]?.id || '',
+                    effectiveMatchQuery,
+                  )
+                }
                 className="inline-flex h-7 items-center gap-1 rounded bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 cursor-pointer"
               >
                 <ExternalLink className="h-3 w-3" />
@@ -723,96 +780,98 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         </div>
       )}
 
-      {/* 2D SVG + 3D Offline Three.js Split */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-2 flex items-center justify-between text-xs">
-            <span className="font-display font-semibold text-slate-800 dark:text-slate-100">
-              Skematik Teknis 2D (Potongan Melintang)
-            </span>
-            <span className="font-mono text-slate-500 dark:text-slate-400">Offline SVG</span>
+      {/* 2D SVG + 3D Offline Three.js Split — ONLY shown when user typed a registered part (#10) */}
+      {activeType && (
+        <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+          <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+            <div className="mb-1.5 flex items-center justify-between text-xs">
+              <span className="font-display font-semibold text-slate-800 dark:text-slate-100">
+                Skematik Teknis 2D ({activeType.name})
+              </span>
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">Offline SVG</span>
+            </div>
+            <svg
+              viewBox="0 0 360 220"
+              className="h-56 w-full rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950 sm:h-60"
+              role="img"
+              aria-label={`Diagram 2D ${activeType.name}`}
+            >
+              <defs>
+                <pattern id="cadGrid" width="20" height="20" patternUnits="userSpaceOnUse">
+                  <path d="M 20 0 L 0 0 0 20" fill="none" stroke="currentColor" className="text-slate-200 dark:text-slate-800" strokeWidth="0.7" />
+                </pattern>
+              </defs>
+              <rect width="360" height="220" fill="url(#cadGrid)" />
+
+              <g transform="translate(105, 110)">
+                <circle r="66" fill="#2563EB" fillOpacity="0.14" stroke="#2563EB" strokeWidth="2" />
+                <circle
+                  r={Math.max(20, Math.min(52, (computed.id / Math.max(computed.od, 1)) * 66))}
+                  fill={isDark ? '#020617' : '#F8FAFC'}
+                  stroke="#0F172A"
+                  className="dark:stroke-slate-200"
+                  strokeWidth="1.8"
+                />
+                <line x1="-78" y1="0" x2="78" y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+                <line x1="0" y1="-78" x2="0" y2="78" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+                <line x1="-66" y1="-82" x2="66" y2="-82" stroke="#1D4ED8" strokeWidth="1.2" />
+                <line x1="-66" y1="-66" x2="-66" y2="-88" stroke="#1D4ED8" strokeWidth="0.8" />
+                <line x1="66" y1="-66" x2="66" y2="-88" stroke="#1D4ED8" strokeWidth="0.8" />
+                <text x="0" y="-87" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[11px] font-semibold">
+                  OD {computed.od} mm
+                </text>
+                <text x="0" y="92" textAnchor="middle" className="fill-slate-800 dark:fill-slate-200 font-mono text-[11px] font-semibold">
+                  ID {computed.id} mm
+                </text>
+              </g>
+
+              <g transform="translate(272, 110)">
+                <line x1="-55" y1="0" x2="55" y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+                {activeType.template === 'torus' ? (
+                  <>
+                    <circle cx="0" cy="-42" r="20" fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
+                    <circle cx="0" cy="42" r="20" fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
+                  </>
+                ) : (
+                  <>
+                    <rect x="-24" y="-62" width="48" height="32" rx="4" fill="#2563EB" fillOpacity="0.28" stroke="#2563EB" strokeWidth="2" />
+                    <rect x="-24" y="30" width="48" height="32" rx="4" fill="#2563EB" fillOpacity="0.28" stroke="#2563EB" strokeWidth="2" />
+                    {activeType.template === 'bearing' && (
+                      <>
+                        <circle cx="0" cy="-46" r="10" fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
+                        <circle cx="0" cy="46" r="10" fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
+                      </>
+                    )}
+                  </>
+                )}
+                <line x1="-24" y1="78" x2="24" y2="78" stroke="#1D4ED8" strokeWidth="1.2" />
+                <text x="0" y="92" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[11px] font-semibold">
+                  {activeType.template === 'torus' ? `CS ${computed.cs} mm` : `T/B ${computed.width} mm`}
+                </text>
+                <text x="0" y="-82" textAnchor="middle" className="fill-slate-600 dark:fill-slate-400 font-sans text-[10px]">
+                  Penampang Samping
+                </text>
+              </g>
+            </svg>
           </div>
-          <svg
-            viewBox="0 0 360 220"
-            className="h-64 w-full rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950 sm:h-72"
-            role="img"
-            aria-label={`Diagram 2D ${activeType.name}`}
-          >
-            <defs>
-              <pattern id="cadGrid" width="20" height="20" patternUnits="userSpaceOnUse">
-                <path d="M 20 0 L 0 0 0 20" fill="none" stroke="currentColor" className="text-slate-200 dark:text-slate-800" strokeWidth="0.7" />
-              </pattern>
-            </defs>
-            <rect width="360" height="220" fill="url(#cadGrid)" />
 
-            <g transform="translate(105, 110)">
-              <circle r="66" fill="#2563EB" fillOpacity="0.14" stroke="#2563EB" strokeWidth="2" />
-              <circle
-                r={Math.max(20, Math.min(52, (computed.id / Math.max(computed.od, 1)) * 66))}
-                fill={isDark ? '#020617' : '#F8FAFC'}
-                stroke="#0F172A"
-                className="dark:stroke-slate-200"
-                strokeWidth="1.8"
-              />
-              <line x1="-78" y1="0" x2="78" y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
-              <line x1="0" y1="-78" x2="0" y2="78" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
-              <line x1="-66" y1="-82" x2="66" y2="-82" stroke="#1D4ED8" strokeWidth="1.2" />
-              <line x1="-66" y1="-66" x2="-66" y2="-88" stroke="#1D4ED8" strokeWidth="0.8" />
-              <line x1="66" y1="-66" x2="66" y2="-88" stroke="#1D4ED8" strokeWidth="0.8" />
-              <text x="0" y="-87" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[11px] font-semibold">
-                OD {computed.od} mm
-              </text>
-              <text x="0" y="92" textAnchor="middle" className="fill-slate-800 dark:fill-slate-200 font-mono text-[11px] font-semibold">
-                ID {computed.id} mm
-              </text>
-            </g>
-
-            <g transform="translate(272, 110)">
-              <line x1="-55" y1="0" x2="55" y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
-              {activeType.template === 'torus' ? (
-                <>
-                  <circle cx="0" cy="-42" r="20" fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
-                  <circle cx="0" cy="42" r="20" fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
-                </>
-              ) : (
-                <>
-                  <rect x="-24" y="-62" width="48" height="32" rx="4" fill="#2563EB" fillOpacity="0.28" stroke="#2563EB" strokeWidth="2" />
-                  <rect x="-24" y="30" width="48" height="32" rx="4" fill="#2563EB" fillOpacity="0.28" stroke="#2563EB" strokeWidth="2" />
-                  {activeType.template === 'bearing' && (
-                    <>
-                      <circle cx="0" cy="-46" r="10" fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
-                      <circle cx="0" cy="46" r="10" fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
-                    </>
-                  )}
-                </>
-              )}
-              <line x1="-24" y1="78" x2="24" y2="78" stroke="#1D4ED8" strokeWidth="1.2" />
-              <text x="0" y="92" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[11px] font-semibold">
-                {activeType.template === 'torus' ? `CS ${computed.cs} mm` : `T/B ${computed.width} mm`}
-              </text>
-              <text x="0" y="-82" textAnchor="middle" className="fill-slate-600 dark:fill-slate-400 font-sans text-[10px]">
-                Penampang Samping
-              </text>
-            </g>
-          </svg>
-        </div>
-
-        <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-2 flex items-center justify-between text-xs">
-            <span className="font-display font-semibold text-slate-800 dark:text-slate-100">
-              Pratinjau 3D Interaktif ({activeType.name})
-            </span>
-            <span className="font-mono text-slate-500 dark:text-slate-400">WebGL Offline</span>
+          <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+            <div className="mb-1.5 flex items-center justify-between text-xs">
+              <span className="font-display font-semibold text-slate-800 dark:text-slate-100">
+                Pratinjau 3D Interaktif ({activeType.name})
+              </span>
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">WebGL Offline</span>
+            </div>
+            <Part3DViewer
+              template={activeType.template}
+              idMm={computed.id}
+              odMm={computed.od}
+              widthMm={activeType.template === 'torus' ? computed.cs : computed.width}
+              isDark={isDark}
+            />
           </div>
-          <Part3DViewer
-            template={activeType.template}
-            idMm={computed.id}
-            odMm={computed.od}
-            widthMm={activeType.template === 'torus' ? computed.cs : computed.width}
-            isDark={isDark}
-          />
         </div>
-      </div>
+      )}
 
       {/* Offline Reference Archive */}
       <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
@@ -970,7 +1029,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       )}
 
       {/* Custom Parameter Editor Modal for Active Part (#11) */}
-      {showParamEditor && (
+      {showParamEditor && activeType && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
           <div className="flex max-h-[85vh] w-full max-w-xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
