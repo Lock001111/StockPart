@@ -67,9 +67,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   );
   // Unified smart dimension search input (#10, #19)
   const [quickQuery, setQuickQuery] = useState('');
-  const [hasUserEnteredParams, setHasUserEnteredParams] = useState(false);
   const lastEscRef = useRef<number>(0);
-
   const [inputs, setInputs] = useState<Record<string, string>>({});
 
   // Restore scroll position when returning via Back button (#6)
@@ -117,13 +115,19 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     setTimeout(() => setToastMsg(''), 2800);
   };
 
-  // Unified search parser: detects registered part type from keywords + fills dimension parameters automatically (#10, #19)
+  const resetSearchAndParams = () => {
+    setQuickQuery('');
+    setMatchedTypeId(null);
+    setInputs({});
+  };
+
+  // Unified search parser: detects registered part type and fills parameters ONLY if dimensions are typed
   const handleQuickQueryChange = (val: string) => {
     setQuickQuery(val);
     const trimmed = val.trim();
     if (!trimmed) {
       setMatchedTypeId(null);
-      setHasUserEnteredParams(false);
+      setInputs({});
       return;
     }
     const lower = trimmed.toLowerCase();
@@ -149,25 +153,18 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         });
         setInputs(nextInputs);
       } else if (matchedType.id !== matchedTypeId) {
-        const nextInputs: Record<string, string> = {};
-        const autoKey = matchedType.autoCalcMode === 'torus' ? matchedType.autoParamKey || null : null;
-        matchedType.params.forEach((p) => {
-          nextInputs[p.key] = autoKey && p.key === autoKey ? '' : String(matchedType.sampleValues[p.key] ?? '');
-        });
-        setInputs(nextInputs);
+        // Keep parameters empty when switching to a newly matched part name without numbers
+        setInputs({});
       }
-      setHasUserEnteredParams(true);
     } else {
       setMatchedTypeId(null);
       if (tuples.length > 0) {
         const nums = tuples[0].split('x');
-        const nextInputs: Record<string, string> = {
+        setInputs({
           ID: nums[0] || '',
           OD: nums[1] || '',
           W: nums[2] || '',
-        };
-        setInputs(nextInputs);
-        setHasUserEnteredParams(true);
+        });
       }
     }
   };
@@ -273,45 +270,61 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   const displayedParams = activeType ? activeType.params : genericParams;
   const effectiveOrder = activeType ? activeType.dimensionOrder : ['ID', 'OD', 'W'];
 
-  const queryTuple = useMemo(() => {
-    if (activeType) {
-      return activeType.dimensionOrder.map((k) => computed.values[k] ?? 0).join('x');
-    }
-    return effectiveOrder
-      .map((k) => (inputs[k] || '').trim())
-      .filter(Boolean)
-      .join('x');
-  }, [activeType, computed.values, effectiveOrder, inputs]);
+  const parsePositive = (raw: string | undefined) => {
+    const s = (raw || '').trim().replace(',', '.');
+    if (!s) return null;
+    const n = Number.parseFloat(s);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
 
-  // Automatic live stock matching below calculator (max 10 shown inline) (#18)
+  // Determine which required parameters in effectiveOrder are still empty/invalid
+  const autoTargetKey =
+    activeType && activeType.autoCalcMode === 'torus' ? activeType.autoParamKey || null : null;
+
+  const missingParamKeys = useMemo(() => {
+    return effectiveOrder.filter((key) => {
+      if (autoTargetKey && key === autoTargetKey) return false;
+      return parsePositive(inputs[key]) === null;
+    });
+  }, [effectiveOrder, inputs, autoTargetKey]);
+
+  const areParamsComplete = missingParamKeys.length === 0 && !(activeType && computed.error);
+
+  const missingParamLabels = useMemo(() => {
+    return missingParamKeys.map((k) => {
+      const def = displayedParams.find((p) => p.key === k);
+      return def?.shortLabel || k;
+    });
+  }, [missingParamKeys, displayedParams]);
+
+  const queryTuple = useMemo(() => {
+    if (!areParamsComplete) return '';
+    if (activeType) {
+      return activeType.dimensionOrder
+        .map((k) => {
+          if (autoTargetKey && k === autoTargetKey) return computed.values[k] ?? 0;
+          return parsePositive(inputs[k]) ?? computed.values[k] ?? 0;
+        })
+        .join('x');
+    }
+    return effectiveOrder.map((k) => parsePositive(inputs[k]) ?? 0).join('x');
+  }, [areParamsComplete, activeType, autoTargetKey, computed.values, effectiveOrder, inputs]);
+
+  // Search results ONLY appear when all required parameters are complete and valid
   const effectiveMatchQuery = useMemo(() => {
-    const q = quickQuery.trim();
-    if (q) {
-      const tuples = extractDimensionTuples(q);
-      if (tuples.length > 0) return tuples[0].replace(/x/g, ' x ');
-      return q;
-    }
-    if (hasUserEnteredParams) {
-      const filledOrderValues = effectiveOrder
-        .map((k) => (inputs[k] || '').trim())
-        .filter(Boolean);
-      if (filledOrderValues.length >= 2) {
-        return filledOrderValues.join(' x ');
-      }
-    }
-    return '';
-  }, [quickQuery, hasUserEnteredParams, effectiveOrder, inputs]);
+    if (!areParamsComplete || !queryTuple) return '';
+    return queryTuple.replace(/x/g, ' x ');
+  }, [areParamsComplete, queryTuple]);
 
   const liveMatches = useMemo(() => {
-    if (!effectiveMatchQuery) return [];
-    const hasTuple = extractDimensionTuples(effectiveMatchQuery).length > 0;
+    if (!areParamsComplete || !effectiveMatchQuery) return [];
     return filterAndSortParts(
       parts,
       machineMap,
       {
         query: effectiveMatchQuery,
-        engineMode: hasTuple && activeType ? 'defined' : 'smart',
-        matchMode: 'or',
+        engineMode: 'defined',
+        matchMode: 'and',
         includeHashtags: true,
         includeNotes: true,
         activePartTypeId: activeType?.id || dimensionTypes[0]?.id || '',
@@ -321,7 +334,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       'asc',
       dimensionTypes,
     );
-  }, [effectiveMatchQuery, activeType, parts, machineMap, dimensionTypes]);
+  }, [areParamsComplete, effectiveMatchQuery, activeType, parts, machineMap, dimensionTypes]);
 
   const saveCurrentOffline = (source: 'manual' | 'online-auto') => {
     if (!activeType) return;
@@ -368,7 +381,6 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       next[k] = String(v);
     });
     setInputs(next);
-    setHasUserEnteredParams(true);
     setRefTitle(r.referenceTitle);
     setRefUrl(r.referenceUrl || '');
     setRefNotes(r.notes);
@@ -489,9 +501,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   e.stopPropagation();
                   const now = Date.now();
                   if (now - lastEscRef.current < 800) {
-                    setQuickQuery('');
-                    setMatchedTypeId(null);
-                    setHasUserEnteredParams(false);
+                    resetSearchAndParams();
                     lastEscRef.current = 0;
                   } else {
                     lastEscRef.current = now;
@@ -501,15 +511,11 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               placeholder="Ketik part & ukuran (cth: o-ring 2x15, lip seal 40 x 50 x 25, bearing 6204) — ESC 2× hapus"
               className="h-9 w-full rounded-md border border-blue-300 bg-blue-50/40 pl-9 pr-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-blue-900 dark:bg-blue-950/30 dark:text-slate-100"
             />
-            {quickQuery && (
+            {(quickQuery || Object.values(inputs).some((v) => v.trim() !== '')) && (
               <button
                 type="button"
-                onClick={() => {
-                  setQuickQuery('');
-                  setMatchedTypeId(null);
-                  setHasUserEnteredParams(false);
-                }}
-                aria-label="Hapus pencarian"
+                onClick={resetSearchAndParams}
+                aria-label="Hapus pencarian dan kosongkan parameter"
                 className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
@@ -600,14 +606,19 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   <input
                     type="text"
                     inputMode="decimal"
-                    value={isAutoTarget ? String(calcVal ?? '') : rawVal}
+                    value={
+                      isAutoTarget
+                        ? areParamsComplete
+                          ? String(calcVal ?? '')
+                          : ''
+                        : rawVal
+                    }
                     readOnly={isAutoTarget}
                     onChange={(e) => {
                       if (isAutoTarget) return;
-                      setHasUserEnteredParams(true);
                       setInputs((prev) => ({ ...prev, [p.key]: e.target.value }));
                     }}
-                    placeholder={calcVal !== undefined ? String(calcVal) : '0'}
+                    placeholder={isAutoTarget ? 'Otomatis' : ''}
                     className={`h-8 w-full rounded-md border px-2.5 pr-9 font-mono text-xs focus:border-blue-600 focus:outline-none ${
                       isAutoTarget
                         ? 'border-blue-300 bg-blue-50/70 text-blue-900 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200'
@@ -631,7 +642,12 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
           <div className="text-[11px] text-slate-600 dark:text-slate-400">
-            {activeType ? (
+            {!areParamsComplete ? (
+              <span className="text-amber-700 dark:text-amber-400">
+                Lengkapi parameter:{' '}
+                <strong className="font-mono">{missingParamLabels.join(', ')}</strong> untuk menampilkan hasil pencarian.
+              </span>
+            ) : activeType ? (
               <>
                 Hasil terukur:{' '}
                 <strong className="font-mono text-slate-900 dark:text-slate-100">
@@ -641,21 +657,21 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               </>
             ) : (
               <span>
-                Part terdaftar:{' '}
-                <span className="font-mono text-slate-700 dark:text-slate-300">
-                  {dimensionTypes.map((d) => d.name).join(', ')}
-                </span>
+                Ukuran lengkap:{' '}
+                <strong className="font-mono text-slate-900 dark:text-slate-100">
+                  {queryTuple.replace(/x/g, ' × ')} mm
+                </strong>
               </span>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              disabled={!effectiveMatchQuery && !queryTuple}
+              disabled={!areParamsComplete || !queryTuple}
               onClick={() =>
                 onSearchInStock(
                   activeType?.id || dimensionTypes[0]?.id || '',
-                  queryTuple || effectiveMatchQuery,
+                  queryTuple,
                 )
               }
               className="inline-flex h-8 items-center gap-1.5 rounded-md bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
