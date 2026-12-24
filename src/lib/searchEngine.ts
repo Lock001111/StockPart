@@ -1,0 +1,370 @@
+import type {
+  Machine,
+  PartDimensionType,
+  SearchOptions,
+  SortDir,
+  SortField,
+  SparePart,
+} from '../types';
+import { extractDisplayPartCode, normalizeDashes } from './codeParser';
+
+/**
+ * Normalize dimensions inside text so "40 x 50 x 25", "40×50×25", "40*50*25", "40 - 50 - 25"
+ * all turn into canonical "40x50x25" while preserving exact numeric sequence.
+ */
+export function canonicalizeDimensions(text: string): string {
+  const norm = normalizeDashes(text).toLowerCase();
+  return norm.replace(/(\d+(?:[.,]\d+)?)\s*(?:x|×|\*|\/|-)\s*(?=\d)/g, '$1x').replace(/(\d),(\d)/g, '$1.$2');
+}
+
+/**
+ * Extract all ordered numeric dimension tuples (length >= 2) from a string.
+ * Example: "Lip Seal 40 x 50 x 25 mm" -> ["40x50x25"]
+ * Example: "O-ring 2x15" -> ["2x15"]
+ */
+export function extractDimensionTuples(text: string): string[] {
+  const norm = normalizeDashes(text).toLowerCase();
+  const tuples: string[] = [];
+  const regex = /(\d+(?:[.,]\d+)?)(?:\s*(?:x|×|\*|-)\s*(\d+(?:[.,]\d+)?)){1,3}/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(norm)) !== null) {
+    const rawTuple = m[0];
+    const parts = rawTuple
+      .split(/\s*(?:x|×|\*|-)\s*/)
+      .map((p) => {
+        const num = Number.parseFloat(p.replace(',', '.'));
+        return Number.isFinite(num) ? String(num) : p.trim();
+      })
+      .filter(Boolean);
+    if (parts.length >= 2) {
+      tuples.push(parts.join('x'));
+    }
+  }
+  return tuples;
+}
+
+/** Build fast search index string for a spare part */
+export function buildPartSearchBlob(
+  part: SparePart,
+  machine: Machine | undefined,
+  includeHashtags: boolean,
+  includeNotes: boolean,
+): string {
+  const pieces = [
+    part.kode,
+    part.machineCode,
+    part.namaBarang,
+    part.satuan,
+    part.saldoRaw,
+    part.lokasi,
+    part.relocationNote || '',
+    part.kategori,
+    machine?.name || '',
+    machine?.location || '',
+    machine?.category || '',
+  ];
+  if (includeHashtags) {
+    pieces.push(...part.hashtags, ...(machine?.hashtags || []));
+  }
+  if (includeNotes) {
+    pieces.push(...part.notes.map((n) => n.text));
+  }
+  return pieces.join(' ').toLowerCase();
+}
+
+/** Build annotated label for a part matching a dimension type's configured order */
+export function formatDimensionLabels(
+  tupleStr: string,
+  dimType: PartDimensionType | undefined,
+): string {
+  if (!dimType) return tupleStr.replace(/x/g, ' × ');
+  const values = tupleStr.split('x');
+  const order = dimType.dimensionOrder;
+  const labeled = values.map((val, idx) => {
+    const key = order[idx];
+    const param = dimType.params.find((p) => p.key === key);
+    return param ? `${param.shortLabel} ${val}` : val;
+  });
+  return `${labeled.join(' · ')} ${dimType.params[0]?.unit || 'mm'}`;
+}
+
+/** Normalize keyword for alias matching (strips spaces, hyphens, underscores) */
+function compactKey(s: string): string {
+  return normalizeDashes(s).toLowerCase().replace(/[\s\-_]+/g, '');
+}
+
+/** Build alias matchers so searching "oring" matches "o-ring", "o ring", "oring", etc. */
+function buildAliasGroupLookup(dimensionTypes?: PartDimensionType[]): {
+  byCompact: Map<string, string[]>;
+  phrases: { phrase: string; compact: string; aliases: string[] }[];
+} {
+  const byCompact = new Map<string, string[]>();
+  const phrases: { phrase: string; compact: string; aliases: string[] }[] = [];
+  if (!dimensionTypes) return { byCompact, phrases };
+
+  for (const dt of dimensionTypes) {
+    const cleanAliases = Array.from(
+      new Set(
+        dt.keywords
+          .map((k) => normalizeDashes(k).trim().toLowerCase())
+          .filter((k) => k.length >= 2),
+      ),
+    );
+    if (cleanAliases.length < 2) continue;
+    for (const al of cleanAliases) {
+      const ck = compactKey(al);
+      if (ck.length >= 2) {
+        const existing = byCompact.get(ck) || [];
+        for (const other of cleanAliases) {
+          if (!existing.includes(other)) existing.push(other);
+        }
+        byCompact.set(ck, existing);
+        if (al.includes(' ') || al.includes('-')) {
+          phrases.push({ phrase: al, compact: ck, aliases: cleanAliases });
+        }
+      }
+    }
+  }
+  phrases.sort((a, b) => b.phrase.length - a.phrase.length);
+  return { byCompact, phrases };
+}
+
+/** Expand Smart Search query into token groups (each group matches if ANY alias hits) */
+function tokenizeSmartQueryWithAliases(
+  qNorm: string,
+  qCanonical: string,
+  lookup: ReturnType<typeof buildAliasGroupLookup>,
+): { variants: string[] }[] {
+  let working = qCanonical;
+  const groups: { variants: string[] }[] = [];
+
+  // 1. Extract multi-word / hyphenated alias phrases first (e.g. "o ring", "o-ring", "lip seal")
+  for (const item of lookup.phrases) {
+    const escaped = item.phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(^|\\s)#?${escaped}(?=\\s|$)`, 'gi');
+    if (re.test(working)) {
+      groups.push({ variants: item.aliases });
+      working = working.replace(re, ' ');
+    }
+  }
+
+  // 2. Process remaining tokens
+  const rawTokens = working
+    .split(/\s+/)
+    .map((t) => t.replace(/^#/, '').trim())
+    .filter(Boolean);
+
+  for (const tok of rawTokens) {
+    const ck = compactKey(tok);
+    const aliasList = lookup.byCompact.get(ck);
+    if (aliasList && aliasList.length > 0) {
+      groups.push({ variants: aliasList });
+    } else {
+      // Also support hyphen-stripped variant for single tokens
+      const rawHasHyphen = qNorm.includes(tok) ? tok : '';
+      groups.push({ variants: rawHasHyphen && rawHasHyphen !== ck ? [tok, ck] : [tok] });
+    }
+  }
+
+  return groups;
+}
+
+/**
+ * Filter spare parts using either:
+ * - Smart Search: word-order independent, alias expansion, dimension-spacing normalization, AND/OR/min2/min3/exact
+ * - Defined Search: strict positional dimension tuple matching (40x50x25 does NOT match 50x40x25)
+ */
+export function filterAndSortParts(
+  parts: SparePart[],
+  machineMap: Map<string, Machine>,
+  options: SearchOptions,
+  sortField: SortField,
+  sortDir: SortDir,
+  dimensionTypes?: PartDimensionType[],
+): SparePart[] {
+  const { query, engineMode, matchMode, includeHashtags, includeNotes, columnFilters } = options;
+  const trimmedQ = query.trim();
+  const hasGlobalQ = trimmedQ.length > 0;
+
+  // Pre-parse column filters
+  const cfKode = columnFilters.kode.trim().toLowerCase();
+  const cfMachine = columnFilters.machineCode.trim().toLowerCase();
+  const cfGedung = columnFilters.machineLocation.trim().toLowerCase();
+  const cfNama = columnFilters.namaBarang.trim().toLowerCase();
+  const cfSat = columnFilters.satuan.trim().toLowerCase();
+  const cfSaldo = columnFilters.saldo.trim().toLowerCase();
+  const cfLokasi = columnFilters.lokasi.trim().toLowerCase();
+  const cfKat = columnFilters.kategori.trim().toLowerCase();
+  const cfColor = columnFilters.colorKey.trim();
+  const cfTag = columnFilters.hashtag.trim().toLowerCase().replace(/^#/, '');
+
+  const hasColFilter =
+    !!cfKode ||
+    !!cfMachine ||
+    !!cfGedung ||
+    !!cfNama ||
+    !!cfSat ||
+    !!cfSaldo ||
+    !!cfLokasi ||
+    !!cfKat ||
+    !!cfColor ||
+    !!cfTag;
+
+  // Pre-parse global query
+  const qNorm = normalizeDashes(trimmedQ).toLowerCase();
+  const qCanonical = canonicalizeDimensions(trimmedQ);
+  const qDimTuples = extractDimensionTuples(trimmedQ);
+  // Remaining non-dimension text tokens for Defined Search
+  const qTextWithoutDims =
+    engineMode === 'defined'
+      ? qNorm
+          .replace(/(\d+(?:[.,]\d+)?)(?:\s*(?:x|×|\*|-)\s*(\d+(?:[.,]\d+)?)){1,3}/g, ' ')
+          .split(/\s+/)
+          .filter(Boolean)
+      : [];
+  const aliasLookup = buildAliasGroupLookup(dimensionTypes);
+  const smartTokenGroups =
+    engineMode === 'smart' && hasGlobalQ
+      ? tokenizeSmartQueryWithAliases(qNorm, qCanonical, aliasLookup)
+      : [];
+
+  const matched: SparePart[] = [];
+
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    const machine = machineMap.get(part.machineCode);
+
+    // 1. In-field column filters (always exact substring AND)
+    if (hasColFilter) {
+      if (cfKode) {
+        const displayKode = extractDisplayPartCode(part.kode).toLowerCase();
+        const cfKodeNorm = normalizeDashes(cfKode);
+        if (
+          !normalizeDashes(part.kode).toLowerCase().includes(cfKodeNorm) &&
+          !displayKode.includes(cfKodeNorm)
+        ) {
+          continue;
+        }
+      }
+      if (cfMachine && !part.machineCode.toLowerCase().includes(cfMachine)) continue;
+      if (cfGedung && !(machine?.location || '').toLowerCase().includes(cfGedung)) continue;
+      if (cfNama) {
+        const namaBlob = canonicalizeDimensions(part.namaBarang);
+        const cfNamaCan = canonicalizeDimensions(cfNama);
+        if (!part.namaBarang.toLowerCase().includes(cfNama) && !namaBlob.includes(cfNamaCan)) continue;
+      }
+      if (cfSat && !part.satuan.toLowerCase().includes(cfSat)) continue;
+      if (cfSaldo) {
+        if (cfSaldo.startsWith('>=')) {
+          const n = Number.parseFloat(cfSaldo.slice(2));
+          if (Number.isFinite(n) && (part.saldo === null || part.saldo < n)) continue;
+        } else if (cfSaldo.startsWith('<=')) {
+          const n = Number.parseFloat(cfSaldo.slice(2));
+          if (Number.isFinite(n) && (part.saldo === null || part.saldo > n)) continue;
+        } else if (cfSaldo.startsWith('>')) {
+          const n = Number.parseFloat(cfSaldo.slice(1));
+          if (Number.isFinite(n) && (part.saldo === null || part.saldo <= n)) continue;
+        } else if (cfSaldo.startsWith('<')) {
+          const n = Number.parseFloat(cfSaldo.slice(1));
+          if (Number.isFinite(n) && (part.saldo === null || part.saldo >= n)) continue;
+        } else if (!String(part.saldo ?? '').includes(cfSaldo) && !part.saldoRaw.toLowerCase().includes(cfSaldo)) {
+          continue;
+        }
+      }
+      if (cfLokasi) {
+        const locStr = `${part.lokasi} ${part.relocationNote || ''}`.toLowerCase();
+        if (!normalizeDashes(locStr).includes(normalizeDashes(cfLokasi))) continue;
+      }
+      if (cfKat && !part.kategori.toLowerCase().includes(cfKat)) continue;
+      if (cfColor && part.colorKey !== cfColor) continue;
+      if (cfTag) {
+        const allTags = includeHashtags ? [...part.hashtags, ...(machine?.hashtags || [])] : part.hashtags;
+        if (!allTags.some((t) => t.toLowerCase().includes(cfTag))) continue;
+      }
+    }
+
+    // 2. Global search query
+    if (hasGlobalQ) {
+      const rawBlob = buildPartSearchBlob(part, machine, includeHashtags, includeNotes);
+      const canBlob = canonicalizeDimensions(rawBlob);
+
+      if (engineMode === 'defined') {
+        // STRICT ORDER: dimension tuple positions MUST match identically!
+        if (qDimTuples.length > 0) {
+          const partTuples = extractDimensionTuples(`${part.namaBarang} ${part.kode} ${part.kategori}`);
+          const allDimsExact = qDimTuples.every((qt) => partTuples.includes(qt));
+          if (!allDimsExact) continue;
+        }
+        // Any remaining words must also match strictly
+        if (qTextWithoutDims.length > 0) {
+          const allWordsMatch = qTextWithoutDims.every((w) => {
+            const cleaned = w.replace(/^#/, '');
+            return rawBlob.includes(cleaned) || canBlob.includes(cleaned);
+          });
+          if (!allWordsMatch) continue;
+        }
+        if (qDimTuples.length === 0 && qTextWithoutDims.length === 0) {
+          if (!rawBlob.includes(qNorm) && !canBlob.includes(qCanonical)) continue;
+        }
+      } else {
+        // SMART SEARCH: flexible order, alias expansion, dimension normalization, selectable match mode
+        if (matchMode === 'exact') {
+          const exactHit = rawBlob.includes(qNorm) || canBlob.includes(qCanonical);
+          if (!exactHit) continue;
+        } else {
+          let hitCount = 0;
+          for (let t = 0; t < smartTokenGroups.length; t++) {
+            const group = smartTokenGroups[t];
+            if (group.variants.some((v) => canBlob.includes(v) || rawBlob.includes(v))) {
+              hitCount++;
+            }
+          }
+          const totalGroups = smartTokenGroups.length;
+          if (matchMode === 'and' && hitCount !== totalGroups) continue;
+          if (matchMode === 'or' && hitCount === 0) continue;
+          if (matchMode === 'min2' && hitCount < Math.min(2, totalGroups)) continue;
+          if (matchMode === 'min3' && hitCount < Math.min(3, totalGroups)) continue;
+        }
+      }
+    }
+
+    matched.push(part);
+  }
+
+  // 3. Sorting
+  const mult = sortDir === 'asc' ? 1 : -1;
+  matched.sort((a, b) => {
+    switch (sortField) {
+      case 'saldo': {
+        const av = a.saldo ?? -1;
+        const bv = b.saldo ?? -1;
+        return (av - bv) * mult;
+      }
+      case 'machineLocation': {
+        const al = machineMap.get(a.machineCode)?.location || '';
+        const bl = machineMap.get(b.machineCode)?.location || '';
+        return al.localeCompare(bl, 'id', { numeric: true }) * mult;
+      }
+      case 'kode':
+        return a.kode.localeCompare(b.kode, 'id', { numeric: true }) * mult;
+      case 'machineCode':
+        return a.machineCode.localeCompare(b.machineCode, 'id', { numeric: true }) * mult;
+      case 'namaBarang':
+        return a.namaBarang.localeCompare(b.namaBarang, 'id', { numeric: true }) * mult;
+      case 'satuan':
+        return a.satuan.localeCompare(b.satuan, 'id') * mult;
+      case 'lokasi':
+        return a.lokasi.localeCompare(b.lokasi, 'id', { numeric: true }) * mult;
+      case 'kategori':
+        return a.kategori.localeCompare(b.kategori, 'id') * mult;
+      case 'colorKey':
+        return a.colorKey.localeCompare(b.colorKey, 'id') * mult;
+      case 'updatedAt':
+        return a.updatedAt.localeCompare(b.updatedAt) * mult;
+      default:
+        return 0;
+    }
+  });
+
+  return matched;
+}

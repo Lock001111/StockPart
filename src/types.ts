@@ -1,0 +1,236 @@
+export interface PartNote {
+  id: string;
+  text: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SparePart {
+  id: string;
+  kode: string;
+  section: 'SPAREPART' | 'SUBKODE';
+  machineCode: string;
+  isLetterPrefixed: boolean;
+  namaBarang: string;
+  satuan: string;
+  saldo: number | null;
+  saldoRaw: string;
+  lokasi: string;
+  relocationNote?: string;
+  kategori: string;
+  colorKey: string;
+  hashtags: string[];
+  notes: PartNote[];
+  updatedAt: string;
+  /** Precomputed lowercased normalized search blob for fast 20k-row filtering */
+  searchIndex?: string;
+}
+
+export interface Machine {
+  code: string;
+  isLetterPrefixed: boolean;
+  prefixLetter?: string;
+  name: string;
+  location: string;
+  category: string;
+  hashtags: string[];
+  notes: string;
+  updatedAt: string;
+}
+
+export interface ColorRule {
+  key: string;
+  name: string;
+  label: string; // Editable meaning/description (may be empty)
+  bgLight: string;
+  textLight: string;
+  bgDark: string;
+  textDark: string;
+  swatchHex: string;
+  excelBgHex: string; // ARGB without '#' e.g. 'DCFCE7'
+  excelTextHex: string; // e.g. '166534'
+  isDefault?: boolean;
+}
+
+export type ZoneKind = 'empty' | 'room' | 'door' | 'aisle' | 'rack';
+
+export interface WarehouseZone {
+  id: string;
+  kind: Exclude<ZoneKind, 'empty'>;
+  label: string;
+  rackArea?: string; // e.g., 'A', 'B', 'C', 'E', 'I', 'II', 'III'
+  x: number; // 0-indexed grid col
+  y: number; // 0-indexed grid row
+  w: number; // width in grid cells
+  h: number; // height in grid cells
+  boxes?: number; // 1–8 kotak per lemari
+  tiers?: number; // 1–10 tingkat per lemari
+  note?: string;
+  color?: string;
+}
+
+export interface WarehouseLayout {
+  cols: number;
+  rows: number;
+  zones: WarehouseZone[];
+}
+
+export type DimTemplate = 'torus' | 'lip_seal' | 'oil_seal' | 'bearing' | 'custom';
+
+export interface DimParamDef {
+  key: string; // e.g. 'ID', 'OD', 'CS', 'W'
+  label: string; // e.g. 'Diameter Dalam (ID)'
+  shortLabel: string; // e.g. 'ID'
+  unit: string; // 'mm'
+  role: 'id' | 'od' | 'cs' | 'width';
+}
+
+export interface PartDimensionType {
+  id: string;
+  name: string;
+  template: DimTemplate;
+  keywords: string[];
+  params: DimParamDef[];
+  /** Exact sequence used by Defined Search & displayed labels, e.g. ['ID', 'OD', 'W'] */
+  dimensionOrder: string[];
+  /** Optional automatic calculation mode (default 'none' for Lip Seal, Oil Seal, Bearing) */
+  autoCalcMode: 'none' | 'torus';
+  /** Which parameter key is automatically calculated when autoCalcMode !== 'none' (e.g. 'OD', 'ID', 'CS'), or null */
+  autoParamKey?: string | null;
+  /** Default sample values for instant 2D/3D preview */
+  sampleValues: Record<string, number>;
+  notes?: string;
+}
+
+export interface SavedDimensionRef {
+  id: string;
+  partTypeId: string;
+  partTypeName: string;
+  queryKey: string; // e.g. "40x50x25"
+  orderSnapshot: string[];
+  values: Record<string, number>;
+  source: 'manual' | 'online-auto';
+  referenceTitle: string;
+  referenceUrl?: string;
+  notes: string;
+  savedAt: string;
+}
+
+export type SearchEngineMode = 'smart' | 'defined';
+export type SmartMatchMode = 'and' | 'or' | 'min2' | 'min3' | 'exact';
+export type ThemeMode = 'system' | 'light' | 'dark';
+
+export interface ColumnFilters {
+  kode: string;
+  machineCode: string;
+  machineLocation: string;
+  namaBarang: string;
+  satuan: string;
+  saldo: string;
+  lokasi: string;
+  kategori: string;
+  colorKey: string;
+  hashtag: string;
+}
+
+export interface SearchOptions {
+  query: string;
+  engineMode: SearchEngineMode;
+  matchMode: SmartMatchMode;
+  includeHashtags: boolean;
+  includeNotes: boolean;
+  activePartTypeId: string; // Used to interpret Defined Search dimension order
+  columnFilters: ColumnFilters;
+}
+
+export type SortField =
+  | 'kode'
+  | 'machineCode'
+  | 'machineLocation'
+  | 'namaBarang'
+  | 'satuan'
+  | 'saldo'
+  | 'lokasi'
+  | 'kategori'
+  | 'colorKey'
+  | 'updatedAt';
+
+export type SortDir = 'asc' | 'desc';
+
+export type AppView = 'stock' | 'machines' | 'warehouse' | 'dimensions' | 'settings';
+
+export interface AppMeta {
+  lastBulkUpdateAt: string;
+  lastSyncAt: string | null;
+  lastSourceFile: string;
+  totalRowsAtLastUpdate: number;
+  seedVersion: number;
+}
+
+export interface AppSettings {
+  themeMode: ThemeMode;
+  colorRules: ColorRule[];
+  warehouseLayout: WarehouseLayout;
+  dimensionTypes: PartDimensionType[];
+  defaultPageSize: number;
+  showColumnFilters: boolean;
+}
+
+export interface SyncBundle {
+  version: number;
+  exportedAt: string;
+  sourceLabel: string;
+  parts: SparePart[];
+  machines: Machine[];
+  dimensionRefs: SavedDimensionRef[];
+  settings?: Partial<AppSettings>;
+  meta?: Partial<AppMeta>;
+}
+
+export interface PartFieldChange {
+  field: string;
+  before: string;
+  after: string;
+}
+
+export interface PartDiffItem {
+  kode: string;
+  namaBarang: string;
+  status: 'added' | 'removed' | 'modified';
+  changes?: PartFieldChange[];
+  before?: SparePart;
+  after?: SparePart;
+}
+
+export interface MachineDiffItem {
+  code: string;
+  name: string;
+  status: 'added' | 'removed' | 'modified';
+  changes?: PartFieldChange[];
+}
+
+export interface ImportDiffSummary {
+  mode: 'update' | 'replace';
+  sourceLabel: string;
+  partsAdded: PartDiffItem[];
+  partsModified: PartDiffItem[];
+  partsRemoved: PartDiffItem[];
+  partsUnchangedCount: number;
+  machinesAdded: MachineDiffItem[];
+  machinesModified: MachineDiffItem[];
+  machinesRemoved: MachineDiffItem[];
+  dimensionRefsAddedCount: number;
+  mergedParts: SparePart[];
+  mergedMachines: Machine[];
+  mergedDimensionRefs: SavedDimensionRef[];
+}
+
+export interface ParsedLocation {
+  raw: string;
+  area: string | null;
+  box: number | null;
+  tier: number | null;
+  subSlot: number | null;
+  suffix: string;
+  relocationNote: string;
+}

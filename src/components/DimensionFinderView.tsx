@@ -1,0 +1,847 @@
+import React, { useMemo, useState } from 'react';
+import {
+  BookmarkCheck,
+  ExternalLink,
+  Globe,
+  Plus,
+  Save,
+  Search,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { formatTimestampId } from '../constants/defaults';
+import type { DimParamDef, DimTemplate, PartDimensionType, SavedDimensionRef } from '../types';
+import { IconBtn } from './IconBtn';
+import { Part3DViewer } from './Part3DViewer';
+
+interface DimensionFinderViewProps {
+  dimensionTypes: PartDimensionType[];
+  savedRefs: SavedDimensionRef[];
+  isDark: boolean;
+  isOnline: boolean;
+  onSaveRef: (ref: SavedDimensionRef) => void;
+  onDeleteRef: (id: string) => void;
+  onUpdateDimensionTypes: (next: PartDimensionType[]) => void;
+  onSearchInStock: (partTypeId: string, query: string) => void;
+}
+
+export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
+  dimensionTypes,
+  savedRefs,
+  isDark,
+  isOnline,
+  onSaveRef,
+  onDeleteRef,
+  onUpdateDimensionTypes,
+  onSearchInStock,
+}) => {
+  const [activeId, setActiveId] = useState(dimensionTypes[0]?.id || 'oring');
+  const activeType = useMemo(
+    () => dimensionTypes.find((d) => d.id === activeId) || dimensionTypes[0],
+    [dimensionTypes, activeId],
+  );
+
+  const [inputs, setInputs] = useState<Record<string, string>>(() => ({
+    CS: '2',
+    ID: '15',
+    OD: '',
+    W: '25',
+  }));
+  const [refTitle, setRefTitle] = useState('');
+  const [refUrl, setRefUrl] = useState('');
+  const [refNotes, setRefNotes] = useState('');
+  const [toastMsg, setToastMsg] = useState('');
+
+  // Add Part modal (#11)
+  const [showAddPart, setShowAddPart] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newTemplate, setNewTemplate] = useState<DimTemplate>('lip_seal');
+  const [newKeywords, setNewKeywords] = useState('');
+  const [newAutoMode, setNewAutoMode] = useState<'none' | 'torus'>('none');
+
+  // Customize active part's parameters modal (#11)
+  const [showParamEditor, setShowParamEditor] = useState(false);
+  const [newParamLabel, setNewParamLabel] = useState('');
+  const [newParamShort, setNewParamShort] = useState('');
+  const [newParamUnit, setNewParamUnit] = useState('mm');
+  const [newParamRole, setNewParamRole] = useState<DimParamDef['role']>('width');
+
+  const flash = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(''), 2800);
+  };
+
+  const handleSelectType = (type: PartDimensionType) => {
+    setActiveId(type.id);
+    const next: Record<string, string> = {};
+    const autoKey = type.autoCalcMode === 'torus' ? type.autoParamKey || null : null;
+    type.params.forEach((p) => {
+      if (autoKey && p.key === autoKey) {
+        next[p.key] = '';
+      } else {
+        next[p.key] = String(type.sampleValues[p.key] ?? '');
+      }
+    });
+    setInputs(next);
+  };
+
+  const updateActiveType = (patch: Partial<PartDimensionType>) => {
+    if (!activeType) return;
+    onUpdateDimensionTypes(
+      dimensionTypes.map((dt) => (dt.id === activeType.id ? { ...dt, ...patch } : dt)),
+    );
+  };
+
+  // Switch which parameter is auto-calculated (or None) (#11)
+  const handleChangeAutoParam = (val: string) => {
+    if (!activeType) return;
+    if (val === '__none__') {
+      updateActiveType({ autoCalcMode: 'none', autoParamKey: null });
+      return;
+    }
+    updateActiveType({ autoCalcMode: 'torus', autoParamKey: val });
+    setInputs((prev) => ({ ...prev, [val]: '' }));
+  };
+
+  // Compute values respecting activeType.autoCalcMode & activeType.autoParamKey
+  const computed = useMemo(() => {
+    if (!activeType) {
+      return { id: 15, od: 19, cs: 2, width: 2, values: {} as Record<string, number>, error: '' };
+    }
+    const vals: Record<string, number> = {};
+    const numOf = (k: string) => {
+      const s = (inputs[k] || '').trim().replace(',', '.');
+      if (!s) return null;
+      const n = Number.parseFloat(s);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+
+    const pId = activeType.params.find((p) => p.role === 'id')?.key || 'ID';
+    const pOd = activeType.params.find((p) => p.role === 'od')?.key || 'OD';
+    const pCs = activeType.params.find((p) => p.role === 'cs')?.key;
+    const pW = activeType.params.find((p) => p.role === 'width')?.key;
+
+    let idVal = numOf(pId);
+    let odVal = numOf(pOd);
+    let csVal = pCs ? numOf(pCs) : null;
+    let wVal = pW ? numOf(pW) : null;
+    let error = '';
+
+    const autoKey = activeType.autoCalcMode === 'torus' ? activeType.autoParamKey : null;
+
+    if (autoKey && pCs) {
+      // Auto-calculate ONLY the user-selected parameter
+      if (autoKey === pOd && idVal !== null && csVal !== null) {
+        odVal = Number((idVal + 2 * csVal).toFixed(3));
+      } else if (autoKey === pId && odVal !== null && csVal !== null) {
+        idVal = Number((odVal - 2 * csVal).toFixed(3));
+        if (idVal <= 0) error = 'OD harus lebih besar dari 2 × CS.';
+      } else if (autoKey === pCs && idVal !== null && odVal !== null) {
+        csVal = Number(((odVal - idVal) / 2).toFixed(3));
+        if (csVal <= 0) error = 'OD harus lebih besar dari ID.';
+      }
+      idVal = idVal ?? activeType.sampleValues[pId] ?? 15;
+      csVal = csVal ?? activeType.sampleValues[pCs] ?? 2;
+      odVal = odVal ?? Number((idVal + 2 * csVal).toFixed(3));
+      wVal = wVal ?? csVal;
+    } else {
+      // NO automatic calculation — every field comes directly from user input (falling back to sample for preview only)
+      idVal = idVal ?? activeType.sampleValues[pId] ?? 40;
+      odVal = odVal ?? activeType.sampleValues[pOd] ?? 50;
+      wVal = wVal ?? (pW ? activeType.sampleValues[pW] ?? 25 : 10);
+      if (odVal <= idVal) error = 'Diameter Luar (OD) harus lebih besar dari Diameter Dalam (ID).';
+      if (pCs) {
+        csVal = csVal ?? activeType.sampleValues[pCs] ?? Number(((odVal - idVal) / 2).toFixed(3));
+      }
+    }
+
+    activeType.params.forEach((p) => {
+      if (p.key === pId) vals[p.key] = idVal!;
+      else if (p.key === pOd) vals[p.key] = odVal!;
+      else if (pCs && p.key === pCs) vals[p.key] = csVal ?? 2;
+      else if (pW && p.key === pW) vals[p.key] = wVal ?? 10;
+      else vals[p.key] = numOf(p.key) ?? activeType.sampleValues[p.key] ?? 0;
+    });
+
+    return {
+      id: idVal ?? 15,
+      od: odVal ?? 19,
+      cs: csVal ?? Math.max(1, (odVal! - idVal!) / 2),
+      width: wVal ?? 10,
+      values: vals,
+      error,
+    };
+  }, [activeType, inputs]);
+
+  const queryTuple = activeType
+    ? activeType.dimensionOrder.map((k) => computed.values[k] ?? 0).join('x')
+    : '';
+
+  const saveCurrentOffline = (source: 'manual' | 'online-auto') => {
+    if (!activeType) return;
+    const ref: SavedDimensionRef = {
+      id: `ref_${activeType.id}_${queryTuple}`,
+      partTypeId: activeType.id,
+      partTypeName: activeType.name,
+      queryKey: queryTuple,
+      orderSnapshot: [...activeType.dimensionOrder],
+      values: { ...computed.values },
+      source,
+      referenceTitle: refTitle.trim() || `${activeType.name} ${queryTuple.replace(/x/g, '×')} mm`,
+      referenceUrl: refUrl.trim() || undefined,
+      notes: refNotes.trim(),
+      savedAt: new Date().toISOString(),
+    };
+    onSaveRef(ref);
+    flash(
+      source === 'online-auto'
+        ? 'Referensi online cocok & otomatis tersimpan offline!'
+        : 'Spesifikasi dimensi berhasil disimpan offline.',
+    );
+  };
+
+  const handleOnlineLookup = () => {
+    if (!activeType) return;
+    saveCurrentOffline('online-auto');
+    if (isOnline) {
+      const q = `${activeType.name} ${queryTuple.replace(/x/g, 'x')} mm datasheet ID OD`;
+      const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(q)}`;
+      const a = document.createElement('a');
+      a.href = searchUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.click();
+    }
+  };
+
+  const applySavedRef = (r: SavedDimensionRef) => {
+    setActiveId(r.partTypeId);
+    const next: Record<string, string> = {};
+    Object.entries(r.values).forEach(([k, v]) => {
+      next[k] = String(v);
+    });
+    setInputs(next);
+    setRefTitle(r.referenceTitle);
+    setRefUrl(r.referenceUrl || '');
+    setRefNotes(r.notes);
+    flash(`Memuat arsip offline: ${r.referenceTitle}`);
+  };
+
+  const handleCreatePartType = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newName.trim();
+    if (!name) return;
+    const id = `dim_${Date.now()}`;
+    const kwList = newKeywords
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const params: DimParamDef[] =
+      newTemplate === 'torus'
+        ? [
+            { key: 'CS', label: 'Tebal Karet (CS)', shortLabel: 'CS', unit: 'mm', role: 'cs' },
+            { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id' },
+            { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od' },
+          ]
+        : [
+            { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id' },
+            { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od' },
+            { key: 'W', label: 'Tebal / Lebar (T)', shortLabel: 'T', unit: 'mm', role: 'width' },
+          ];
+    const created: PartDimensionType = {
+      id,
+      name,
+      template: newTemplate,
+      keywords: kwList.length > 0 ? kwList : [name.toLowerCase()],
+      params,
+      dimensionOrder: newTemplate === 'torus' ? ['CS', 'ID'] : ['ID', 'OD', 'W'],
+      autoCalcMode: newAutoMode,
+      autoParamKey: newAutoMode === 'torus' ? (newTemplate === 'torus' ? 'OD' : 'OD') : null,
+      sampleValues: newTemplate === 'torus' ? { CS: 3, ID: 20, OD: 26 } : { ID: 30, OD: 50, W: 10 },
+    };
+    onUpdateDimensionTypes([...dimensionTypes, created]);
+    setActiveId(id);
+    setNewName('');
+    setNewKeywords('');
+    setNewAutoMode('none');
+    setShowAddPart(false);
+    flash(`Part "${name}" ditambahkan.`);
+  };
+
+  const handleAddParam = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeType) return;
+    const label = newParamLabel.trim();
+    const shortLabel = (newParamShort.trim() || label.slice(0, 3)).toUpperCase();
+    if (!label) return;
+    const key = shortLabel.replace(/[^A-Z0-9_]/gi, '') || `P${Date.now()}`;
+    const uniqueKey = activeType.params.some((p) => p.key === key) ? `${key}_${activeType.params.length + 1}` : key;
+    const nextParams: DimParamDef[] = [
+      ...activeType.params,
+      {
+        key: uniqueKey,
+        label,
+        shortLabel,
+        unit: newParamUnit.trim() || 'mm',
+        role: newParamRole,
+      },
+    ];
+    updateActiveType({
+      params: nextParams,
+      sampleValues: { ...activeType.sampleValues, [uniqueKey]: 10 },
+    });
+    setNewParamLabel('');
+    setNewParamShort('');
+    setNewParamUnit('mm');
+  };
+
+  const handleRemoveParam = (paramKey: string) => {
+    if (!activeType || activeType.params.length <= 1) return;
+    const nextParams = activeType.params.filter((p) => p.key !== paramKey);
+    const nextOrder = activeType.dimensionOrder.filter((k) => k !== paramKey);
+    const nextAutoKey = activeType.autoParamKey === paramKey ? null : activeType.autoParamKey;
+    updateActiveType({
+      params: nextParams,
+      dimensionOrder: nextOrder.length > 0 ? nextOrder : [nextParams[0].key],
+      autoParamKey: nextAutoKey,
+      autoCalcMode: nextAutoKey ? activeType.autoCalcMode : 'none',
+    });
+  };
+
+  const handleRenameParam = (paramKey: string, patch: Partial<DimParamDef>) => {
+    if (!activeType) return;
+    updateActiveType({
+      params: activeType.params.map((p) => (p.key === paramKey ? { ...p, ...patch } : p)),
+    });
+  };
+
+  if (!activeType) return null;
+
+  const autoSelectVal = activeType.autoCalcMode === 'torus' && activeType.autoParamKey ? activeType.autoParamKey : '__none__';
+
+  return (
+    <div className="flex h-full flex-col gap-3 overflow-y-auto pb-20 md:pb-4">
+      {/* Selector & inputs */}
+      <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {dimensionTypes.map((dt) => (
+              <button
+                key={dt.id}
+                type="button"
+                onClick={() => handleSelectType(dt)}
+                className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  dt.id === activeType.id
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                {dt.name}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setShowAddPart(true)}
+              className="inline-flex items-center gap-1 rounded-md border border-dashed border-blue-400 px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 dark:border-blue-700 dark:text-blue-300 dark:hover:bg-blue-950/40 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Tambah Part
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+              <span className="text-[11px]">Otomatis:</span>
+              <select
+                value={autoSelectVal}
+                onChange={(e) => handleChangeAutoParam(e.target.value)}
+                aria-label="Pilih parameter otomatis"
+                className="h-8 rounded border border-slate-300 bg-slate-50 px-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              >
+                <option value="__none__">Tidak ada</option>
+                {activeType.params
+                  .filter((p) => p.role === 'id' || p.role === 'od' || p.role === 'cs')
+                  .map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.shortLabel} otomatis
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <IconBtn
+              size="sm"
+              tooltip="Atur parameter kustom untuk part ini"
+              onClick={() => setShowParamEditor(true)}
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+            </IconBtn>
+          </div>
+        </div>
+
+        <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+          Susunan Defined Search:{' '}
+          <strong className="font-mono text-slate-800 dark:text-slate-100">
+            {activeType.dimensionOrder.join(' × ')}
+          </strong>
+          {activeType.keywords.length > 0 && (
+            <>
+              {' '}· Alias Smart Search:{' '}
+              <span className="font-mono">{activeType.keywords.join(', ')}</span>
+            </>
+          )}
+        </div>
+
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {activeType.params.map((p) => {
+            const rawVal = inputs[p.key] ?? '';
+            const calcVal = computed.values[p.key];
+            const isAutoTarget =
+              activeType.autoCalcMode === 'torus' && activeType.autoParamKey === p.key;
+            return (
+              <label key={p.key} className="block">
+                <span className="mb-1 flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <span>{p.label}</span>
+                  {isAutoTarget && (
+                    <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                      Otomatis
+                    </span>
+                  )}
+                </span>
+                <div className="relative">
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={isAutoTarget ? String(calcVal ?? '') : rawVal}
+                    readOnly={isAutoTarget}
+                    onChange={(e) => {
+                      if (isAutoTarget) return;
+                      setInputs((prev) => ({ ...prev, [p.key]: e.target.value }));
+                    }}
+                    placeholder={calcVal !== undefined ? String(calcVal) : ''}
+                    className={`h-10 w-full rounded-md border px-3 pr-10 font-mono text-sm focus:border-blue-600 focus:outline-none ${
+                      isAutoTarget
+                        ? 'border-blue-300 bg-blue-50/70 text-blue-900 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200'
+                        : 'border-slate-300 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
+                    }`}
+                  />
+                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">
+                    {p.unit}
+                  </span>
+                </div>
+              </label>
+            );
+          })}
+        </div>
+
+        {computed.error && (
+          <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">{computed.error}</p>
+        )}
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+          <div className="text-xs text-slate-600 dark:text-slate-400">
+            Hasil terukur:{' '}
+            <strong className="font-mono text-slate-900 dark:text-slate-100">
+              ID {computed.id} · OD {computed.od} ·{' '}
+              {activeType.template === 'torus' ? `CS ${computed.cs}` : `T/B ${computed.width}`} mm
+            </strong>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onSearchInStock(activeType.id, `${queryTuple}`)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer"
+            >
+              <Search className="h-3.5 w-3.5" />
+              Cari Stok ({queryTuple.replace(/x/g, '×')})
+            </button>
+            <button
+              type="button"
+              onClick={() => saveCurrentOffline('manual')}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Save className="h-3.5 w-3.5" />
+              Simpan Offline
+            </button>
+            <button
+              type="button"
+              onClick={handleOnlineLookup}
+              disabled={!isOnline}
+              title={
+                isOnline
+                  ? 'Buka pencarian referensi online & simpan otomatis ke offline'
+                  : 'Sedang offline — gunakan arsip tersimpan di bawah'
+              }
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-emerald-600 px-3 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-45 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/50 cursor-pointer"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              Cari Online & Auto-Simpan
+            </button>
+          </div>
+        </div>
+
+        {toastMsg && (
+          <div className="mt-2 rounded bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+            {toastMsg}
+          </div>
+        )}
+      </div>
+
+      {/* 2D SVG + 3D Offline Three.js Split */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-2 flex items-center justify-between text-xs">
+            <span className="font-display font-semibold text-slate-800 dark:text-slate-100">
+              Skematik Teknis 2D (Potongan Melintang)
+            </span>
+            <span className="font-mono text-slate-500 dark:text-slate-400">Offline SVG</span>
+          </div>
+          <svg
+            viewBox="0 0 360 220"
+            className="h-64 w-full rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950 sm:h-72"
+            role="img"
+            aria-label={`Diagram 2D ${activeType.name}`}
+          >
+            <defs>
+              <pattern id="cadGrid" width="20" height="20" patternUnits="userSpaceOnUse">
+                <path d="M 20 0 L 0 0 0 20" fill="none" stroke="currentColor" className="text-slate-200 dark:text-slate-800" strokeWidth="0.7" />
+              </pattern>
+            </defs>
+            <rect width="360" height="220" fill="url(#cadGrid)" />
+
+            <g transform="translate(105, 110)">
+              <circle r="66" fill="#2563EB" fillOpacity="0.14" stroke="#2563EB" strokeWidth="2" />
+              <circle
+                r={Math.max(20, Math.min(52, (computed.id / Math.max(computed.od, 1)) * 66))}
+                fill={isDark ? '#020617' : '#F8FAFC'}
+                stroke="#0F172A"
+                className="dark:stroke-slate-200"
+                strokeWidth="1.8"
+              />
+              <line x1="-78" y1="0" x2="78" y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+              <line x1="0" y1="-78" x2="0" y2="78" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+              <line x1="-66" y1="-82" x2="66" y2="-82" stroke="#1D4ED8" strokeWidth="1.2" />
+              <line x1="-66" y1="-66" x2="-66" y2="-88" stroke="#1D4ED8" strokeWidth="0.8" />
+              <line x1="66" y1="-66" x2="66" y2="-88" stroke="#1D4ED8" strokeWidth="0.8" />
+              <text x="0" y="-87" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[11px] font-semibold">
+                OD {computed.od} mm
+              </text>
+              <text x="0" y="92" textAnchor="middle" className="fill-slate-800 dark:fill-slate-200 font-mono text-[11px] font-semibold">
+                ID {computed.id} mm
+              </text>
+            </g>
+
+            <g transform="translate(272, 110)">
+              <line x1="-55" y1="0" x2="55" y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+              {activeType.template === 'torus' ? (
+                <>
+                  <circle cx="0" cy="-42" r="20" fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
+                  <circle cx="0" cy="42" r="20" fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
+                </>
+              ) : (
+                <>
+                  <rect x="-24" y="-62" width="48" height="32" rx="4" fill="#2563EB" fillOpacity="0.28" stroke="#2563EB" strokeWidth="2" />
+                  <rect x="-24" y="30" width="48" height="32" rx="4" fill="#2563EB" fillOpacity="0.28" stroke="#2563EB" strokeWidth="2" />
+                  {activeType.template === 'bearing' && (
+                    <>
+                      <circle cx="0" cy="-46" r="10" fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
+                      <circle cx="0" cy="46" r="10" fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
+                    </>
+                  )}
+                </>
+              )}
+              <line x1="-24" y1="78" x2="24" y2="78" stroke="#1D4ED8" strokeWidth="1.2" />
+              <text x="0" y="92" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[11px] font-semibold">
+                {activeType.template === 'torus' ? `CS ${computed.cs} mm` : `T/B ${computed.width} mm`}
+              </text>
+              <text x="0" y="-82" textAnchor="middle" className="fill-slate-600 dark:fill-slate-400 font-sans text-[10px]">
+                Penampang Samping
+              </text>
+            </g>
+          </svg>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-2 flex items-center justify-between text-xs">
+            <span className="font-display font-semibold text-slate-800 dark:text-slate-100">
+              Pratinjau 3D Interaktif ({activeType.name})
+            </span>
+            <span className="font-mono text-slate-500 dark:text-slate-400">WebGL Offline</span>
+          </div>
+          <Part3DViewer
+            template={activeType.template}
+            idMm={computed.id}
+            odMm={computed.od}
+            widthMm={activeType.template === 'torus' ? computed.cs : computed.width}
+            isDark={isDark}
+          />
+        </div>
+      </div>
+
+      {/* Offline Reference Archive */}
+      <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <BookmarkCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Arsip Referensi Dimensi Tersimpan Offline ({savedRefs.length})
+            </h3>
+          </div>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            Data yang cocok dari pencarian online disimpan otomatis ke IndexedDB perangkat ini.
+          </span>
+        </div>
+
+        <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <input
+            value={refTitle}
+            onChange={(e) => setRefTitle(e.target.value)}
+            placeholder="Label referensi (opsional)"
+            className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+          />
+          <input
+            value={refUrl}
+            onChange={(e) => setRefUrl(e.target.value)}
+            placeholder="Tautan sumber online (opsional)"
+            className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+          />
+          <input
+            value={refNotes}
+            onChange={(e) => setRefNotes(e.target.value)}
+            placeholder="Catatan material / standar (cth: NBR / Viton)"
+            className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+          />
+        </div>
+
+        {savedRefs.length === 0 ? (
+          <p className="py-4 text-center text-xs italic text-slate-500 dark:text-slate-400">
+            Belum ada referensi dimensi tersimpan offline. Tekan "Simpan Offline" atau "Cari Online & Auto-Simpan".
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-3">
+            {savedRefs.map((r) => (
+              <div
+                key={r.id}
+                className="flex flex-col justify-between gap-2 rounded-md border border-slate-200 p-3 text-xs dark:border-slate-800"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => applySavedRef(r)}
+                      className="text-left font-semibold text-slate-900 hover:text-blue-700 dark:text-slate-100 dark:hover:text-blue-300 cursor-pointer"
+                    >
+                      {r.referenceTitle}
+                    </button>
+                    <IconBtn size="sm" tone="danger" tooltip="Hapus arsip" onClick={() => onDeleteRef(r.id)}>
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </IconBtn>
+                  </div>
+                  <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                    {r.partTypeName} · {r.orderSnapshot.join('×')} = {r.queryKey.replace(/x/g, '×')} mm
+                  </div>
+                  {r.notes && <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">{r.notes}</p>}
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-slate-400">
+                  <span>{r.source === 'online-auto' ? 'Auto-simpan online' : 'Simpan manual'} · {formatTimestampId(r.savedAt)}</span>
+                  {r.referenceUrl && (
+                    <a
+                      href={r.referenceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-0.5 text-blue-600 hover:underline dark:text-blue-400"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Add New Part Type Modal (#11) */}
+      {showAddPart && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+              <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Tambah Jenis Part Baru
+              </h3>
+              <IconBtn size="sm" tooltip="Tutup" onClick={() => setShowAddPart(false)}>
+                <X className="h-4 w-4" />
+              </IconBtn>
+            </div>
+            <form onSubmit={handleCreatePartType} className="space-y-3 p-4 text-xs">
+              <label className="block">
+                <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Nama Part</span>
+                <input
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="cth: Mechanical Seal / V-Belt"
+                  className="h-9 w-full rounded border border-slate-300 bg-white px-2.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Model 3D & Skematik</span>
+                <select
+                  value={newTemplate}
+                  onChange={(e) => {
+                    const tpl = e.target.value as DimTemplate;
+                    setNewTemplate(tpl);
+                    setNewAutoMode(tpl === 'torus' ? 'torus' : 'none');
+                  }}
+                  className="h-9 w-full rounded border border-slate-300 bg-white px-2.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="lip_seal">Lip Seal (tanpa parameter otomatis)</option>
+                  <option value="oil_seal">Oil Seal (tanpa parameter otomatis)</option>
+                  <option value="bearing">Bearing (tanpa parameter otomatis)</option>
+                  <option value="torus">O-Ring / Torus (rumus OD = ID + 2×CS)</option>
+                  <option value="custom">Cincin Kustom</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">
+                  Alias Smart Search (pisahkan dengan koma)
+                </span>
+                <input
+                  value={newKeywords}
+                  onChange={(e) => setNewKeywords(e.target.value)}
+                  placeholder="cth: mech seal, mechanical seal, m-seal"
+                  className="h-9 w-full rounded border border-slate-300 bg-white px-2.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </label>
+              <div className="flex justify-end gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowAddPart(false)}
+                  className="rounded border border-slate-300 px-3 py-1.5 text-slate-700 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="rounded bg-blue-600 px-3 py-1.5 font-medium text-white hover:bg-blue-700 cursor-pointer"
+                >
+                  Tambah
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Custom Parameter Editor Modal for Active Part (#11) */}
+      {showParamEditor && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
+          <div className="flex max-h-[85vh] w-full max-w-xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Parameter Kustom — {activeType.name}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Tambah, ubah label, satuan, atau hapus parameter sesuai kebutuhan part ini.
+                </p>
+              </div>
+              <IconBtn size="sm" tooltip="Tutup" onClick={() => setShowParamEditor(false)}>
+                <X className="h-4 w-4" />
+              </IconBtn>
+            </div>
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4 text-xs">
+              {activeType.params.map((p) => (
+                <div
+                  key={p.key}
+                  className="grid grid-cols-12 items-center gap-2 rounded border border-slate-200 p-2 dark:border-slate-800"
+                >
+                  <input
+                    value={p.label}
+                    onChange={(e) => handleRenameParam(p.key, { label: e.target.value })}
+                    className="col-span-5 h-8 rounded border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-950"
+                    placeholder="Label parameter"
+                  />
+                  <input
+                    value={p.shortLabel}
+                    onChange={(e) => handleRenameParam(p.key, { shortLabel: e.target.value })}
+                    className="col-span-2 h-8 rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
+                    placeholder="Singkat"
+                  />
+                  <input
+                    value={p.unit}
+                    onChange={(e) => handleRenameParam(p.key, { unit: e.target.value })}
+                    className="col-span-2 h-8 rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
+                    placeholder="mm"
+                  />
+                  <select
+                    value={p.role}
+                    onChange={(e) =>
+                      handleRenameParam(p.key, { role: e.target.value as DimParamDef['role'] })
+                    }
+                    className="col-span-2 h-8 rounded border border-slate-300 bg-white px-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    <option value="id">ID</option>
+                    <option value="od">OD</option>
+                    <option value="cs">CS</option>
+                    <option value="width">Lebar/T</option>
+                  </select>
+                  <div className="col-span-1 flex justify-end">
+                    <IconBtn
+                      size="sm"
+                      tone="danger"
+                      tooltip="Hapus parameter"
+                      disabled={activeType.params.length <= 1}
+                      onClick={() => handleRemoveParam(p.key)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </IconBtn>
+                  </div>
+                </div>
+              ))}
+
+              <form
+                onSubmit={handleAddParam}
+                className="grid grid-cols-12 items-center gap-2 border-t border-slate-200 pt-3 dark:border-slate-800"
+              >
+                <input
+                  value={newParamLabel}
+                  onChange={(e) => setNewParamLabel(e.target.value)}
+                  placeholder="Parameter baru (cth: Sudut Bibir)"
+                  className="col-span-5 h-8 rounded border border-slate-300 bg-slate-50 px-2 dark:border-slate-700 dark:bg-slate-950"
+                />
+                <input
+                  value={newParamShort}
+                  onChange={(e) => setNewParamShort(e.target.value)}
+                  placeholder="Kode"
+                  className="col-span-2 h-8 rounded border border-slate-300 bg-slate-50 px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
+                />
+                <input
+                  value={newParamUnit}
+                  onChange={(e) => setNewParamUnit(e.target.value)}
+                  placeholder="mm"
+                  className="col-span-2 h-8 rounded border border-slate-300 bg-slate-50 px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
+                />
+                <select
+                  value={newParamRole}
+                  onChange={(e) => setNewParamRole(e.target.value as DimParamDef['role'])}
+                  className="col-span-2 h-8 rounded border border-slate-300 bg-slate-50 px-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="width">Lebar/T</option>
+                  <option value="id">ID</option>
+                  <option value="od">OD</option>
+                  <option value="cs">CS</option>
+                </select>
+                <div className="col-span-1 flex justify-end">
+                  <IconBtn type="submit" size="sm" tone="primary" tooltip="Tambah parameter">
+                    <Plus className="h-4 w-4" />
+                  </IconBtn>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

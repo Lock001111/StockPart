@@ -1,0 +1,6 @@
+{
+  "name": "GudangPart — Manajemen Stok Sparepart Offline",
+  "description": "Aplikasi PWA offline-first untuk mengelola inventaris sparepart gudang dan daftar mesin lengkap dengan pencarian Smart/Defined, peta grid rak, pencari dimensi 2D/3D offline, ekspor Excel/PDF berpratinjau, dan sinkronisasi P2P WebRTC lokal tanpa internet.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

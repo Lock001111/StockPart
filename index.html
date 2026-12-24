@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>GudangPart — Manajemen Stok Sparepart Offline</title>
+    <meta
+      name="description"
+      content="Aplikasi PWA offline-first untuk mengelola inventaris sparepart gudang dan daftar mesin lengkap dengan pencarian Smart/Defined, peta grid rak, pencari dimensi 2D/3D offline, ekspor Excel/PDF berpratinjau, dan sinkronisasi P2P WebRTC lokal."
+    />
+    <meta property="og:title" content="GudangPart — Manajemen Stok Sparepart Offline" />
+    <meta
+      property="og:description"
+      content="Kelola ribuan stok sparepart gudang dan daftar mesin secara offline di PC dan HP, dengan peta rak interaktif dan sinkronisasi P2P lokal tanpa internet."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="GudangPart" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem('gp_theme_mode') || 'system';
+          var isDark =
+            mode === 'dark' ||
+            (mode === 'system' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (isDark) document.documentElement.classList.add('dark');
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100 antialiased selection:bg-blue-600/20 selection:text-blue-900 dark:selection:text-blue-200">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
