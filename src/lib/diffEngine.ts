@@ -1,9 +1,11 @@
 import type {
   ImportDiffSummary,
+  ImportOverrideMatch,
   Machine,
   MachineDiffItem,
   PartDiffItem,
   PartFieldChange,
+  PartOverride,
   SavedDimensionRef,
   SparePart,
 } from '../types';
@@ -74,6 +76,8 @@ export function computeImportDiff(params: {
   incomingMachines: Machine[];
   currentDimRefs: SavedDimensionRef[];
   incomingDimRefs?: SavedDimensionRef[];
+  partOverrides?: PartOverride[];
+  overrideChoices?: Record<string, boolean>;
   preserveLocalAnnotationsOnUpdate?: boolean;
 }): ImportDiffSummary {
   const {
@@ -85,14 +89,20 @@ export function computeImportDiff(params: {
     incomingMachines,
     currentDimRefs,
     incomingDimRefs = [],
+    partOverrides = [],
+    overrideChoices = {},
     preserveLocalAnnotationsOnUpdate = true,
   } = params;
+
+  const overrideByOrigKode = new Map<string, PartOverride>();
+  for (const ov of partOverrides) overrideByOrigKode.set(ov.originalKode.trim(), ov);
+
+  const overrideMatches: ImportOverrideMatch[] = [];
 
   const curPartByKode = new Map<string, SparePart>();
   for (const p of currentParts) curPartByKode.set(p.kode, p);
 
   const incPartByKode = new Map<string, SparePart>();
-  for (const p of incomingParts) incPartByKode.set(p.kode, p);
 
   const partsAdded: PartDiffItem[] = [];
   const partsModified: PartDiffItem[] = [];
@@ -101,7 +111,35 @@ export function computeImportDiff(params: {
 
   const mergedParts: SparePart[] = [];
 
-  for (const inc of incomingParts) {
+  for (const rawInc of incomingParts) {
+    // Check if this raw incoming code has a saved manual adjustment override (#3)
+    const ov = overrideByOrigKode.get(rawInc.kode.trim());
+    let inc = rawInc;
+    if (ov) {
+      const shouldApply = overrideChoices[ov.originalKode] !== undefined ? overrideChoices[ov.originalKode] : true;
+      overrideMatches.push({
+        originalKode: ov.originalKode,
+        override: ov,
+        incomingNama: rawInc.namaBarang,
+        incomingSaldoRaw: rawInc.saldoRaw,
+        incomingLokasi: rawInc.lokasi,
+        apply: shouldApply,
+      });
+      if (shouldApply) {
+        inc = {
+          ...rawInc,
+          kode: ov.adjustedKode || rawInc.kode,
+          machineCode: ov.adjustedMachineCode || rawInc.machineCode,
+          isLetterPrefixed: /^[A-Z]/.test(ov.adjustedMachineCode || rawInc.machineCode),
+          namaBarang: ov.adjustedNamaBarang || rawInc.namaBarang,
+          satuan: ov.adjustedSatuan || rawInc.satuan,
+          lokasi: ov.adjustedLokasi ?? rawInc.lokasi,
+          colorKey: ov.adjustedColorKey || rawInc.colorKey,
+        };
+      }
+    }
+    incPartByKode.set(inc.kode, inc);
+
     const existing = curPartByKode.get(inc.kode);
     if (!existing) {
       partsAdded.push({ kode: inc.kode, namaBarang: inc.namaBarang, status: 'added', after: inc });
@@ -213,7 +251,8 @@ export function computeImportDiff(params: {
     machinesModified,
     machinesRemoved,
     dimensionRefsAddedCount,
-    mergedParts: mode === 'replace' ? incomingParts : mergedParts,
+    overrideMatches,
+    mergedParts: mode === 'replace' ? mergedParts : mergedParts,
     mergedMachines: mode === 'replace' ? incomingMachines : mergedMachines,
     mergedDimensionRefs: Array.from(refMap.values()),
   };

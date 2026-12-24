@@ -167,6 +167,38 @@ export interface AppMeta {
   seedVersion: number;
 }
 
+export interface AutoBackupSettings {
+  enabled: boolean;
+  intervalHours: number; // e.g. 1, 6, 24, 168 (7 days)
+  maxSnapshots: number; // e.g. 3, 5, 10
+  backupOnImport: boolean;
+  autoDownloadFile: boolean;
+  lastBackupAt: string | null;
+}
+
+export interface PartOverride {
+  /** Original raw code as imported from source CSV/Excel (e.g. "-242" or "277 .-277224") */
+  originalKode: string;
+  /** Adjusted fields saved by the user */
+  adjustedKode: string;
+  adjustedMachineCode: string;
+  adjustedNamaBarang: string;
+  adjustedSatuan?: string;
+  adjustedLokasi?: string;
+  adjustedColorKey?: string;
+  reason?: string;
+  updatedAt: string;
+}
+
+export interface ImportOverrideMatch {
+  originalKode: string;
+  override: PartOverride;
+  incomingNama: string;
+  incomingSaldoRaw: string;
+  incomingLokasi: string;
+  apply: boolean;
+}
+
 export interface AppSettings {
   themeMode: ThemeMode;
   colorRules: ColorRule[];
@@ -174,6 +206,7 @@ export interface AppSettings {
   dimensionTypes: PartDimensionType[];
   defaultPageSize: number;
   showColumnFilters: boolean;
+  autoBackup: AutoBackupSettings;
 }
 
 export interface SyncBundle {
@@ -183,8 +216,20 @@ export interface SyncBundle {
   parts: SparePart[];
   machines: Machine[];
   dimensionRefs: SavedDimensionRef[];
+  partOverrides?: PartOverride[];
   settings?: Partial<AppSettings>;
   meta?: Partial<AppMeta>;
+}
+
+export interface BackupSnapshot {
+  id: string;
+  label: string;
+  createdAt: string;
+  reason: 'manual' | 'auto-interval' | 'auto-import';
+  partsCount: number;
+  machinesCount: number;
+  sizeBytes: number;
+  bundle: SyncBundle;
 }
 
 export interface PartFieldChange {
@@ -220,6 +265,7 @@ export interface ImportDiffSummary {
   machinesModified: MachineDiffItem[];
   machinesRemoved: MachineDiffItem[];
   dimensionRefsAddedCount: number;
+  overrideMatches?: ImportOverrideMatch[];
   mergedParts: SparePart[];
   mergedMachines: Machine[];
   mergedDimensionRefs: SavedDimensionRef[];

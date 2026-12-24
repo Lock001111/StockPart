@@ -1,12 +1,14 @@
-import type { AppMeta, Machine, SavedDimensionRef, SparePart } from '../types';
+import type { AppMeta, BackupSnapshot, Machine, PartOverride, SavedDimensionRef, SparePart } from '../types';
 
 const DB_NAME = 'gudangpart_offline_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORE_PARTS = 'parts';
 const STORE_MACHINES = 'machines';
 const STORE_DIM_REFS = 'dimensionRefs';
 const STORE_META = 'meta';
+const STORE_OVERRIDES = 'partOverrides';
+const STORE_BACKUPS = 'autoBackups';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -29,6 +31,12 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_META)) {
         db.createObjectStore(STORE_META, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(STORE_OVERRIDES)) {
+        db.createObjectStore(STORE_OVERRIDES, { keyPath: 'originalKode' });
+      }
+      if (!db.objectStoreNames.contains(STORE_BACKUPS)) {
+        db.createObjectStore(STORE_BACKUPS, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -73,6 +81,53 @@ export async function loadAllDimensionRefs(): Promise<SavedDimensionRef[]> {
   return reqToPromise(tx.objectStore(STORE_DIM_REFS).getAll());
 }
 
+export async function loadAllPartOverrides(): Promise<PartOverride[]> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_OVERRIDES, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_OVERRIDES).getAll());
+}
+
+export async function upsertPartOverride(ov: PartOverride): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_OVERRIDES, 'readwrite');
+  tx.objectStore(STORE_OVERRIDES).put(ov);
+  await txDone(tx);
+}
+
+export async function deletePartOverride(originalKode: string): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_OVERRIDES, 'readwrite');
+  tx.objectStore(STORE_OVERRIDES).delete(originalKode);
+  await txDone(tx);
+}
+
+export async function loadAllBackups(): Promise<BackupSnapshot[]> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_BACKUPS, 'readonly');
+  const all = (await reqToPromise(tx.objectStore(STORE_BACKUPS).getAll())) as BackupSnapshot[];
+  return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function saveBackupSnapshot(snapshot: BackupSnapshot, maxKeep = 5): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_BACKUPS, 'readwrite');
+  const store = tx.objectStore(STORE_BACKUPS);
+  store.put(snapshot);
+  const all = (await reqToPromise(store.getAll())) as BackupSnapshot[];
+  all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  for (let i = Math.max(1, maxKeep); i < all.length; i++) {
+    store.delete(all[i].id);
+  }
+  await txDone(tx);
+}
+
+export async function deleteBackupSnapshot(id: string): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_BACKUPS, 'readwrite');
+  tx.objectStore(STORE_BACKUPS).delete(id);
+  await txDone(tx);
+}
+
 export async function loadMeta(): Promise<AppMeta | null> {
   const db = await openDb();
   const tx = db.transaction(STORE_META, 'readonly');
@@ -94,9 +149,13 @@ export async function replaceFullDataset(
   machines: Machine[],
   dimensionRefs: SavedDimensionRef[],
   meta: AppMeta,
+  overrides?: PartOverride[],
 ): Promise<void> {
+  const stores = overrides
+    ? [STORE_PARTS, STORE_MACHINES, STORE_DIM_REFS, STORE_META, STORE_OVERRIDES]
+    : [STORE_PARTS, STORE_MACHINES, STORE_DIM_REFS, STORE_META];
   const db = await openDb();
-  const tx = db.transaction([STORE_PARTS, STORE_MACHINES, STORE_DIM_REFS, STORE_META], 'readwrite');
+  const tx = db.transaction(stores, 'readwrite');
 
   const pStore = tx.objectStore(STORE_PARTS);
   const mStore = tx.objectStore(STORE_MACHINES);
@@ -104,18 +163,18 @@ export async function replaceFullDataset(
   const metaStore = tx.objectStore(STORE_META);
 
   pStore.clear();
-  for (let i = 0; i < parts.length; i++) {
-    pStore.put(parts[i]);
-  }
+  for (let i = 0; i < parts.length; i++) pStore.put(parts[i]);
   mStore.clear();
-  for (let i = 0; i < machines.length; i++) {
-    mStore.put(machines[i]);
-  }
+  for (let i = 0; i < machines.length; i++) mStore.put(machines[i]);
   dStore.clear();
-  for (let i = 0; i < dimensionRefs.length; i++) {
-    dStore.put(dimensionRefs[i]);
-  }
+  for (let i = 0; i < dimensionRefs.length; i++) dStore.put(dimensionRefs[i]);
   metaStore.put({ key: 'app_meta', value: meta });
+
+  if (overrides) {
+    const oStore = tx.objectStore(STORE_OVERRIDES);
+    oStore.clear();
+    for (let i = 0; i < overrides.length; i++) oStore.put(overrides[i]);
+  }
 
   await txDone(tx);
 }

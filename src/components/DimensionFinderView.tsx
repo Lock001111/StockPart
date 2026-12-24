@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkCheck,
   ExternalLink,
   Globe,
+  MapPin,
   Plus,
   Save,
   Search,
@@ -10,37 +11,58 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { formatTimestampId } from '../constants/defaults';
-import type { DimParamDef, DimTemplate, PartDimensionType, SavedDimensionRef } from '../types';
+import { EMPTY_COLUMN_FILTERS, formatSaldoId, formatTimestampId } from '../constants/defaults';
+import { extractDisplayPartCode } from '../lib/codeParser';
+import { extractDimensionTuples, filterAndSortParts } from '../lib/searchEngine';
+import type {
+  DimParamDef,
+  DimTemplate,
+  Machine,
+  PartDimensionType,
+  SavedDimensionRef,
+  SparePart,
+} from '../types';
 import { IconBtn } from './IconBtn';
 import { Part3DViewer } from './Part3DViewer';
 
 interface DimensionFinderViewProps {
   dimensionTypes: PartDimensionType[];
   savedRefs: SavedDimensionRef[];
+  parts: SparePart[];
+  machineMap: Map<string, Machine>;
   isDark: boolean;
   isOnline: boolean;
   onSaveRef: (ref: SavedDimensionRef) => void;
   onDeleteRef: (id: string) => void;
   onUpdateDimensionTypes: (next: PartDimensionType[]) => void;
   onSearchInStock: (partTypeId: string, query: string) => void;
+  onCheckLocation?: (part: SparePart) => void;
+  onOverlayChange?: (id: string, closer: (() => void) | null) => void;
 }
 
 export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   dimensionTypes,
   savedRefs,
+  parts,
+  machineMap,
   isDark,
   isOnline,
   onSaveRef,
   onDeleteRef,
   onUpdateDimensionTypes,
   onSearchInStock,
+  onCheckLocation,
+  onOverlayChange,
 }) => {
   const [activeId, setActiveId] = useState(dimensionTypes[0]?.id || 'oring');
   const activeType = useMemo(
     () => dimensionTypes.find((d) => d.id === activeId) || dimensionTypes[0],
     [dimensionTypes, activeId],
   );
+  // Unified smart dimension search input (#19)
+  const [quickQuery, setQuickQuery] = useState('');
+  const [hasUserEnteredParams, setHasUserEnteredParams] = useState(false);
+  const lastEscRef = useRef<number>(0);
 
   const [inputs, setInputs] = useState<Record<string, string>>(() => ({
     CS: '2',
@@ -67,9 +89,63 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   const [newParamUnit, setNewParamUnit] = useState('mm');
   const [newParamRole, setNewParamRole] = useState<DimParamDef['role']>('width');
 
+  // Register modals with LIFO ESC / mobile Back stack (#13)
+  useEffect(() => {
+    if (!onOverlayChange) return;
+    if (showAddPart) onOverlayChange('dim-add-part', () => setShowAddPart(false));
+    else onOverlayChange('dim-add-part', null);
+    return () => onOverlayChange('dim-add-part', null);
+  }, [showAddPart, onOverlayChange]);
+
+  useEffect(() => {
+    if (!onOverlayChange) return;
+    if (showParamEditor) onOverlayChange('dim-param-editor', () => setShowParamEditor(false));
+    else onOverlayChange('dim-param-editor', null);
+    return () => onOverlayChange('dim-param-editor', null);
+  }, [showParamEditor, onOverlayChange]);
+
   const flash = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(''), 2800);
+  };
+
+  // Unified search parser: detects part type from keywords + fills dimension parameters automatically (#19)
+  const handleQuickQueryChange = (val: string) => {
+    setQuickQuery(val);
+    const trimmed = val.trim();
+    if (!trimmed) {
+      setHasUserEnteredParams(false);
+      return;
+    }
+    const lower = trimmed.toLowerCase();
+    const compact = lower.replace(/[\s\-_]+/g, '');
+    const matchedType = dimensionTypes.find((dt) =>
+      dt.keywords.some((kw) => {
+        const k = kw.trim().toLowerCase();
+        return k && (lower.includes(k) || compact.includes(k.replace(/[\s\-_]+/g, '')));
+      }),
+    );
+    const tuples = extractDimensionTuples(trimmed);
+    const targetType = matchedType || activeType;
+
+    if (matchedType && matchedType.id !== activeId) {
+      setActiveId(matchedType.id);
+    }
+
+    if (tuples.length > 0 && targetType) {
+      const nums = tuples[0].split('x');
+      const nextInputs: Record<string, string> = {};
+      targetType.params.forEach((p) => {
+        nextInputs[p.key] = '';
+      });
+      targetType.dimensionOrder.forEach((paramKey, idx) => {
+        if (nums[idx] !== undefined) nextInputs[paramKey] = nums[idx];
+      });
+      setInputs(nextInputs);
+      setHasUserEnteredParams(true);
+    } else if (matchedType) {
+      setHasUserEnteredParams(true);
+    }
   };
 
   const handleSelectType = (type: PartDimensionType) => {
@@ -84,6 +160,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       }
     });
     setInputs(next);
+    setHasUserEnteredParams(true);
   };
 
   const updateActiveType = (patch: Partial<PartDimensionType>) => {
@@ -177,6 +254,46 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   const queryTuple = activeType
     ? activeType.dimensionOrder.map((k) => computed.values[k] ?? 0).join('x')
     : '';
+
+  // Automatic live stock matching below calculator (max 10 shown inline) (#18)
+  const effectiveMatchQuery = useMemo(() => {
+    const q = quickQuery.trim();
+    if (q) {
+      const tuples = extractDimensionTuples(q);
+      if (tuples.length > 0) return tuples[0].replace(/x/g, ' x ');
+      return q;
+    }
+    if (hasUserEnteredParams && activeType) {
+      const filledOrderValues = activeType.dimensionOrder
+        .map((k) => (inputs[k] || '').trim())
+        .filter(Boolean);
+      if (filledOrderValues.length >= 2) {
+        return filledOrderValues.join(' x ');
+      }
+    }
+    return '';
+  }, [quickQuery, hasUserEnteredParams, activeType, inputs]);
+
+  const liveMatches = useMemo(() => {
+    if (!effectiveMatchQuery || !activeType) return [];
+    const hasTuple = extractDimensionTuples(effectiveMatchQuery).length > 0;
+    return filterAndSortParts(
+      parts,
+      machineMap,
+      {
+        query: effectiveMatchQuery,
+        engineMode: hasTuple ? 'defined' : 'smart',
+        matchMode: 'and',
+        includeHashtags: true,
+        includeNotes: true,
+        activePartTypeId: activeType.id,
+        columnFilters: { ...EMPTY_COLUMN_FILTERS },
+      },
+      'kode',
+      'asc',
+      dimensionTypes,
+    );
+  }, [effectiveMatchQuery, activeType, parts, machineMap, dimensionTypes]);
 
   const saveCurrentOffline = (source: 'manual' | 'online-auto') => {
     if (!activeType) return;
@@ -322,8 +439,50 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto pb-20 md:pb-4">
-      {/* Selector & inputs */}
+      {/* Unified smart search + auto-detect part type & parameters (#19) */}
       <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-blue-600 dark:text-blue-400" />
+            <input
+              type="text"
+              value={quickQuery}
+              onChange={(e) => handleQuickQueryChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && quickQuery) {
+                  e.stopPropagation();
+                  const now = Date.now();
+                  if (now - lastEscRef.current < 800) {
+                    setQuickQuery('');
+                    setHasUserEnteredParams(false);
+                    lastEscRef.current = 0;
+                  } else {
+                    lastEscRef.current = now;
+                  }
+                }
+              }}
+              placeholder="Ketik langsung part & ukuran — cth: o-ring 2x15, lip seal 40 x 50 x 25, atau 40x50x25 (ESC 2× hapus)"
+              className="h-10 w-full rounded-md border border-blue-300 bg-blue-50/40 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-blue-900 dark:bg-blue-950/30 dark:text-slate-100"
+            />
+            {quickQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickQuery('');
+                  setHasUserEnteredParams(false);
+                }}
+                aria-label="Hapus pencarian"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <span className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400">
+            Terdeteksi: <strong className="text-slate-800 dark:text-slate-100">{activeType.name}</strong>
+          </span>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {dimensionTypes.map((dt) => (
@@ -331,7 +490,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                 key={dt.id}
                 type="button"
                 onClick={() => handleSelectType(dt)}
-                className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
                   dt.id === activeType.id
                     ? 'border-blue-600 bg-blue-600 text-white'
                     : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -343,7 +502,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             <button
               type="button"
               onClick={() => setShowAddPart(true)}
-              className="inline-flex items-center gap-1 rounded-md border border-dashed border-blue-400 px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 dark:border-blue-700 dark:text-blue-300 dark:hover:bg-blue-950/40 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-md border border-dashed border-blue-400 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 dark:border-blue-700 dark:text-blue-300 dark:hover:bg-blue-950/40 cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               Tambah Part
@@ -416,6 +575,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                     readOnly={isAutoTarget}
                     onChange={(e) => {
                       if (isAutoTarget) return;
+                      setHasUserEnteredParams(true);
                       setInputs((prev) => ({ ...prev, [p.key]: e.target.value }));
                     }}
                     placeholder={calcVal !== undefined ? String(calcVal) : ''}
@@ -486,6 +646,82 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Automatic Live Matching Spareparts Panel (#18) */}
+      {effectiveMatchQuery && (
+        <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              Part Cocok Otomatis — <span className="font-mono text-blue-700 dark:text-blue-300">{effectiveMatchQuery}</span>{' '}
+              <span className="font-mono font-normal text-slate-500">({liveMatches.length} ditemukan)</span>
+            </div>
+            {liveMatches.length > 10 && (
+              <button
+                type="button"
+                onClick={() => onSearchInStock(activeType.id, effectiveMatchQuery)}
+                className="inline-flex h-7 items-center gap-1 rounded bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 cursor-pointer"
+              >
+                <ExternalLink className="h-3 w-3" />
+                Lihat semua ({liveMatches.length}) di Stok
+              </button>
+            )}
+          </div>
+          {liveMatches.length === 0 ? (
+            <p className="py-2 text-xs italic text-slate-500 dark:text-slate-400">
+              Tidak ada sparepart di stok lokal yang cocok dengan parameter "{effectiveMatchQuery}".
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-[11px]">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-300">
+                  <tr>
+                    <th className="px-2 py-1.5 font-semibold">Mesin</th>
+                    <th className="px-2 py-1.5 font-semibold">Kode</th>
+                    <th className="px-2 py-1.5 font-semibold">Nama Barang</th>
+                    <th className="px-2 py-1.5 text-right font-semibold">Saldo</th>
+                    <th className="px-2 py-1.5 font-semibold">Lokasi Rak</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {liveMatches.slice(0, 10).map((p) => (
+                    <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-2 py-1.5 font-mono font-semibold text-slate-700 dark:text-slate-300">
+                        {p.machineCode}
+                      </td>
+                      <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100">
+                        {extractDisplayPartCode(p.kode)}
+                      </td>
+                      <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">{p.namaBarang || '-'}</td>
+                      <td className="px-2 py-1.5 text-right font-mono font-semibold tabular-nums">
+                        {formatSaldoId(p.saldo, p.saldoRaw)} {p.satuan}
+                      </td>
+                      <td className="px-2 py-1.5 font-mono">
+                        {p.lokasi && onCheckLocation ? (
+                          <button
+                            type="button"
+                            onClick={() => onCheckLocation(p)}
+                            className="inline-flex items-center gap-1 text-blue-700 hover:underline dark:text-blue-300 cursor-pointer"
+                          >
+                            <MapPin className="h-3 w-3" />
+                            {p.lokasi}
+                          </button>
+                        ) : (
+                          p.lokasi || '-'
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {liveMatches.length > 10 && (
+                <div className="mt-1.5 text-center text-[11px] text-slate-500">
+                  Menampilkan 10 dari {liveMatches.length} hasil. Gunakan tombol di atas untuk melihat semuanya di Stok.
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 2D SVG + 3D Offline Three.js Split */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">

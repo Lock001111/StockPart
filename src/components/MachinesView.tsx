@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { ExternalLink, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ExternalLink, MapPin, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import type { Machine, SparePart } from '../types';
 import { IconBtn } from './IconBtn';
 
@@ -11,6 +11,10 @@ interface MachinesViewProps {
   onSaveMachine: (machine: Machine) => void;
   onDeleteMachine: (code: string) => void;
   onViewMachineParts: (machineCode: string) => void;
+  onViewMachineOnMap: (machineCode: string) => void;
+  onBack?: () => void;
+  backLabel?: string;
+  onOverlayChange?: (id: string, closer: (() => void) | null) => void;
 }
 
 export const MachinesView: React.FC<MachinesViewProps> = ({
@@ -21,17 +25,35 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   onSaveMachine,
   onDeleteMachine,
   onViewMachineParts,
+  onViewMachineOnMap,
+  onBack,
+  backLabel,
+  onOverlayChange,
 }) => {
   const [query, setQuery] = useState(initialSearch);
   const [locFilter, setLocFilter] = useState('');
   const [editing, setEditing] = useState<Machine | null>(null);
   const [isAdding, setIsAdding] = useState(false);
+  const lastEscRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!onOverlayChange) return;
+    if (editing || isAdding) {
+      onOverlayChange('machines-edit-modal', () => {
+        setEditing(null);
+        setIsAdding(false);
+      });
+    } else {
+      onOverlayChange('machines-edit-modal', null);
+    }
+    return () => onOverlayChange('machines-edit-modal', null);
+  }, [editing, isAdding, onOverlayChange]);
 
   // Modal form state
   const [formCode, setFormCode] = useState('');
   const [formName, setFormName] = useState('');
   const [formLocation, setFormLocation] = useState('');
-  const [formCategory, setFormCategory] = useState('Umum');
+  const [formCategory, setFormCategory] = useState('SPAREPART');
   const [formTags, setFormTags] = useState('');
   const [formNotes, setFormNotes] = useState('');
 
@@ -76,7 +98,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
     setFormCode('');
     setFormName('');
     setFormLocation('');
-    setFormCategory('Umum');
+    setFormCategory('SPAREPART');
     setFormTags('');
     setFormNotes('');
   };
@@ -92,7 +114,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       prefixLetter: isLetter ? cleanCode.match(/^[A-Z]+/)?.[0] : undefined,
       name: formName.trim() || `Mesin ${cleanCode}`,
       location: formLocation.trim(),
-      category: formCategory.trim() || 'Umum',
+      category: formCategory.trim() || (isLetter ? 'SUBKODE' : 'SPAREPART'),
       hashtags: formTags
         .split(/[,;\s]+/)
         .map((t) => t.replace(/^#/, '').trim())
@@ -105,17 +127,39 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   };
 
   return (
-    <div className="flex h-full flex-col gap-3">
-      <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+    <div className="flex h-full flex-col gap-2">
+      <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {backLabel || 'Kembali'}
+            </button>
+          )}
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Cari kode mesin (100, E-401), nama, lokasi gedung, atau #hashtag..."
-              className="h-10 w-full rounded-md border border-slate-300 bg-slate-50 pl-9 pr-8 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && query) {
+                  e.stopPropagation();
+                  const now = Date.now();
+                  if (now - lastEscRef.current < 800) {
+                    setQuery('');
+                    lastEscRef.current = 0;
+                  } else {
+                    lastEscRef.current = now;
+                  }
+                }
+              }}
+              placeholder="Cari kode mesin (100, E), nama, gedung, atau #hashtag... (ESC 2× hapus)"
+              className="h-9 w-full rounded-md border border-slate-300 bg-slate-50 pl-9 pr-8 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             />
             {query && (
               <button
@@ -124,7 +168,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                 aria-label="Hapus pencarian"
               >
-                <X className="h-4 w-4" />
+                <X className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
@@ -133,7 +177,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             value={locFilter}
             onChange={(e) => setLocFilter(e.target.value)}
             aria-label="Filter lokasi gedung"
-            className="h-10 rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+            className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
           >
             <option value="">Semua Gedung</option>
             {uniqueLocations.map((l) => (
@@ -143,64 +187,67 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             ))}
           </select>
 
+          <span className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+            <span className="font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">{filtered.length}</span>/{machines.length} mesin
+          </span>
+
           {editMode && (
-            <IconBtn tooltip="Tambah kode mesin baru" tone="primary" onClick={openAdd}>
+            <IconBtn size="sm" tooltip="Tambah kode mesin baru" tone="primary" onClick={openAdd}>
               <Plus className="h-4 w-4" />
             </IconBtn>
           )}
         </div>
-        <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-          <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">{filtered.length}</span>{' '}
-          dari {machines.length} mesin · Kode berhuruf (mis. E-401) tetap dipertahankan terpisah dari kode numerik.
-        </div>
       </div>
 
-      {/* Desktop table */}
-      <div className="hidden min-h-0 flex-1 overflow-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:block">
-        <table className="w-full border-collapse text-left text-xs">
+      {/* Desktop compact table — zero horizontal scroll (#4, #12) */}
+      <div className="hidden min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:block">
+        <table className="w-full table-fixed border-collapse text-left text-[11px]">
           <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
             <tr>
-              <th className="px-3 py-2.5 font-semibold">Kode Mesin</th>
-              <th className="px-3 py-2.5 font-semibold">Tipe</th>
-              <th className="px-3 py-2.5 font-semibold">Nama Mesin</th>
-              <th className="px-3 py-2.5 font-semibold">Lokasi Gedung</th>
-              <th className="px-3 py-2.5 font-semibold">Kategori</th>
-              <th className="px-3 py-2.5 text-right font-semibold">Jml Part</th>
-              <th className="px-3 py-2.5 font-semibold">Hashtag</th>
-              <th className="px-3 py-2.5 font-semibold">Catatan</th>
-              <th className="px-3 py-2.5 text-center font-semibold">Aksi</th>
+              <th className="w-[10%] px-2.5 py-2 font-semibold">Kode</th>
+              <th className="w-[22%] px-2 py-2 font-semibold">Nama Mesin</th>
+              <th className="w-[14%] px-2 py-2 font-semibold">Gedung</th>
+              <th className="w-[11%] px-2 py-2 font-semibold">Kategori</th>
+              <th className="w-[8%] px-2 py-2 text-right font-semibold">Part</th>
+              <th className="w-[11%] px-2 py-2 font-semibold">Hashtag</th>
+              <th className="w-[12%] px-2 py-2 font-semibold">Catatan</th>
+              <th className="w-[12%] px-2 py-2 text-center font-semibold">Aksi</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
+          <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
             {filtered.map((m) => {
               const cnt = partCounts.get(m.code) || 0;
               return (
                 <tr key={m.code} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                  <td className="px-3 py-2 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                  <td className="truncate px-2.5 py-1.5 font-mono font-semibold text-slate-900 dark:text-slate-100" title={m.code}>
                     {m.code}
                   </td>
-                  <td className="px-3 py-2 text-slate-500 dark:text-slate-400">
-                    {m.isLetterPrefixed ? `Huruf (${m.prefixLetter || '-'})` : 'Numerik'}
+                  <td className="truncate px-2 py-1.5 font-medium text-slate-800 dark:text-slate-200" title={m.name}>
+                    {m.name}
                   </td>
-                  <td className="px-3 py-2 font-medium text-slate-800 dark:text-slate-200">{m.name}</td>
-                  <td className="px-3 py-2 text-slate-700 dark:text-slate-300">
-                    {m.location || <span className="text-slate-400">Belum diset</span>}
+                  <td className="truncate px-2 py-1.5 text-slate-700 dark:text-slate-300" title={m.location || 'Belum diset'}>
+                    {m.location || <span className="text-slate-400">-</span>}
                   </td>
-                  <td className="px-3 py-2 text-slate-600 dark:text-slate-400">{m.category}</td>
-                  <td className="px-3 py-2 text-right font-mono tabular-nums">
+                  <td className="truncate px-2 py-1.5 text-slate-600 dark:text-slate-400" title={m.category}>
+                    {m.category}
+                  </td>
+                  <td className="px-2 py-1.5 text-right font-mono tabular-nums">
                     <button
                       type="button"
                       onClick={() => onViewMachineParts(m.code)}
                       className="text-blue-700 hover:underline dark:text-blue-400 cursor-pointer"
+                      title={`Lihat ${cnt} sparepart mesin ${m.code}`}
                     >
                       {cnt.toLocaleString('id-ID')}
                     </button>
                   </td>
-                  <td className="px-3 py-2 text-slate-600 dark:text-slate-400">
-                    {m.hashtags.map((t) => `#${t}`).join(' · ') || '-'}
+                  <td className="truncate px-2 py-1.5 text-slate-600 dark:text-slate-400" title={m.hashtags.map((t) => `#${t}`).join(' ')}>
+                    {m.hashtags.map((t) => `#${t}`).join(' ') || '-'}
                   </td>
-                  <td className="px-3 py-2 text-slate-600 dark:text-slate-400">{m.notes || '-'}</td>
-                  <td className="px-2 py-1.5">
+                  <td className="truncate px-2 py-1.5 text-slate-600 dark:text-slate-400" title={m.notes}>
+                    {m.notes || '-'}
+                  </td>
+                  <td className="px-1.5 py-1">
                     <div className="flex items-center justify-center gap-0.5">
                       <IconBtn
                         size="sm"
@@ -208,6 +255,13 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                         onClick={() => onViewMachineParts(m.code)}
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
+                      </IconBtn>
+                      <IconBtn
+                        size="sm"
+                        tooltip={`Lihat lokasi penyimpanan part mesin ${m.code} di peta`}
+                        onClick={() => onViewMachineOnMap(m.code)}
+                      >
+                        <MapPin className="h-3.5 w-3.5" />
                       </IconBtn>
                       {editMode && (
                         <>
@@ -235,25 +289,28 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       </div>
 
       {/* Mobile card list */}
-      <div className="flex-1 space-y-2 overflow-y-auto pb-20 md:hidden">
+      <div className="flex-1 space-y-1.5 overflow-y-auto pb-20 md:hidden">
         {filtered.map((m) => {
           const cnt = partCounts.get(m.code) || 0;
           return (
             <div
               key={m.code}
-              className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900"
+              className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900"
             >
               <div className="flex items-start justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <div className="font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {m.code} · <span className="font-sans text-xs font-normal text-slate-500">{m.isLetterPrefixed ? 'Huruf' : 'Numerik'}</span>
+                    {m.code} <span className="font-sans text-[11px] font-normal text-slate-500">· {m.category}</span>
                   </div>
-                  <div className="mt-0.5 text-sm text-slate-700 dark:text-slate-300">{m.name}</div>
-                  <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Gedung: <strong className="text-slate-700 dark:text-slate-200">{m.location || 'Belum diset'}</strong> · {cnt} part
+                  <div className="mt-0.5 truncate text-xs text-slate-700 dark:text-slate-300">{m.name}</div>
+                  <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Gedung: <strong className="text-slate-700 dark:text-slate-200">{m.location || '-'}</strong> · {cnt} part
                   </div>
                 </div>
-                <div className="flex gap-1">
+                <div className="flex shrink-0 gap-0.5">
+                  <IconBtn size="sm" tooltip="Lihat di peta" onClick={() => onViewMachineOnMap(m.code)}>
+                    <MapPin className="h-4 w-4" />
+                  </IconBtn>
                   <IconBtn size="sm" tooltip="Lihat sparepart" onClick={() => onViewMachineParts(m.code)}>
                     <ExternalLink className="h-4 w-4" />
                   </IconBtn>
@@ -297,17 +354,23 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                     disabled={!isAdding}
                     value={formCode}
                     onChange={(e) => setFormCode(e.target.value)}
-                    placeholder="cth: 100 atau E-401"
+                    placeholder="cth: 100 atau E"
                     className="h-9 w-full rounded border border-slate-300 bg-white px-2.5 font-mono text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </label>
                 <label className="block">
                   <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Kategori</span>
                   <input
+                    list="machine-category-opts"
                     value={formCategory}
                     onChange={(e) => setFormCategory(e.target.value)}
+                    placeholder="SPAREPART / SUBKODE"
                     className="h-9 w-full rounded border border-slate-300 bg-white px-2.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
+                  <datalist id="machine-category-opts">
+                    <option value="SPAREPART" />
+                    <option value="SUBKODE" />
+                  </datalist>
                 </label>
               </div>
               <label className="block">

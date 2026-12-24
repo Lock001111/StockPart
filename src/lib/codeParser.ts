@@ -61,20 +61,58 @@ export function isValidPartCodeFormat(kodeRaw: string): CodeFormatValidation {
 }
 
 /**
- * Strips the machine code prefix for display inside the "Kode" column:
+ * Strips the machine code prefix for display inside the "Kode" column (always 6 digits when valid):
  * - "100 -100101" -> "100101" (6 digits)
- * - "E-401.001"   -> "001"    (3-digit suffix after machine code E-401)
+ * - "E-401.002"   -> "401002" (6 digits, dot removed)
  */
 export function extractDisplayPartCode(kodeRaw: string): string {
   const cleaned = normalizeDashes(kodeRaw || '').trim();
   const mNum = cleaned.match(/^\d{3}\s*-\s*(\d{6})$/);
   if (mNum) return mNum[1];
-  const mLetter = cleaned.match(/^[A-Za-z]{1,3}\s*-\s*\d{3}\.(\d{3})$/);
-  if (mLetter) return mLetter[1];
+  const mLetter = cleaned.match(/^[A-Za-z]{1,3}\s*-\s*(\d{3})\.(\d{3})$/);
+  if (mLetter) return `${mLetter[1]}${mLetter[2]}`;
   // Best-effort strip if slightly malformed
   const mPartialNum = cleaned.match(/^\d{3}\s*-\s*(.+)$/);
   if (mPartialNum) return mPartialNum[1].trim();
+  const mPartialLetter = cleaned.match(/^[A-Za-z]{1,3}\s*-\s*(\d+)\.(\d+)$/);
+  if (mPartialLetter) return `${mPartialLetter[1]}${mPartialLetter[2]}`;
   return cleaned;
+}
+
+/**
+ * Reconstructs canonical full kode from machineCode + 6-digit part code:
+ * - ("100", "100101") -> "100 -100101"
+ * - ("E", "401002")   -> "E-401.002"
+ */
+export function composeFullKode(machineCodeRaw: string, sixDigitRaw: string): string {
+  const mc = normalizeDashes(machineCodeRaw || '').trim().toUpperCase();
+  const digits = normalizeDashes(sixDigitRaw || '').replace(/\s+/g, '').trim();
+  // If user typed a full valid code directly into the box, normalize & keep it
+  if (isValidPartCodeFormat(digits).valid) {
+    return normalizeKode(digits);
+  }
+  if (/^[A-Za-z]{1,3}$/.test(mc) && /^\d{6}$/.test(digits)) {
+    return `${mc}-${digits.slice(0, 3)}.${digits.slice(3)}`;
+  }
+  if (/^\d{3}$/.test(mc) && /^\d{6}$/.test(digits)) {
+    return `${mc} -${digits}`;
+  }
+  if (/^[A-Za-z]{1,3}-\d{3}$/.test(mc) && /^\d{3}$/.test(digits)) {
+    return `${mc}.${digits}`;
+  }
+  if (/^[A-Za-z]{1,3}-\d{3}$/.test(mc) && /^\d{6}$/.test(digits)) {
+    return `${mc.split('-')[0]}-${digits.slice(0, 3)}.${digits.slice(3)}`;
+  }
+  if (mc && digits) {
+    return /^[A-Za-z]/.test(mc) ? `${mc}-${digits}` : `${mc} -${digits}`;
+  }
+  return digits || mc;
+}
+
+/** Returns optional sub-machine numeric prefix for letter codes, e.g. "E-401.002" -> "401" */
+export function extractSubPrefix(kodeRaw: string): string | null {
+  const m = normalizeDashes(kodeRaw || '').trim().match(/^[A-Za-z]{1,3}\s*-\s*(\d{3})\./);
+  return m ? m[1] : null;
 }
 
 export interface ParsedMachineLink {
@@ -86,18 +124,17 @@ export interface ParsedMachineLink {
 /**
  * Links spare part codes strictly to their machine codes:
  * - Numeric format: "100 -100101" -> machineCode: "100"
- * - Letter format: "E-401.001" -> machineCode: "E-401" (letter prefix preserved, NOT collapsed to 401!)
+ * - Letter format: "E-401.002" -> machineCode: "E" (letter only, while part code displays 401002!)
  */
 export function extractMachineCode(kodeRaw: string, section?: 'SPAREPART' | 'SUBKODE'): ParsedMachineLink {
   const cleaned = normalizeDashes(kodeRaw).trim();
 
-  // Letter-prefixed code e.g. E-401.001, D-402.012, F-504.423, J-413.005
-  const mLetter = cleaned.match(/^([A-Za-z]{1,4})\s*-\s*(\d{1,5})(?:[.\s-]|$)/);
+  // Letter-prefixed code e.g. E-401.001 -> machineCode: "E"
+  const mLetter = cleaned.match(/^([A-Za-z]{1,3})\s*-\s*(\d{1,5})(?:[.\s-]|$)/);
   if (mLetter) {
     const letter = mLetter[1].toUpperCase();
-    const num = mLetter[2];
     return {
-      machineCode: `${letter}-${num}`,
+      machineCode: letter,
       isLetterPrefixed: true,
       prefixLetter: letter,
     };
@@ -122,7 +159,7 @@ export function extractMachineCode(kodeRaw: string, section?: 'SPAREPART' | 'SUB
   }
 
   if (section === 'SUBKODE' && cleaned) {
-    const firstPart = cleaned.split(/[.\s/]+/)[0];
+    const firstPart = cleaned.split(/[.\s/-]+/)[0];
     return {
       machineCode: firstPart.toUpperCase() || 'UMUM',
       isLetterPrefixed: /^[A-Za-z]/.test(firstPart),

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   ArrowUpDown,
   ChevronDown,
@@ -17,6 +18,7 @@ import {
   Plus,
   Search,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -25,7 +27,7 @@ import {
   formatSaldoId,
   formatTimestampId,
 } from '../constants/defaults';
-import { extractDisplayPartCode } from '../lib/codeParser';
+import { extractDisplayPartCode, extractSubPrefix } from '../lib/codeParser';
 import { extractDimensionTuples, formatDimensionLabels } from '../lib/searchEngine';
 import type {
   ColorRule,
@@ -69,10 +71,14 @@ interface StockViewProps {
   onCheckLocation: (part: SparePart) => void;
   onAddPart: () => void;
   onEditPart: (part: SparePart) => void;
+  onAdjustInvalidPart: (part: SparePart) => void;
   onDeletePart: (part: SparePart) => void;
   onQuickAddNote: (part: SparePart, noteText: string) => void;
   onQuickDeleteNote: (part: SparePart, noteId: string) => void;
   onFilterByMachine: (machineCode: string) => void;
+  onBack?: () => void;
+  backLabel?: string;
+  onOverlayChange?: (id: string, closer: (() => void) | null) => void;
 }
 
 const MATCH_MODE_BUTTONS: { key: SmartMatchMode; short: string; tooltip: string }[] = [
@@ -107,14 +113,22 @@ export const StockView: React.FC<StockViewProps> = ({
   onCheckLocation,
   onAddPart,
   onEditPart,
+  onAdjustInvalidPart,
   onDeletePart,
   onQuickAddNote,
   onQuickDeleteNote,
   onFilterByMachine,
+  onBack,
+  backLabel,
+  onOverlayChange,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState<Record<string, string>>({});
   const [showInvalidModal, setShowInvalidModal] = useState(false);
+  // Collapsible machine groups (#1)
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  // Double-ESC search clear timer (#14)
+  const lastEscRef = useRef<number>(0);
 
   // Floating sticky machine group state (#4)
   const scrollWrapRef = useRef<HTMLDivElement | null>(null);
@@ -122,6 +136,33 @@ export const StockView: React.FC<StockViewProps> = ({
   const groupRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
   const [theadHeight, setTheadHeight] = useState(72);
   const [activeGroupCode, setActiveGroupCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!onOverlayChange) return;
+    if (showInvalidModal) {
+      onOverlayChange('stock-invalid-modal', () => setShowInvalidModal(false));
+    } else {
+      onOverlayChange('stock-invalid-modal', null);
+    }
+    return () => onOverlayChange('stock-invalid-modal', null);
+  }, [showInvalidModal, onOverlayChange]);
+
+  const toggleGroupCollapse = useCallback((code: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(code)) next.delete(code);
+      else next.add(code);
+      return next;
+    });
+  }, []);
+
+  const hasNonDefaultColors = useMemo(
+    () =>
+      filteredParts.some(
+        (p) => p.colorKey !== 'available' && p.colorKey !== 'empty',
+      ),
+    [filteredParts],
+  );
 
   const colorMap = useMemo(() => new Map(colorRules.map((c) => [c.key, c])), [colorRules]);
 
@@ -259,6 +300,16 @@ export const StockView: React.FC<StockViewProps> = ({
       {/* Search & Controls Toolbar */}
       <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-3 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {backLabel || 'Kembali'}
+            </button>
+          )}
           {/* Global search input */}
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -266,10 +317,22 @@ export const StockView: React.FC<StockViewProps> = ({
               type="text"
               value={searchOptions.query}
               onChange={(e) => onChangeSearchOptions({ query: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && searchOptions.query) {
+                  e.stopPropagation();
+                  const now = Date.now();
+                  if (now - lastEscRef.current < 800) {
+                    onChangeSearchOptions({ query: '' });
+                    lastEscRef.current = 0;
+                  } else {
+                    lastEscRef.current = now;
+                  }
+                }
+              }}
               placeholder={
                 searchOptions.engineMode === 'defined'
-                  ? 'Defined Search — urutan ukuran ketat (cth: lip seal 40 x 50 x 25)'
-                  : 'Smart Search — cth: oring, seal lip 40 x 50 x 25, atau #pompa'
+                  ? 'Defined Search — urutan ukuran ketat (cth: lip seal 40 x 50 x 25) · ESC 2× hapus'
+                  : 'Smart Search — cth: oring, seal lip 40 x 50 x 25, #pompa · ESC 2× hapus'
               }
               aria-label="Cari sparepart"
               className="h-10 w-full rounded-md border border-slate-300 bg-slate-50 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-400 dark:focus:bg-slate-950"
@@ -278,7 +341,7 @@ export const StockView: React.FC<StockViewProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeSearchOptions({ query: '' })}
-                title="Hapus kata kunci"
+                title="Hapus kata kunci (atau tekan ESC 2×)"
                 aria-label="Hapus kata kunci"
                 className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
               >
@@ -297,7 +360,7 @@ export const StockView: React.FC<StockViewProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeSearchOptions({ engineMode: 'smart' })}
-                title="Smart Search: fleksibel, urutan kata bebas, alias kata kunci aktif (diatur di Setelan)"
+                title="Smart Search: fleksibel, urutan kata bebas, alias kata kunci aktif (diatur di Setting)"
                 className={`whitespace-nowrap rounded px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                   searchOptions.engineMode === 'smart'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-950 dark:text-slate-100'
@@ -309,7 +372,7 @@ export const StockView: React.FC<StockViewProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeSearchOptions({ engineMode: 'defined' })}
-                title="Defined Search: urutan ukuran ketat sesuai pengaturan part di menu Setelan (40×50×25 ≠ 50×40×25)"
+                title="Defined Search: urutan ukuran ketat sesuai pengaturan part di menu Setting (40×50×25 ≠ 50×40×25)"
                 className={`whitespace-nowrap rounded px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                   searchOptions.engineMode === 'defined'
                     ? 'bg-blue-600 text-white shadow-sm dark:bg-blue-500'
@@ -320,35 +383,41 @@ export const StockView: React.FC<StockViewProps> = ({
               </button>
             </div>
 
-            {/* Smart Search match options as toggle buttons (NOT dropdown, per Req #5) */}
-            {searchOptions.engineMode === 'smart' && (
-              <div
-                role="group"
-                aria-label="Opsi pencocokan Smart Search"
-                className="flex items-center gap-1"
-              >
-                {MATCH_MODE_BUTTONS.map((btn) => {
-                  const isActive = searchOptions.matchMode === btn.key;
-                  return (
-                    <button
-                      key={btn.key}
-                      type="button"
-                      title={btn.tooltip}
-                      aria-label={btn.tooltip}
-                      aria-pressed={isActive}
-                      onClick={() => onChangeSearchOptions({ matchMode: btn.key })}
-                      className={`inline-flex h-9 min-w-[34px] items-center justify-center rounded-md border px-2 text-[11px] font-semibold transition-colors cursor-pointer ${
-                        isActive
-                          ? 'border-blue-600 bg-blue-600 text-white dark:border-blue-500 dark:bg-blue-500'
-                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      {btn.short}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            {/* Smart Search match options: always visible, disabled when Defined Search is active (#10) */}
+            <div
+              role="group"
+              aria-label="Opsi pencocokan Smart Search"
+              className="flex items-center gap-1"
+            >
+              {MATCH_MODE_BUTTONS.map((btn) => {
+                const smartEnabled = searchOptions.engineMode === 'smart';
+                const isActive = searchOptions.matchMode === btn.key;
+                return (
+                  <button
+                    key={btn.key}
+                    type="button"
+                    disabled={!smartEnabled}
+                    title={
+                      smartEnabled
+                        ? btn.tooltip
+                        : `${btn.tooltip} (nonaktif saat Defined Search)`
+                    }
+                    aria-label={btn.tooltip}
+                    aria-pressed={smartEnabled && isActive}
+                    onClick={() => onChangeSearchOptions({ matchMode: btn.key })}
+                    className={`inline-flex h-9 min-w-[34px] items-center justify-center rounded-md border px-2 text-[11px] font-semibold transition-colors ${
+                      !smartEnabled
+                        ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-600'
+                        : isActive
+                          ? 'cursor-pointer border-blue-600 bg-blue-600 text-white dark:border-blue-500 dark:bg-blue-500'
+                          : 'cursor-pointer border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {btn.short}
+                  </button>
+                );
+              })}
+            </div>
 
             <div className="flex items-center gap-1">
               <IconBtn
@@ -434,7 +503,18 @@ export const StockView: React.FC<StockViewProps> = ({
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-blue-700 dark:text-blue-300">
-                  Defined Search aktif (parameter & urutan diatur di menu Setelan)
+                  Defined Search aktif (parameter & urutan diatur di menu Setting)
+                </span>
+              </>
+            )}
+            {!hasNonDefaultColors && totalPartsCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className="text-amber-700/90 dark:text-amber-400/90"
+                  title="File CSV tidak menyimpan informasi warna teks Excel. Impor file Excel (.xlsx/.xls) untuk menampilkan warna font asli seperti hijau, kuning, oranye, dll."
+                >
+                  Warna CSV terbatas (impor .xlsx/.xls untuk warna font asli)
                 </span>
               </>
             )}
@@ -477,19 +557,36 @@ export const StockView: React.FC<StockViewProps> = ({
 
       {/* DESKTOP TABLE VIEW */}
       <div className="relative hidden min-h-0 flex-1 overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:block">
-        {/* Floating sticky machine group banner (#4) */}
+        {/* Floating sticky machine group banner (#1, #4) */}
         {groupingEnabled && activeGroupCode && visibleRows.length > 0 && (
           <div
             style={{ top: theadHeight }}
-            className="pointer-events-none absolute left-0 right-4 z-[15] flex items-center justify-between border-b border-slate-200 bg-slate-100/95 px-3 py-1.5 text-xs backdrop-blur-xs dark:border-slate-700 dark:bg-slate-800/95"
+            onClick={() => toggleGroupCollapse(activeGroupCode)}
+            title="Klik area kosong untuk ciutkan/buka grup, klik kode/nama untuk filter"
+            className="absolute left-0 right-4 z-[15] flex cursor-pointer items-center justify-between border-b border-slate-200 bg-slate-100/95 px-3 py-1.5 text-xs backdrop-blur-xs select-none dark:border-slate-700 dark:bg-slate-800/95"
           >
             <div className="flex min-w-0 items-center gap-2">
-              <span className="font-mono font-bold text-slate-900 dark:text-white">
-                {activeGroupCode}
-              </span>
-              <span className="truncate font-medium text-slate-700 dark:text-slate-200">
-                {activeGroupMachine?.name || `Mesin ${activeGroupCode}`}
-              </span>
+              {collapsedGroups.has(activeGroupCode) ? (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onFilterByMachine(activeGroupCode);
+                }}
+                title={`Filter stok mesin ${activeGroupCode}`}
+                className="flex min-w-0 items-center gap-2 text-left hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer"
+              >
+                <span className="font-mono font-bold text-slate-900 dark:text-white">
+                  {activeGroupCode}
+                </span>
+                <span className="truncate font-medium text-slate-700 dark:text-slate-200">
+                  {activeGroupMachine?.name || `Mesin ${activeGroupCode}`}
+                </span>
+              </button>
               {activeGroupMachine?.location && (
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
                   · {activeGroupMachine.location}
@@ -514,17 +611,16 @@ export const StockView: React.FC<StockViewProps> = ({
             >
               <tr className="border-b border-slate-200 dark:border-slate-700">
                 <th className="w-8 px-2 py-2.5 text-center font-semibold"> </th>
-                {/* Req #2: Mesin on the LEFT of Kode */}
+                {/* Req #2: Mesin on the LEFT of Kode; Req #9: Kategori column removed */}
                 {(
                   [
-                    ['machineCode', 'Mesin', 'w-20'],
+                    ['machineCode', 'Mesin', 'w-16'],
                     ['kode', 'Kode', 'w-24'],
                     ['machineLocation', 'Gedung', 'w-28'],
                     ['namaBarang', 'Nama Barang & Catatan', 'min-w-[260px]'],
                     ['satuan', 'Sat', 'w-14 text-center'],
                     ['saldo', 'Saldo', 'w-20 text-right'],
                     ['lokasi', 'Lokasi Rak', 'w-40'],
-                    ['kategori', 'Kategori', 'w-24'],
                     ['colorKey', 'Status', 'w-28'],
                   ] as [SortField, string, string][]
                 ).map(([field, label, cls]) => (
@@ -552,7 +648,7 @@ export const StockView: React.FC<StockViewProps> = ({
                     <input
                       value={searchOptions.columnFilters.machineCode}
                       onChange={(e) => setColFilter('machineCode', e.target.value)}
-                      placeholder="100 / E-401"
+                      placeholder="100 / E"
                       className="h-7 w-full rounded border border-slate-300 bg-white px-2 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </th>
@@ -600,14 +696,6 @@ export const StockView: React.FC<StockViewProps> = ({
                       className="h-7 w-full rounded border border-slate-300 bg-white px-2 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </th>
-                  <th className="px-1.5 py-1.5">
-                    <input
-                      value={searchOptions.columnFilters.kategori}
-                      onChange={(e) => setColFilter('kategori', e.target.value)}
-                      placeholder="Kat..."
-                      className="h-7 w-full rounded border border-slate-300 bg-white px-2 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </th>
                   {/* Status - intentionally no filter (#1) */}
                   <th className="px-1.5 py-1.5" />
                   <th className="px-1 py-1.5" />
@@ -618,7 +706,7 @@ export const StockView: React.FC<StockViewProps> = ({
             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
               {visibleRows.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="px-6 py-16 text-center text-sm text-slate-500 dark:text-slate-400">
+                  <td colSpan={10} className="px-6 py-16 text-center text-sm text-slate-500 dark:text-slate-400">
                     Tidak ada sparepart yang cocok dengan kriteria pencarian.
                     {hasAnyFilter && (
                       <div className="mt-3">
@@ -641,7 +729,9 @@ export const StockView: React.FC<StockViewProps> = ({
                   const prevMachineCode = idx > 0 ? visibleRows[idx - 1].machineCode : null;
                   const showGroupHeader = groupingEnabled && part.machineCode !== prevMachineCode;
                   const groupKey = `${part.machineCode}_${idx}`;
+                  const isGroupCollapsed = groupingEnabled && collapsedGroups.has(part.machineCode);
                   const displayKode = extractDisplayPartCode(part.kode);
+                  const subPrefix = extractSubPrefix(part.kode);
                   const rowStyle = getRowStyle(cr, idx);
                   const allTags = Array.from(new Set([...part.hashtags, ...(machine?.hashtags || [])]));
                   const tuples =
@@ -659,27 +749,40 @@ export const StockView: React.FC<StockViewProps> = ({
                             else groupRefs.current.delete(groupKey);
                           }}
                           data-machine-code={part.machineCode}
-                          className="border-t border-slate-300 bg-slate-100 text-slate-800 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-100"
+                          onClick={() => toggleGroupCollapse(part.machineCode)}
+                          title="Klik area kosong untuk ciutkan/buka grup · klik kode/nama untuk filter"
+                          className="cursor-pointer border-t border-slate-300 bg-slate-100 text-slate-800 select-none hover:bg-slate-200/70 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-100 dark:hover:bg-slate-800"
                         >
-                          <td colSpan={11} className="px-3 py-1.5">
+                          <td colSpan={10} className="px-3 py-1.5">
                             <div className="flex items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() => onFilterByMachine(part.machineCode)}
-                                title={`Filter stok untuk mesin ${part.machineCode}`}
-                                className="flex min-w-0 items-center gap-2 text-left hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer"
-                              >
-                                <span className="font-mono font-bold">{part.machineCode}</span>
-                                <span className="truncate font-medium">
-                                  {machine?.name || `Mesin ${part.machineCode}`}
-                                </span>
-                                {machine?.location && (
-                                  <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                                    · {machine.location}
-                                  </span>
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                {isGroupCollapsed ? (
+                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
                                 )}
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onFilterByMachine(part.machineCode);
+                                  }}
+                                  title={`Filter stok untuk mesin ${part.machineCode}`}
+                                  className="flex min-w-0 items-center gap-2 text-left hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer"
+                                >
+                                  <span className="font-mono font-bold">{part.machineCode}</span>
+                                  <span className="truncate font-medium">
+                                    {machine?.name || `Mesin ${part.machineCode}`}
+                                  </span>
+                                  {machine?.location && (
+                                    <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                                      · {machine.location}
+                                    </span>
+                                  )}
+                                </button>
+                              </div>
                               <span className="shrink-0 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                {isGroupCollapsed ? '(diciutkan) · ' : ''}
                                 {(filteredCountByMachine.get(part.machineCode) || 0).toLocaleString('id-ID')} item
                               </span>
                             </div>
@@ -687,6 +790,7 @@ export const StockView: React.FC<StockViewProps> = ({
                         </tr>
                       )}
 
+                      {!isGroupCollapsed && (
                       <tr
                         style={rowStyle}
                         className="transition-colors hover:bg-blue-50/50 dark:hover:bg-slate-800/60"
@@ -713,10 +817,10 @@ export const StockView: React.FC<StockViewProps> = ({
                             {part.machineCode}
                           </button>
                         </td>
-                        {/* Req #2: Kode displays ONLY the 6-digit part suffix (or 3-digit suffix for letter codes) */}
+                        {/* Req #2 & #8: Kode displays ONLY the 6-digit part code (e.g. 401002 for E-401.002) */}
                         <td
                           className="px-2.5 py-2 font-mono font-semibold whitespace-nowrap tabular-nums"
-                          title={`Kode penuh: ${part.kode}`}
+                          title={`Kode penuh: ${part.kode}${subPrefix ? ` (Subkode ${part.machineCode} / ${subPrefix})` : ''}`}
                         >
                           {displayKode}
                         </td>
@@ -785,7 +889,6 @@ export const StockView: React.FC<StockViewProps> = ({
                             )}
                           </div>
                         </td>
-                        <td className="px-2.5 py-2 whitespace-nowrap opacity-90">{part.kategori}</td>
                         <td className="px-2.5 py-2 whitespace-nowrap text-[11px] font-medium">
                           {cr ? cr.label || cr.name : part.colorKey}
                         </td>
@@ -817,11 +920,12 @@ export const StockView: React.FC<StockViewProps> = ({
                           </div>
                         </td>
                       </tr>
+                      )}
 
                       {/* Expandable Notes & Details Panel */}
-                      {isExpanded && (
+                      {!isGroupCollapsed && isExpanded && (
                         <tr className="bg-slate-50/90 dark:bg-slate-950/70">
-                          <td colSpan={11} className="px-6 py-3">
+                          <td colSpan={10} className="px-6 py-3">
                             <div className="grid gap-3 md:grid-cols-3">
                               <div className="md:col-span-2">
                                 <div className="mb-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -931,22 +1035,41 @@ export const StockView: React.FC<StockViewProps> = ({
             const isExpanded = expandedId === part.id;
             const prevMachineCode = idx > 0 ? visibleRows[idx - 1].machineCode : null;
             const showGroupHeader = groupingEnabled && part.machineCode !== prevMachineCode;
+            const isGroupCollapsed = groupingEnabled && collapsedGroups.has(part.machineCode);
             const cardStyle = getRowStyle(cr, 0);
             const displayKode = extractDisplayPartCode(part.kode);
 
             return (
               <React.Fragment key={part.id}>
                 {showGroupHeader && (
-                  <div className="sticky top-0 z-10 flex items-center justify-between rounded bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-100">
-                    <span className="truncate">
-                      <span className="font-mono">{part.machineCode}</span> · {machine?.name || `Mesin ${part.machineCode}`}
-                    </span>
-                    <span className="font-mono text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                  <div
+                    onClick={() => toggleGroupCollapse(part.machineCode)}
+                    className="sticky top-0 z-10 flex cursor-pointer items-center justify-between rounded bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800 select-none dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {isGroupCollapsed ? (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onFilterByMachine(part.machineCode);
+                        }}
+                        className="truncate text-left hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer"
+                      >
+                        <span className="font-mono">{part.machineCode}</span> · {machine?.name || `Mesin ${part.machineCode}`}
+                      </button>
+                    </div>
+                    <span className="shrink-0 font-mono text-[10px] font-normal text-slate-500 dark:text-slate-400">
                       {filteredCountByMachine.get(part.machineCode) || 0} item
                     </span>
                   </div>
                 )}
 
+                {!isGroupCollapsed && (
                 <div
                   style={cardStyle}
                   className="rounded-lg border border-slate-200/80 dark:border-slate-800"
@@ -1004,7 +1127,6 @@ export const StockView: React.FC<StockViewProps> = ({
                       <div className="grid grid-cols-2 gap-2 opacity-90">
                         <div>Kode Penuh: <strong className="font-mono">{part.kode}</strong></div>
                         <div>Gedung: <strong>{machine?.location || '-'}</strong></div>
-                        <div>Kategori: <strong>{part.kategori}</strong></div>
                         {part.relocationNote && (
                           <div className="col-span-2">Relokasi: <strong>{part.relocationNote}</strong></div>
                         )}
@@ -1077,6 +1199,7 @@ export const StockView: React.FC<StockViewProps> = ({
                     </div>
                   )}
                 </div>
+                )}
               </React.Fragment>
             );
           })
@@ -1181,7 +1304,7 @@ export const StockView: React.FC<StockViewProps> = ({
                       <th className="px-2.5 py-2 font-semibold">Nama Barang</th>
                       <th className="px-2.5 py-2 font-semibold">Lokasi</th>
                       <th className="px-2.5 py-2 text-right font-semibold">Saldo</th>
-                      {editMode && <th className="w-16 px-2 py-2 text-center font-semibold">Aksi</th>}
+                      <th className="w-28 px-2 py-2 text-center font-semibold">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
@@ -1211,20 +1334,20 @@ export const StockView: React.FC<StockViewProps> = ({
                         <td className="px-2.5 py-2 text-right font-mono tabular-nums">
                           {formatSaldoId(part.saldo, part.saldoRaw)}
                         </td>
-                        {editMode && (
-                          <td className="px-2 py-1.5 text-center">
-                            <IconBtn
-                              size="sm"
-                              tooltip="Perbaiki kode sparepart"
-                              onClick={() => {
-                                setShowInvalidModal(false);
-                                onEditPart(part);
-                              }}
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </IconBtn>
-                          </td>
-                        )}
+                        <td className="px-2 py-1.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowInvalidModal(false);
+                              onAdjustInvalidPart(part);
+                            }}
+                            title="Sesuaikan kode/nama/deskripsi agar masuk ke daftar stok valid (diingat saat impor ulang)"
+                            className="inline-flex h-7 items-center gap-1 rounded-md border border-blue-600 bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 cursor-pointer"
+                          >
+                            <Wrench className="h-3 w-3" />
+                            Sesuaikan
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>

@@ -14,6 +14,7 @@ import type {
   ColorRule,
   ImportDiffSummary,
   Machine,
+  PartOverride,
   SavedDimensionRef,
   SparePart,
 } from '../types';
@@ -26,6 +27,7 @@ interface ImportExportModalProps {
   filteredParts: SparePart[];
   machines: Machine[];
   dimensionRefs: SavedDimensionRef[];
+  partOverrides: PartOverride[];
   colorRules: ColorRule[];
   lastUpdatedAt: string;
   onClose: () => void;
@@ -39,6 +41,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   filteredParts,
   machines,
   dimensionRefs,
+  partOverrides,
   colorRules,
   lastUpdatedAt,
   onClose,
@@ -57,6 +60,12 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   const [importMode, setImportMode] = useState<'update' | 'replace'>('update');
   const [preserveNotes, setPreserveNotes] = useState(true);
   const [diffSummary, setDiffSummary] = useState<ImportDiffSummary | null>(null);
+  const [parsedCache, setParsedCache] = useState<{
+    sourceLabel: string;
+    parts: SparePart[];
+    machines: Machine[];
+  } | null>(null);
+  const [overrideChoices, setOverrideChoices] = useState<Record<string, boolean>>({});
   const [errorMsg, setErrorMsg] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -66,6 +75,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
       setStatusMsg('');
       setErrorMsg('');
       setDiffSummary(null);
+      setParsedCache(null);
+      setOverrideChoices({});
     }
   }, [open, initialTab]);
 
@@ -118,6 +129,27 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     }
   };
 
+  const recomputeDiff = (
+    parsed: { sourceLabel: string; parts: SparePart[]; machines: Machine[] },
+    nextChoices: Record<string, boolean>,
+    nextMode: 'update' | 'replace' = importMode,
+    nextPreserve = preserveNotes,
+  ) => {
+    const summary = computeImportDiff({
+      mode: nextMode,
+      sourceLabel: parsed.sourceLabel,
+      currentParts: allParts,
+      incomingParts: parsed.parts,
+      currentMachines: machines,
+      incomingMachines: parsed.machines,
+      currentDimRefs: dimensionRefs,
+      partOverrides,
+      overrideChoices: nextChoices,
+      preserveLocalAnnotationsOnUpdate: nextPreserve,
+    });
+    setDiffSummary(summary);
+  };
+
   const handleFilePick = async (file: File | null) => {
     if (!file) return;
     setBusy(true);
@@ -125,22 +157,34 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     setDiffSummary(null);
     try {
       const parsed = await parseImportFile(file, colorRules);
-      const summary = computeImportDiff({
-        mode: importMode,
+      const initialChoices: Record<string, boolean> = {};
+      for (const ov of partOverrides) initialChoices[ov.originalKode] = true;
+      setParsedCache({
         sourceLabel: parsed.sourceLabel,
-        currentParts: allParts,
-        incomingParts: parsed.parts,
-        currentMachines: machines,
-        incomingMachines: parsed.machines,
-        currentDimRefs: dimensionRefs,
-        preserveLocalAnnotationsOnUpdate: preserveNotes,
+        parts: parsed.parts,
+        machines: parsed.machines,
       });
-      setDiffSummary(summary);
+      setOverrideChoices(initialChoices);
+      recomputeDiff(parsed, initialChoices, importMode, preserveNotes);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Gagal membaca file impor.');
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleToggleOverrideChoice = (origKode: string, nextVal: boolean) => {
+    const nextChoices = { ...overrideChoices, [origKode]: nextVal };
+    setOverrideChoices(nextChoices);
+    if (parsedCache) recomputeDiff(parsedCache, nextChoices);
+  };
+
+  const handleToggleAllOverrides = (nextVal: boolean) => {
+    if (!diffSummary) return;
+    const nextChoices: Record<string, boolean> = { ...overrideChoices };
+    for (const m of diffSummary.overrideMatches || []) nextChoices[m.originalKode] = nextVal;
+    setOverrideChoices(nextChoices);
+    if (parsedCache) recomputeDiff(parsedCache, nextChoices);
   };
 
   const handleConfirmImport = async () => {
@@ -306,7 +350,6 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     <thead>
                       <tr className="bg-blue-700 text-white">
                         <th className="border border-slate-300 px-2 py-1.5 text-left">KODE MESIN</th>
-                        <th className="border border-slate-300 px-2 py-1.5 text-left">TIPE</th>
                         <th className="border border-slate-300 px-2 py-1.5 text-left">NAMA MESIN</th>
                         <th className="border border-slate-300 px-2 py-1.5 text-left">LOKASI GEDUNG</th>
                         <th className="border border-slate-300 px-2 py-1.5 text-left">HASHTAG</th>
@@ -316,7 +359,6 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       {machines.slice(0, 10).map((m, idx) => (
                         <tr key={m.code} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'}>
                           <td className="border border-slate-300 px-2 py-1 font-mono font-semibold">{m.code}</td>
-                          <td className="border border-slate-300 px-2 py-1">{m.isLetterPrefixed ? 'Huruf' : 'Numerik'}</td>
                           <td className="border border-slate-300 px-2 py-1">{m.name}</td>
                           <td className="border border-slate-300 px-2 py-1">{m.location || '-'}</td>
                           <td className="border border-slate-300 px-2 py-1">{m.hashtags.map((h) => `#${h}`).join(' ')}</td>
@@ -462,7 +504,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                 <div className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 p-6 text-center dark:border-slate-700 dark:bg-slate-950">
                   <Upload className="mb-2 h-7 w-7 text-blue-600 dark:text-blue-400" />
                   <p className="font-medium text-slate-800 dark:text-slate-200">
-                    Pilih file stok baru (.xlsx atau .csv)
+                    Pilih file stok baru (.xlsx, .xls, .xlsm, .ods, .csv, .tsv)
                   </p>
                   <p className="mt-1 text-[11px] text-slate-500">
                     Update terakhir saat ini: {formatTimestampId(lastUpdatedAt)}
@@ -470,7 +512,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   <input
                     ref={fileRef}
                     type="file"
-                    accept=".xlsx,.csv"
+                    accept=".xlsx,.xls,.xlsm,.ods,.csv,.tsv"
                     className="hidden"
                     onChange={(e) => handleFilePick(e.target.files?.[0] || null)}
                   />
@@ -528,6 +570,70 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       </div>
                     </div>
                   </div>
+
+                  {/* Previously Adjusted Invalid Codes Confirmation Panel (#3) */}
+                  {(diffSummary.overrideMatches?.length || 0) > 0 && (
+                    <div className="mb-3 rounded-md border border-blue-300 bg-blue-50/70 p-3 dark:border-blue-800 dark:bg-blue-950/30">
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-blue-950 dark:text-blue-100">
+                            Ditemukan {diffSummary.overrideMatches?.length || 0} data yang pernah disesuaikan manual sebelumnya
+                          </div>
+                          <p className="text-[11px] text-blue-800/80 dark:text-blue-300/80">
+                            Centang untuk tetap memakai penyesuaian yang pernah disimpan, atau hapus centang agar kembali mengikuti data asli file impor.
+                          </p>
+                        </div>
+                        <div className="flex gap-1.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAllOverrides(true)}
+                            className="rounded border border-blue-300 bg-white px-2 py-0.5 text-blue-800 hover:bg-blue-100 dark:border-blue-700 dark:bg-slate-900 dark:text-blue-200 cursor-pointer"
+                          >
+                            Pakai Semua
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAllOverrides(false)}
+                            className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                          >
+                            Ikuti Asli Semua
+                          </button>
+                        </div>
+                      </div>
+                      <div className="max-h-40 space-y-1.5 overflow-y-auto">
+                        {(diffSummary.overrideMatches || []).map((m) => (
+                          <label
+                            key={m.originalKode}
+                            className="flex cursor-pointer items-start gap-2 rounded border border-blue-200/80 bg-white px-2.5 py-1.5 text-[11px] dark:border-blue-900 dark:bg-slate-900"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={m.apply}
+                              onChange={(e) => handleToggleOverrideChoice(m.originalKode, e.target.checked)}
+                              className="mt-0.5"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-amber-800 line-through dark:text-amber-300">
+                                  {m.originalKode}
+                                </span>
+                                <span>→</span>
+                                <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                                  {m.override.adjustedKode}
+                                </span>
+                                <span className="text-slate-500">
+                                  ({m.apply ? 'Terapkan penyesuaian' : 'Ikuti data impor asli'})
+                                </span>
+                              </div>
+                              <div className="truncate text-slate-600 dark:text-slate-400">
+                                {m.override.adjustedNamaBarang || m.incomingNama || '-'} · Stok impor: {m.incomingSaldoRaw || '0'}
+                              </div>
+                            </div>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Detail preview list of changed items */}
                   {(diffSummary.partsModified.length > 0 || diffSummary.partsAdded.length > 0) && (

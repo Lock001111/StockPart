@@ -1,34 +1,43 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
-import { extractMachineCode, normalizeKode, parseSaldo } from '../lib/codeParser';
+import {
+  composeFullKode,
+  extractDisplayPartCode,
+  extractMachineCode,
+  isValidPartCodeFormat,
+  normalizeKode,
+  parseSaldo,
+} from '../lib/codeParser';
 import type { ColorRule, Machine, PartNote, SparePart } from '../types';
 import { IconBtn } from './IconBtn';
 
 interface PartEditModalProps {
   open: boolean;
   initialPart: SparePart | null;
+  isAdjustingInvalid?: boolean;
   machines: Machine[];
   colorRules: ColorRule[];
   onClose: () => void;
-  onSave: (part: SparePart, newMachineIfNeeded?: Machine) => void;
+  onSave: (part: SparePart, newMachineIfNeeded?: Machine, originalKode?: string) => void;
 }
 
 export const PartEditModal: React.FC<PartEditModalProps> = ({
   open,
   initialPart,
+  isAdjustingInvalid = false,
   machines,
   colorRules,
   onClose,
   onSave,
 }) => {
-  const [kode, setKode] = useState('');
+  const [kode6, setKode6] = useState('');
   const [machineCode, setMachineCode] = useState('');
   const [namaBarang, setNamaBarang] = useState('');
   const [satuan, setSatuan] = useState('BH');
   const [saldoRaw, setSaldoRaw] = useState('0');
   const [lokasi, setLokasi] = useState('');
   const [relocationNote, setRelocationNote] = useState('');
-  const [kategori, setKategori] = useState('Sparepart');
+  const [kategori, setKategori] = useState('SPAREPART');
   const [colorKey, setColorKey] = useState('available');
   const [hashtagsText, setHashtagsText] = useState('');
   const [notes, setNotes] = useState<PartNote[]>([]);
@@ -40,26 +49,29 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
     setError('');
     setNewNote('');
     if (initialPart) {
-      setKode(initialPart.kode);
-      setMachineCode(initialPart.machineCode);
+      const link = extractMachineCode(initialPart.kode, initialPart.section);
+      const valid = isValidPartCodeFormat(initialPart.kode).valid;
+      // Show only 6-digit code in Kode Barang field (#7)
+      setKode6(valid ? extractDisplayPartCode(initialPart.kode) : initialPart.kode);
+      setMachineCode(link.machineCode === 'UMUM' ? initialPart.machineCode : link.machineCode);
       setNamaBarang(initialPart.namaBarang);
       setSatuan(initialPart.satuan);
       setSaldoRaw(initialPart.saldoRaw || String(initialPart.saldo ?? ''));
       setLokasi(initialPart.lokasi);
       setRelocationNote(initialPart.relocationNote || '');
-      setKategori(initialPart.kategori);
+      setKategori(initialPart.kategori || (link.isLetterPrefixed ? 'SUBKODE' : 'SPAREPART'));
       setColorKey(initialPart.colorKey);
       setHashtagsText(initialPart.hashtags.join(', '));
       setNotes(initialPart.notes);
     } else {
-      setKode('');
+      setKode6('');
       setMachineCode('');
       setNamaBarang('');
       setSatuan('BH');
       setSaldoRaw('1');
       setLokasi('');
       setRelocationNote('');
-      setKategori('Sparepart');
+      setKategori('SPAREPART');
       setColorKey('new');
       setHashtagsText('');
       setNotes([]);
@@ -68,12 +80,18 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
 
   if (!open) return null;
 
-  const handleKodeChange = (val: string) => {
-    setKode(val);
-    if (val.trim()) {
+  const previewFullKode = composeFullKode(machineCode, kode6);
+  const previewValid = isValidPartCodeFormat(previewFullKode);
+
+  const handleKode6Change = (val: string) => {
+    // If user pastes a full canonical code, auto-split it cleanly
+    if (isValidPartCodeFormat(val).valid) {
       const link = extractMachineCode(val);
       setMachineCode(link.machineCode);
+      setKode6(extractDisplayPartCode(val));
+      return;
     }
+    setKode6(val);
   };
 
   const addNote = () => {
@@ -85,13 +103,20 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanKode = normalizeKode(kode);
-    if (!cleanKode) {
+    const composed = normalizeKode(composeFullKode(machineCode, kode6));
+    if (!composed) {
       setError('Kode sparepart wajib diisi.');
       return;
     }
-    const link = extractMachineCode(cleanKode);
-    const finalMachine = (machineCode || link.machineCode).trim().toUpperCase();
+    const formatCheck = isValidPartCodeFormat(composed);
+    if (isAdjustingInvalid && !formatCheck.valid) {
+      setError(`Kode masih belum valid: ${formatCheck.reason}. Gunakan Kode Mesin + 6 digit (mis. 100 + 100101 atau E + 401002).`);
+      return;
+    }
+    const link = extractMachineCode(composed);
+    const finalMachine = (link.isLetterPrefixed ? link.machineCode : machineCode || link.machineCode)
+      .trim()
+      .toUpperCase();
     const nowIso = new Date().toISOString();
     const parsedTags = hashtagsText
       .split(/[,;\s]+/)
@@ -99,8 +124,8 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
       .filter(Boolean);
 
     const savedPart: SparePart = {
-      id: initialPart ? initialPart.id : `${cleanKode}_${Date.now()}`,
-      kode: cleanKode,
+      id: initialPart ? initialPart.id : `${composed}_${Date.now()}`,
+      kode: composed,
       section: link.isLetterPrefixed ? 'SUBKODE' : initialPart?.section || 'SPAREPART',
       machineCode: finalMachine,
       isLetterPrefixed: link.isLetterPrefixed || /^[A-Z]/.test(finalMachine),
@@ -110,7 +135,7 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
       saldoRaw: saldoRaw.trim(),
       lokasi: lokasi.trim(),
       relocationNote: relocationNote.trim() || undefined,
-      kategori: kategori.trim() || 'Sparepart',
+      kategori: kategori.trim() || (link.isLetterPrefixed ? 'SUBKODE' : 'SPAREPART'),
       colorKey,
       hashtags: Array.from(new Set(parsedTags)),
       notes,
@@ -125,14 +150,19 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
         prefixLetter: savedPart.isLetterPrefixed ? finalMachine.match(/^[A-Z]+/)?.[0] : undefined,
         name: savedPart.isLetterPrefixed ? `Unit Subkode ${finalMachine}` : `Mesin ${finalMachine}`,
         location: '',
-        category: savedPart.section === 'SUBKODE' ? 'Subkode' : 'Umum',
+        category: savedPart.section === 'SUBKODE' ? 'SUBKODE' : 'SPAREPART',
         hashtags: [],
         notes: '',
         updatedAt: nowIso,
       };
     }
 
-    onSave(savedPart, autoMachine);
+    const originalKodeToTrack =
+      initialPart && (isAdjustingInvalid || initialPart.kode !== composed)
+        ? initialPart.kode
+        : undefined;
+
+    onSave(savedPart, autoMachine, originalKodeToTrack);
     onClose();
   };
 
@@ -141,7 +171,11 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
       <div className="flex max-h-[92vh] w-full max-w-2xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-            {initialPart ? `Edit Sparepart — ${initialPart.kode}` : 'Tambah Sparepart Baru'}
+            {isAdjustingInvalid
+              ? `Sesuaikan Kode Tidak Valid — ${initialPart?.kode || '(kosong)'}`
+              : initialPart
+                ? `Edit Sparepart — ${extractDisplayPartCode(initialPart.kode)}`
+                : 'Tambah Sparepart Baru'}
           </h2>
           <IconBtn size="sm" tooltip="Tutup" onClick={onClose}>
             <X className="h-4 w-4" />
@@ -149,6 +183,11 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
+          {isAdjustingInvalid && (
+            <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+              Penyesuaian ini akan memindahkan item ke daftar stok valid dan <strong>diingat otomatis</strong> saat impor ulang file dari sumber yang sama.
+            </div>
+          )}
           {error && (
             <div className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-red-700 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
               {error}
@@ -156,29 +195,47 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
           )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <label className="block sm:col-span-2">
-              <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">
-                Kode Barang (cth: 100 -100101 atau E-401.001)
-              </span>
-              <input
-                type="text"
-                value={kode}
-                onChange={(e) => handleKodeChange(e.target.value)}
-                required
-                className="h-9 w-full rounded-md border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </label>
             <label className="block">
               <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">
-                Kode Mesin (Terkait)
+                Kode Mesin (cth: 100 atau E)
               </span>
               <input
                 type="text"
                 value={machineCode}
-                onChange={(e) => setMachineCode(e.target.value)}
+                onChange={(e) => setMachineCode(e.target.value.toUpperCase())}
+                placeholder="100 / E"
+                required
                 className="h-9 w-full rounded-md border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </label>
+            <label className="block sm:col-span-2">
+              <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">
+                Kode Barang (6 digit saja — cth: 100101 atau 401002)
+              </span>
+              <input
+                type="text"
+                value={kode6}
+                onChange={(e) => handleKode6Change(e.target.value)}
+                placeholder="100101"
+                required
+                className="h-9 w-full rounded-md border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </label>
+          </div>
+          <div className="-mt-2 flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <span>Kode gabungan tersimpan:</span>
+            <strong
+              className={`font-mono ${
+                previewValid.valid
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-amber-700 dark:text-amber-400'
+              }`}
+            >
+              {previewFullKode || '-'}
+            </strong>
+            {!previewValid.valid && kode6 && (
+              <span className="text-amber-700 dark:text-amber-400">({previewValid.reason})</span>
+            )}
           </div>
 
           <label className="block">

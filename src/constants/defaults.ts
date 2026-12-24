@@ -388,6 +388,15 @@ export const EMPTY_COLUMN_FILTERS: ColumnFilters = {
   hashtag: '',
 };
 
+export const DEFAULT_AUTO_BACKUP: AppSettings['autoBackup'] = {
+  enabled: true,
+  intervalHours: 24,
+  maxSnapshots: 5,
+  backupOnImport: true,
+  autoDownloadFile: false,
+  lastBackupAt: null,
+};
+
 export const DEFAULT_SETTINGS: AppSettings = {
   themeMode: 'system',
   colorRules: DEFAULT_COLOR_RULES,
@@ -395,6 +404,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   dimensionTypes: DEFAULT_DIMENSION_TYPES,
   defaultPageSize: 50,
   showColumnFilters: true,
+  autoBackup: DEFAULT_AUTO_BACKUP,
 };
 
 export function formatTimestampId(iso: string | null | undefined): string {

@@ -1,4 +1,4 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Boxes,
@@ -13,9 +13,9 @@ import {
   Sun,
   Unlock,
   WifiOff,
-  X,
 } from 'lucide-react';
 import {
+  DEFAULT_AUTO_BACKUP,
   DEFAULT_SETTINGS,
   EMPTY_COLUMN_FILTERS,
   SEED_VERSION,
@@ -32,34 +32,68 @@ import { SyncModal } from './components/SyncModal';
 import { WarehouseMapView } from './components/WarehouseMapView';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import {
+  buildBackupBundle,
+  createBackupSnapshot,
+  downloadBackupBundle,
+} from './lib/backup';
+import {
+  deleteBackupSnapshot,
   deleteDimensionRef,
   deleteMachineByCode,
   deletePartById,
+  deletePartOverride,
+  loadAllBackups,
   loadAllDimensionRefs,
   loadAllMachines,
+  loadAllPartOverrides,
   loadAllParts,
   loadMeta,
   replaceFullDataset,
-  saveMeta,
+  saveBackupSnapshot,
   upsertDimensionRef,
   upsertMachine,
   upsertPart,
+  upsertPartOverride,
 } from './lib/db';
-import { isValidPartCodeFormat } from './lib/codeParser';
+import { extractMachineCode, isValidPartCodeFormat } from './lib/codeParser';
 import { filterAndSortParts } from './lib/searchEngine';
 import { loadSeedFromCsv } from './lib/seedLoader';
 import type {
   AppMeta,
   AppSettings,
   AppView,
+  BackupSnapshot,
   ImportDiffSummary,
   Machine,
+  PartOverride,
   SavedDimensionRef,
   SearchOptions,
   SortDir,
   SortField,
   SparePart,
+  SyncBundle,
 } from './types';
+
+interface NavSnapshot {
+  fromLabel: string;
+  view: AppView;
+  searchOptions: SearchOptions;
+  sortField: SortField;
+  sortDir: SortDir;
+  pageSize: number;
+  page: number;
+  machineInitialSearch: string;
+  warehouseTargetPart: SparePart | null;
+  warehouseTargetMachineCode: string | null;
+}
+
+const VIEW_LABELS: Record<AppView, string> = {
+  stock: 'Stok',
+  machines: 'Mesin',
+  warehouse: 'Peta',
+  dimensions: 'Dimensi',
+  settings: 'Setting',
+};
 
 const SETTINGS_KEY = 'gp_settings_v1';
 const SETTINGS_VERSION_KEY = 'gp_settings_version';
@@ -98,6 +132,10 @@ function loadSavedSettings(): AppSettings {
         ? parsed.warehouseLayout
         : DEFAULT_SETTINGS.warehouseLayout,
       dimensionTypes: migratedDimTypes,
+      autoBackup: {
+        ...DEFAULT_AUTO_BACKUP,
+        ...(parsed.autoBackup || {}),
+      },
     };
     if (needsV2Migration) {
       localStorage.setItem(SETTINGS_VERSION_KEY, String(SETTINGS_VERSION));
@@ -116,6 +154,8 @@ export default function App() {
   const [parts, setParts] = useState<SparePart[]>([]);
   const [machines, setMachines] = useState<Machine[]>([]);
   const [dimensionRefs, setDimensionRefs] = useState<SavedDimensionRef[]>([]);
+  const [partOverrides, setPartOverrides] = useState<PartOverride[]>([]);
+  const [backups, setBackups] = useState<BackupSnapshot[]>([]);
   const [meta, setMeta] = useState<AppMeta>({
     lastBulkUpdateAt: new Date().toISOString(),
     lastSyncAt: null,
@@ -145,11 +185,15 @@ export default function App() {
   const [page, setPage] = useState<number>(1);
   const [machineInitialSearch, setMachineInitialSearch] = useState('');
 
+  // Universal Back Stack preserving source filters/state across cross-view jumps (#17)
+  const [navStack, setNavStack] = useState<NavSnapshot[]>([]);
+
   // Modals & cross-view target state
   const [editingPart, setEditingPart] = useState<SparePart | null>(null);
+  const [isAdjustingInvalid, setIsAdjustingInvalid] = useState(false);
   const [partModalOpen, setPartModalOpen] = useState(false);
   const [warehouseTargetPart, setWarehouseTargetPart] = useState<SparePart | null>(null);
-  const [warehouseReturnToStock, setWarehouseReturnToStock] = useState(false);
+  const [warehouseTargetMachineCode, setWarehouseTargetMachineCode] = useState<string | null>(null);
   const [ioModalOpen, setIoModalOpen] = useState(false);
   const [ioTab, setIoTab] = useState<'export' | 'import'>('export');
   const [syncModalOpen, setSyncModalOpen] = useState(false);
@@ -158,6 +202,89 @@ export default function App() {
   >(null);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [toast, setToast] = useState('');
+
+  // LIFO overlay stack for desktop ESC + mobile Back button (#13)
+  const overlayStackRef = useRef<{ id: string; close: () => void }[]>([]);
+  const ignoringPopRef = useRef(false);
+
+  const registerOverlay = useCallback((id: string, closer: (() => void) | null) => {
+    const stack = overlayStackRef.current;
+    const idx = stack.findIndex((item) => item.id === id);
+    if (closer) {
+      if (idx >= 0) stack.splice(idx, 1);
+      stack.push({ id, close: closer });
+      try {
+        window.history.pushState({ gpOverlay: id }, '');
+      } catch {
+        // ignore history error in sandbox
+      }
+    } else if (idx >= 0) {
+      stack.splice(idx, 1);
+    }
+  }, []);
+
+  // Register App-level modals into the LIFO stack
+  useEffect(() => {
+    if (confirmDelete) registerOverlay('app-confirm-delete', () => setConfirmDelete(null));
+    else registerOverlay('app-confirm-delete', null);
+  }, [confirmDelete, registerOverlay]);
+
+  useEffect(() => {
+    if (partModalOpen) {
+      registerOverlay('app-part-modal', () => {
+        setPartModalOpen(false);
+        setIsAdjustingInvalid(false);
+      });
+    } else {
+      registerOverlay('app-part-modal', null);
+    }
+  }, [partModalOpen, registerOverlay]);
+
+  useEffect(() => {
+    if (ioModalOpen) registerOverlay('app-io-modal', () => setIoModalOpen(false));
+    else registerOverlay('app-io-modal', null);
+  }, [ioModalOpen, registerOverlay]);
+
+  useEffect(() => {
+    if (syncModalOpen) registerOverlay('app-sync-modal', () => setSyncModalOpen(false));
+    else registerOverlay('app-sync-modal', null);
+  }, [syncModalOpen, registerOverlay]);
+
+  useEffect(() => {
+    if (showIOSGuide) registerOverlay('app-ios-guide', () => setShowIOSGuide(false));
+    else registerOverlay('app-ios-guide', null);
+  }, [showIOSGuide, registerOverlay]);
+
+  // Global ESC key + mobile Back (popstate) listener closing topmost open popup sequentially (#13)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const stack = overlayStackRef.current;
+      if (stack.length === 0) return;
+      e.preventDefault();
+      const top = stack.pop();
+      top?.close();
+    };
+
+    const onPopState = () => {
+      if (ignoringPopRef.current) {
+        ignoringPopRef.current = false;
+        return;
+      }
+      const stack = overlayStackRef.current;
+      if (stack.length > 0) {
+        const top = stack.pop();
+        top?.close();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, []);
 
   const pwa = usePWAInstall();
 
@@ -197,21 +324,114 @@ export default function App() {
     }
   }, [settings]);
 
-  // Boot offline dataset from IndexedDB (or auto-parse trimmed CSV seed once)
+  // Boot offline dataset from IndexedDB (with auto-migration for #8 letter codes & #11 categories)
   const bootData = useCallback(async (forceReset = false) => {
     setLoading(true);
     setLoadError('');
     try {
       if (!forceReset) {
-        const [storedParts, storedMachines, storedRefs, storedMeta] = await Promise.all([
-          loadAllParts(),
-          loadAllMachines(),
-          loadAllDimensionRefs(),
-          loadMeta(),
-        ]);
+        const [storedParts, storedMachines, storedRefs, storedMeta, storedOverrides, storedBackups] =
+          await Promise.all([
+            loadAllParts(),
+            loadAllMachines(),
+            loadAllDimensionRefs(),
+            loadMeta(),
+            loadAllPartOverrides(),
+            loadAllBackups(),
+          ]);
+        setPartOverrides(storedOverrides);
+        setBackups(storedBackups);
+
         if (storedParts.length > 0) {
-          setParts(storedParts);
-          setMachines(storedMachines);
+          // Migrate legacy letter-prefixed machine codes (e.g. "E-401" -> "E") and categories ("Umum" -> "SPAREPART", "Subkode" -> "SUBKODE")
+          let needsMigration = false;
+          const migratedParts = storedParts.map((p) => {
+            const link = extractMachineCode(p.kode, p.section);
+            const nextCat =
+              p.kategori === 'Umum' || p.kategori === 'Sparepart'
+                ? 'SPAREPART'
+                : p.kategori === 'Subkode'
+                  ? 'SUBKODE'
+                  : p.kategori;
+            if (link.isLetterPrefixed && p.machineCode !== link.machineCode) {
+              needsMigration = true;
+              return {
+                ...p,
+                machineCode: link.machineCode,
+                isLetterPrefixed: true,
+                kategori: nextCat,
+              };
+            }
+            if (nextCat !== p.kategori) {
+              needsMigration = true;
+              return { ...p, kategori: nextCat };
+            }
+            return p;
+          });
+
+          const machMap = new Map<string, Machine>();
+          for (const m of storedMachines) {
+            const nextCat =
+              m.category === 'Umum'
+                ? 'SPAREPART'
+                : m.category === 'Subkode'
+                  ? 'SUBKODE'
+                  : m.category;
+            let key = m.code;
+            let isLetter = m.isLetterPrefixed;
+            let letter = m.prefixLetter;
+            const mLetter = m.code.match(/^([A-Za-z]{1,3})-\d{3}$/);
+            if (mLetter) {
+              key = mLetter[1].toUpperCase();
+              isLetter = true;
+              letter = key;
+              needsMigration = true;
+            }
+            if (nextCat !== m.category) needsMigration = true;
+
+            const existing = machMap.get(key);
+            if (!existing) {
+              machMap.set(key, {
+                ...m,
+                code: key,
+                isLetterPrefixed: isLetter,
+                prefixLetter: letter,
+                name: mLetter ? `Kelompok Subkode ${key}` : m.name,
+                category: nextCat,
+              });
+            } else {
+              // Merge preserving user-entered location/notes/hashtags
+              machMap.set(key, {
+                ...existing,
+                location: existing.location || m.location,
+                notes: existing.notes || m.notes,
+                hashtags: Array.from(new Set([...existing.hashtags, ...m.hashtags])),
+              });
+            }
+          }
+          const migratedMachines = Array.from(machMap.values()).sort((a, b) =>
+            a.code.localeCompare(b.code, 'id', { numeric: true }),
+          );
+
+          if (needsMigration) {
+            const nextMeta = storedMeta || {
+              lastBulkUpdateAt: new Date().toISOString(),
+              lastSyncAt: null,
+              lastSourceFile: 'STOCK BARANG edit.csv',
+              totalRowsAtLastUpdate: migratedParts.length,
+              seedVersion: SEED_VERSION,
+            };
+            await replaceFullDataset(
+              migratedParts,
+              migratedMachines,
+              storedRefs,
+              nextMeta,
+              storedOverrides,
+            );
+          }
+
+          setParts(migratedParts);
+          setMachines(migratedMachines);
           setDimensionRefs(storedRefs);
           if (storedMeta) setMeta(storedMeta);
           setLoading(false);
@@ -220,10 +440,11 @@ export default function App() {
       }
 
       const seed = await loadSeedFromCsv();
-      await replaceFullDataset(seed.parts, seed.machines, [], seed.meta);
+      await replaceFullDataset(seed.parts, seed.machines, [], seed.meta, []);
       setParts(seed.parts);
       setMachines(seed.machines);
       setDimensionRefs([]);
+      setPartOverrides([]);
       setMeta(seed.meta);
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : 'Gagal memuat data inventaris offline.');
@@ -287,8 +508,155 @@ export default function App() {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  // Part CRUD
-  const handleSavePart = async (part: SparePart, autoMachine?: Machine) => {
+  // Backup snapshot helper (#5)
+  const saveSnapshotWithLimit = useCallback(
+    async (
+      reason: BackupSnapshot['reason'],
+      label?: string,
+      downloadAlso = false,
+      overrideParts?: SparePart[],
+      overrideMachines?: Machine[],
+    ) => {
+      const bundle = buildBackupBundle({
+        sourceLabel: meta.lastSourceFile,
+        parts: overrideParts ?? parts,
+        machines: overrideMachines ?? machines,
+        dimensionRefs,
+        partOverrides,
+        settings,
+        meta,
+      });
+      const snap = createBackupSnapshot(bundle, reason, label);
+      await saveBackupSnapshot(snap);
+      const allSnaps = await loadAllBackups();
+      const maxKeep = Math.max(1, settings.autoBackup.maxSnapshots || 5);
+      if (allSnaps.length > maxKeep) {
+        for (const extra of allSnaps.slice(maxKeep)) {
+          await deleteBackupSnapshot(extra.id);
+        }
+      }
+      setBackups(allSnaps.slice(0, maxKeep));
+      setSettings((prev) => ({
+        ...prev,
+        autoBackup: { ...prev.autoBackup, lastBackupAt: snap.createdAt },
+      }));
+      if (downloadAlso) downloadBackupBundle(bundle);
+      return snap;
+    },
+    [meta, parts, machines, dimensionRefs, partOverrides, settings],
+  );
+
+  // Automatic scheduled backup timer (#5)
+  useEffect(() => {
+    if (loading || parts.length === 0 || !settings.autoBackup.enabled) return;
+    const checkDue = () => {
+      const intervalMs = Math.max(1, settings.autoBackup.intervalHours || 24) * 3600 * 1000;
+      const lastMs = settings.autoBackup.lastBackupAt
+        ? new Date(settings.autoBackup.lastBackupAt).getTime()
+        : 0;
+      if (Date.now() - lastMs >= intervalMs) {
+        saveSnapshotWithLimit(
+          'auto-interval',
+          `Backup otomatis (${settings.autoBackup.intervalHours} jam)`,
+          settings.autoBackup.autoDownloadFile,
+        ).catch(() => {});
+      }
+    };
+    const timer = window.setInterval(checkDue, 60_000);
+    // Run initial check after 10 seconds idle
+    const initTimer = window.setTimeout(checkDue, 10_000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(initTimer);
+    };
+  }, [
+    loading,
+    parts.length,
+    settings.autoBackup.enabled,
+    settings.autoBackup.intervalHours,
+    settings.autoBackup.lastBackupAt,
+    settings.autoBackup.autoDownloadFile,
+    saveSnapshotWithLimit,
+  ]);
+
+  // Universal Back Stack helpers (#17)
+  const pushNavSnapshot = useCallback(() => {
+    setNavStack((prev) => [
+      ...prev,
+      {
+        fromLabel: VIEW_LABELS[view],
+        view,
+        searchOptions: {
+          ...searchOptions,
+          columnFilters: { ...searchOptions.columnFilters },
+        },
+        sortField,
+        sortDir,
+        pageSize,
+        page,
+        machineInitialSearch,
+        warehouseTargetPart,
+        warehouseTargetMachineCode,
+      },
+    ]);
+  }, [
+    view,
+    searchOptions,
+    sortField,
+    sortDir,
+    pageSize,
+    page,
+    machineInitialSearch,
+    warehouseTargetPart,
+    warehouseTargetMachineCode,
+  ]);
+
+  const popNavSnapshot = useCallback(() => {
+    setNavStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setView(last.view);
+      setSearchOptions(last.searchOptions);
+      setSortField(last.sortField);
+      setSortDir(last.sortDir);
+      setPageSize(last.pageSize);
+      setPage(last.page);
+      setMachineInitialSearch(last.machineInitialSearch);
+      setWarehouseTargetPart(last.warehouseTargetPart);
+      setWarehouseTargetMachineCode(last.warehouseTargetMachineCode);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  // Main nav click resets filters/search & clears back stack (#17)
+  const handleMainNavClick = useCallback(
+    (target: AppView) => {
+      setNavStack([]);
+      setView(target);
+      setSearchOptions({
+        query: '',
+        engineMode: 'smart',
+        matchMode: 'and',
+        includeHashtags: true,
+        includeNotes: true,
+        activePartTypeId: settings.dimensionTypes[0]?.id || 'lip_seal',
+        columnFilters: { ...EMPTY_COLUMN_FILTERS },
+      });
+      setSortField('kode');
+      setSortDir('asc');
+      setPage(1);
+      setMachineInitialSearch('');
+      setWarehouseTargetPart(null);
+      setWarehouseTargetMachineCode(null);
+    },
+    [settings.dimensionTypes],
+  );
+
+  const currentBackEntry = navStack.length > 0 ? navStack[navStack.length - 1] : null;
+  const currentBackLabel = currentBackEntry ? `Kembali ke ${currentBackEntry.fromLabel}` : undefined;
+
+  // Part CRUD (+ save PartOverride when adjusting invalid format codes, Req #3)
+  const handleSavePart = async (part: SparePart, autoMachine?: Machine, originalKode?: string) => {
     await upsertPart(part);
     if (autoMachine) {
       await upsertMachine(autoMachine);
@@ -305,7 +673,26 @@ export default function App() {
       }
       return [part, ...prev];
     });
-    notify(`Sparepart ${part.kode} disimpan.`);
+    if (originalKode) {
+      const ov: PartOverride = {
+        originalKode: originalKode.trim(),
+        adjustedKode: part.kode,
+        adjustedMachineCode: part.machineCode,
+        adjustedNamaBarang: part.namaBarang,
+        adjustedSatuan: part.satuan,
+        adjustedLokasi: part.lokasi,
+        adjustedColorKey: part.colorKey,
+        updatedAt: new Date().toISOString(),
+      };
+      await upsertPartOverride(ov);
+      setPartOverrides((prev) => [
+        ov,
+        ...prev.filter((x) => x.originalKode !== ov.originalKode),
+      ]);
+      notify(`Sparepart ${part.kode} disesuaikan & akan diingat saat impor ulang.`);
+    } else {
+      notify(`Sparepart ${part.kode} disimpan.`);
+    }
   };
 
   const handleQuickAddNote = async (part: SparePart, noteText: string) => {
@@ -383,8 +770,15 @@ export default function App() {
     notify('Arsip dimensi dihapus.');
   };
 
-  // Import & Sync commits
+  // Import & Sync commits (with auto-backup before import if enabled, #5)
   const handleCommitImport = async (summary: ImportDiffSummary) => {
+    if (settings.autoBackup.backupOnImport && parts.length > 0) {
+      try {
+        await saveSnapshotWithLimit('auto-import', `Sebelum impor ${summary.sourceLabel}`, false);
+      } catch {
+        // continue import even if snapshot fails
+      }
+    }
     const nextMeta: AppMeta = {
       ...meta,
       lastBulkUpdateAt: new Date().toISOString(),
@@ -396,6 +790,7 @@ export default function App() {
       summary.mergedMachines,
       summary.mergedDimensionRefs,
       nextMeta,
+      partOverrides,
     );
     setParts(summary.mergedParts);
     setMachines(summary.mergedMachines);
@@ -403,6 +798,41 @@ export default function App() {
     setMeta(nextMeta);
     setPage(1);
     notify(`Data diperbarui dari ${summary.sourceLabel}.`);
+  };
+
+  const handleRestoreBundle = async (bundle: SyncBundle) => {
+    const nextMeta: AppMeta = {
+      ...meta,
+      ...(bundle.meta || {}),
+      lastBulkUpdateAt:
+        bundle.meta?.lastBulkUpdateAt || bundle.exportedAt || new Date().toISOString(),
+      lastSourceFile: bundle.meta?.lastSourceFile || bundle.sourceLabel,
+      totalRowsAtLastUpdate: bundle.meta?.totalRowsAtLastUpdate ?? bundle.parts.length,
+    };
+    const nextOverrides = bundle.partOverrides || partOverrides;
+    await replaceFullDataset(
+      bundle.parts,
+      bundle.machines,
+      bundle.dimensionRefs || [],
+      nextMeta,
+      nextOverrides,
+    );
+    setParts(bundle.parts);
+    setMachines(bundle.machines);
+    setDimensionRefs(bundle.dimensionRefs || []);
+    setPartOverrides(nextOverrides);
+    setMeta(nextMeta);
+    if (bundle.settings) {
+      setSettings((prev) => ({
+        ...prev,
+        ...bundle.settings,
+        autoBackup: {
+          ...DEFAULT_AUTO_BACKUP,
+          ...(bundle.settings?.autoBackup || prev.autoBackup),
+        },
+      }));
+    }
+    notify('Data berhasil dipulihkan dari backup.');
   };
 
   const handleApplySyncDiff = async (
@@ -420,6 +850,7 @@ export default function App() {
       summary.mergedMachines,
       summary.mergedDimensionRefs,
       nextMeta,
+      partOverrides,
     );
     setParts(summary.mergedParts);
     setMachines(summary.mergedMachines);
@@ -445,7 +876,7 @@ export default function App() {
     { id: 'machines', label: 'Mesin', icon: Cpu },
     { id: 'warehouse', label: 'Peta', icon: Grid3x3 },
     { id: 'dimensions', label: 'Dimensi', icon: Compass },
-    { id: 'settings', label: 'Setelan', icon: Settings },
+    { id: 'settings', label: 'Setting', icon: Settings },
   ];
 
   return (
@@ -455,7 +886,7 @@ export default function App() {
         {/* Zone 1: Single-line wordmark */}
         <button
           type="button"
-          onClick={() => setView('stock')}
+          onClick={() => handleMainNavClick('stock')}
           className="font-display whitespace-nowrap shrink-0 text-base font-bold tracking-tight text-slate-900 dark:text-white cursor-pointer"
         >
           GudangPart
@@ -469,7 +900,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setView(item.id)}
+                onClick={() => handleMainNavClick(item.id)}
                 className={`whitespace-nowrap shrink-0 border-b-2 py-3.5 transition-colors cursor-pointer ${
                   active
                     ? 'border-blue-600 text-blue-700 dark:border-blue-400 dark:text-blue-300'
@@ -589,16 +1020,24 @@ export default function App() {
               handleUpdateSettings({ showColumnFilters: !settings.showColumnFilters })
             }
             onCheckLocation={(part) => {
+              pushNavSnapshot();
+              setWarehouseTargetMachineCode(null);
               setWarehouseTargetPart(part);
-              setWarehouseReturnToStock(true);
               setView('warehouse');
             }}
             onAddPart={() => {
               setEditingPart(null);
+              setIsAdjustingInvalid(false);
               setPartModalOpen(true);
             }}
             onEditPart={(part) => {
               setEditingPart(part);
+              setIsAdjustingInvalid(false);
+              setPartModalOpen(true);
+            }}
+            onAdjustInvalidPart={(part) => {
+              setEditingPart(part);
+              setIsAdjustingInvalid(true);
               setPartModalOpen(true);
             }}
             onDeletePart={(part) => setConfirmDelete({ kind: 'part', item: part })}
@@ -614,6 +1053,9 @@ export default function App() {
               }));
               setPage(1);
             }}
+            onBack={currentBackEntry ? popNavSnapshot : undefined}
+            backLabel={currentBackLabel}
+            onOverlayChange={registerOverlay}
           />
         ) : view === 'machines' ? (
           <MachinesView
@@ -624,6 +1066,7 @@ export default function App() {
             onSaveMachine={handleSaveMachine}
             onDeleteMachine={(code) => setConfirmDelete({ kind: 'machine', code })}
             onViewMachineParts={(code) => {
+              pushNavSnapshot();
               setSearchOptions((prev) => ({
                 ...prev,
                 query: '',
@@ -632,6 +1075,15 @@ export default function App() {
               setPage(1);
               setView('stock');
             }}
+            onViewMachineOnMap={(code) => {
+              pushNavSnapshot();
+              setWarehouseTargetPart(null);
+              setWarehouseTargetMachineCode(code);
+              setView('warehouse');
+            }}
+            onBack={currentBackEntry ? popNavSnapshot : undefined}
+            backLabel={currentBackLabel}
+            onOverlayChange={registerOverlay}
           />
         ) : view === 'warehouse' ? (
           <WarehouseMapView
@@ -639,24 +1091,35 @@ export default function App() {
             editMode={editMode}
             allParts={parts}
             targetPart={warehouseTargetPart}
-            onClearTarget={() => setWarehouseTargetPart(null)}
-            onBackToStock={
-              warehouseReturnToStock
-                ? () => {
-                    setWarehouseReturnToStock(false);
-                    setView('stock');
-                  }
-                : undefined
-            }
+            targetMachineCode={warehouseTargetMachineCode}
+            onClearTarget={() => {
+              setWarehouseTargetPart(null);
+              setWarehouseTargetMachineCode(null);
+            }}
+            onBack={currentBackEntry ? popNavSnapshot : undefined}
+            backLabel={currentBackLabel}
+            onSelectRackCell={(cellCode) => {
+              pushNavSnapshot();
+              setSearchOptions((prev) => ({
+                ...prev,
+                query: '',
+                columnFilters: { ...EMPTY_COLUMN_FILTERS, lokasi: cellCode },
+              }));
+              setPage(1);
+              setView('stock');
+            }}
             onUpdateLayout={(next) => {
               handleUpdateSettings({ warehouseLayout: next });
               notify('Layout peta gudang disimpan.');
             }}
+            onOverlayChange={registerOverlay}
           />
         ) : view === 'dimensions' ? (
           <DimensionFinderView
             dimensionTypes={settings.dimensionTypes}
             savedRefs={dimensionRefs}
+            parts={validParts}
+            machineMap={machineMap}
             isDark={isDark}
             isOnline={pwa.isOnline}
             onSaveRef={handleSaveDimRef}
@@ -665,6 +1128,7 @@ export default function App() {
               handleUpdateSettings({ dimensionTypes: next });
             }}
             onSearchInStock={(partTypeId, tupleQuery) => {
+              pushNavSnapshot();
               setSearchOptions((prev) => ({
                 ...prev,
                 engineMode: 'defined',
@@ -675,6 +1139,13 @@ export default function App() {
               setPage(1);
               setView('stock');
             }}
+            onCheckLocation={(part) => {
+              pushNavSnapshot();
+              setWarehouseTargetMachineCode(null);
+              setWarehouseTargetPart(part);
+              setView('warehouse');
+            }}
+            onOverlayChange={registerOverlay}
           />
         ) : (
           <SettingsView
@@ -684,11 +1155,33 @@ export default function App() {
             totalParts={parts.length}
             totalMachines={machines.length}
             totalRefs={dimensionRefs.length}
+            partOverrides={partOverrides}
+            backups={backups}
             pwaState={pwa}
             onUpdateSettings={handleUpdateSettings}
             onResetFromSeed={async () => {
               await bootData(true);
               notify('Data dikembalikan ke CSV awal.');
+            }}
+            onDownloadManualBackup={async () => {
+              await saveSnapshotWithLimit('manual', 'Backup manual', true);
+            }}
+            onCreateSnapshotNow={async () => {
+              await saveSnapshotWithLimit('manual', 'Snapshot manual lokal', false);
+            }}
+            onRestoreBundle={handleRestoreBundle}
+            onDownloadSnapshot={(snap) => {
+              downloadBackupBundle(snap.bundle);
+            }}
+            onDeleteSnapshot={async (id) => {
+              await deleteBackupSnapshot(id);
+              setBackups((prev) => prev.filter((b) => b.id !== id));
+              notify('Snapshot dihapus.');
+            }}
+            onDeleteOverride={async (origKode) => {
+              await deletePartOverride(origKode);
+              setPartOverrides((prev) => prev.filter((o) => o.originalKode !== origKode));
+              notify('Penyesuaian kode dihapus.');
             }}
           />
         )}
@@ -706,7 +1199,7 @@ export default function App() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setView(item.id)}
+              onClick={() => handleMainNavClick(item.id)}
               className={`flex h-14 min-h-[44px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
                 active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
               }`}
@@ -739,9 +1232,13 @@ export default function App() {
       <PartEditModal
         open={partModalOpen}
         initialPart={editingPart}
+        isAdjustingInvalid={isAdjustingInvalid}
         machines={machines}
         colorRules={settings.colorRules}
-        onClose={() => setPartModalOpen(false)}
+        onClose={() => {
+          setPartModalOpen(false);
+          setIsAdjustingInvalid(false);
+        }}
         onSave={handleSavePart}
       />
 
@@ -753,6 +1250,7 @@ export default function App() {
         filteredParts={filteredParts}
         machines={machines}
         dimensionRefs={dimensionRefs}
+        partOverrides={partOverrides}
         colorRules={settings.colorRules}
         lastUpdatedAt={meta.lastBulkUpdateAt}
         onClose={() => setIoModalOpen(false)}

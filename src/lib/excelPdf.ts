@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import * as XLSX from 'xlsx';
 import { formatSaldoId, formatTimestampId } from '../constants/defaults';
 import type { ColorRule, Machine, SparePart } from '../types';
 import {
@@ -44,12 +45,98 @@ function colorDist(a: string, b: string): number {
   return Math.sqrt((ar - br) ** 2 + (ag - bg) ** 2 + (ab - bb) ** 2);
 }
 
+/** Standard Excel OOXML theme base colors (indices 0-9) for fallback color resolution */
+const EXCEL_THEME_COLORS: Record<number, string> = {
+  0: 'FFFFFF',
+  1: '000000',
+  2: 'E7E6E6',
+  3: '44546A',
+  4: '4472C4',
+  5: 'ED7D31', // Orange
+  6: 'A5A5A5',
+  7: 'FFC000', // Yellow/Amber
+  8: '5B9BD5', // Blue
+  9: '70AD47', // Green
+};
+
+/** Subset of legacy BIFF indexed palette colors commonly used for Excel font status colors */
+const EXCEL_INDEXED_COLORS: Record<number, string> = {
+  8: '000000',
+  9: 'FFFFFF',
+  10: 'FF0000',
+  11: '00FF00',
+  12: '0000FF',
+  13: 'FFFF00',
+  14: 'FF00FF',
+  15: '00FFFF',
+  16: '800000',
+  17: '008000',
+  18: '000080',
+  19: '808000',
+  20: '800080',
+  22: 'C0C0C0',
+  23: '808080',
+  44: '00CCFF',
+  48: '3366FF',
+  50: '339966',
+  51: 'FFCC00',
+  52: 'FF9900',
+  53: 'FF6600',
+  56: '333333',
+  57: '008000',
+  60: '993300',
+  62: '333399',
+  64: '000000',
+};
+
+function applyExcelTint(hex6: string, tint: number | undefined): string {
+  if (!tint || Math.abs(tint) < 0.01) return hex6;
+  const [r, g, b] = hexToRgbTuple(hex6);
+  const adj = (ch: number) =>
+    tint > 0
+      ? Math.round(ch + (255 - ch) * tint)
+      : Math.round(ch * (1 + tint));
+  const toHex = (n: number) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0').toUpperCase();
+  return `${toHex(adj(r))}${toHex(adj(g))}${toHex(adj(b))}`;
+}
+
+function resolveExcelColorObject(color: Partial<ExcelJS.Color> | undefined): string | undefined {
+  if (!color) return undefined;
+  if (color.argb) {
+    const c = String(color.argb).replace('#', '').toUpperCase();
+    return c.length === 8 ? c.slice(2) : c;
+  }
+  const anyColor = color as { theme?: number; tint?: number; indexed?: number };
+  if (typeof anyColor.theme === 'number' && EXCEL_THEME_COLORS[anyColor.theme]) {
+    return applyExcelTint(EXCEL_THEME_COLORS[anyColor.theme], anyColor.tint);
+  }
+  if (typeof anyColor.indexed === 'number' && EXCEL_INDEXED_COLORS[anyColor.indexed]) {
+    return EXCEL_INDEXED_COLORS[anyColor.indexed];
+  }
+  return undefined;
+}
+
+function extractCellFontHex(cell: ExcelJS.Cell | undefined): string | undefined {
+  if (!cell) return undefined;
+  const direct = resolveExcelColorObject(cell.font?.color);
+  if (direct) return direct;
+  // Also check richText runs inside the cell
+  const val = cell.value as { richText?: { font?: { color?: Partial<ExcelJS.Color> } }[] } | null;
+  if (val && typeof val === 'object' && Array.isArray(val.richText)) {
+    for (const run of val.richText) {
+      const rh = resolveExcelColorObject(run.font?.color);
+      if (rh && rh !== 'FFFFFF') return rh;
+    }
+  }
+  return undefined;
+}
+
 function matchColorKeyFromFontHex(fontHex: string | undefined, rules: ColorRule[]): string | null {
   if (!fontHex) return null;
   const clean = fontHex.replace(/^FF/i, '').replace('#', '').toUpperCase();
   if (!clean || clean === 'FFFFFF') return null;
   let bestKey: string | null = null;
-  let bestD = 85;
+  let bestD = 110;
   for (const r of rules) {
     const d1 = colorDist(clean, r.excelTextHex);
     const d2 = colorDist(clean, r.swatchHex);
@@ -67,7 +154,7 @@ function matchColorKeyFromHex(fillHex: string | undefined, rules: ColorRule[]): 
   const clean = fillHex.replace(/^FF/i, '').replace('#', '').toUpperCase();
   if (!clean || clean === 'FFFFFF') return null;
   let bestKey: string | null = null;
-  let bestD = 75;
+  let bestD = 85;
   for (const r of rules) {
     if (r.excelBgHex.toUpperCase() === 'FFFFFF') continue;
     const d = colorDist(clean, r.excelBgHex);
@@ -112,21 +199,19 @@ export async function exportToExcel(opts: ExportOptions): Promise<void> {
       views: [{ state: 'frozen', ySplit: 3 }],
     });
     ws.columns = [
+      { key: 'mesin', width: 10 },
       { key: 'kode', width: 18 },
-      { key: 'mesin', width: 12 },
       { key: 'gedung', width: 18 },
       { key: 'nama', width: 42 },
       { key: 'sat', width: 8 },
       { key: 'saldo', width: 12 },
       { key: 'lokasi', width: 22 },
-      { key: 'kategori', width: 14 },
       { key: 'status', width: 18 },
       { key: 'hashtag', width: 24 },
       { key: 'catatan', width: 38 },
     ];
 
-    // Title row
-    ws.mergeCells('A1:K1');
+    ws.mergeCells('A1:J1');
     const titleCell = ws.getCell('A1');
     titleCell.value = `${title} — Update Terakhir: ${formatTimestampId(lastUpdatedAt)}`;
     titleCell.font = { bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
@@ -134,8 +219,7 @@ export async function exportToExcel(opts: ExportOptions): Promise<void> {
     titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
     ws.getRow(1).height = 28;
 
-    // Color legend strip row
-    ws.mergeCells('A2:K2');
+    ws.mergeCells('A2:J2');
     const legendCell = ws.getCell('A2');
     legendCell.value =
       'Keterangan Warna: ' +
@@ -149,14 +233,13 @@ export async function exportToExcel(opts: ExportOptions): Promise<void> {
     ws.getRow(2).height = 18;
 
     const headers = [
-      'KODE',
       'MESIN',
+      'KODE',
       'LOKASI GEDUNG',
       'NAMA BARANG',
       'SAT',
       'SALDO',
       'LOKASI RAK',
-      'KATEGORI',
       'STATUS WARNA',
       'HASHTAG',
       'CATATAN',
@@ -176,14 +259,13 @@ export async function exportToExcel(opts: ExportOptions): Promise<void> {
       const cr = colorMap.get(p.colorKey);
       const locText = p.relocationNote ? `${p.lokasi} (${p.relocationNote})` : p.lokasi;
       const row = ws.addRow([
-        p.kode,
         p.machineCode,
+        p.kode,
         m?.location || '',
         p.namaBarang,
         p.satuan,
         p.saldo ?? p.saldoRaw,
         locText,
-        p.kategori,
         cr ? cr.label || cr.name : p.colorKey,
         p.hashtags.map((h) => `#${h}`).join(' '),
         p.notes.map((n) => n.text).join(' | '),
@@ -201,13 +283,13 @@ export async function exportToExcel(opts: ExportOptions): Promise<void> {
         cell.font = {
           size: 9.5,
           color: { argb: fg },
-          bold: colNumber === 1 || colNumber === 6,
+          bold: colNumber === 1 || colNumber === 2 || colNumber === 6,
         };
         cell.border = thinBorder;
         cell.alignment = {
           vertical: 'middle',
           horizontal: colNumber === 6 ? 'right' : colNumber === 5 ? 'center' : 'left',
-          wrapText: colNumber === 4 || colNumber === 11,
+          wrapText: colNumber === 4 || colNumber === 10,
         };
       });
     }
@@ -219,8 +301,7 @@ export async function exportToExcel(opts: ExportOptions): Promise<void> {
     });
     ws.columns = [
       { key: 'code', width: 14 },
-      { key: 'prefix', width: 12 },
-      { key: 'name', width: 32 },
+      { key: 'name', width: 34 },
       { key: 'location', width: 22 },
       { key: 'category', width: 16 },
       { key: 'partCount', width: 14 },
@@ -228,7 +309,7 @@ export async function exportToExcel(opts: ExportOptions): Promise<void> {
       { key: 'notes', width: 36 },
     ];
 
-    ws.mergeCells('A1:H1');
+    ws.mergeCells('A1:G1');
     const titleCell = ws.getCell('A1');
     titleCell.value = `Daftar Mesin — Terkait Stock Barang (${formatTimestampId(lastUpdatedAt)})`;
     titleCell.font = { bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
@@ -238,7 +319,6 @@ export async function exportToExcel(opts: ExportOptions): Promise<void> {
 
     const hRow = ws.addRow([
       'KODE MESIN',
-      'TIPE KODE',
       'NAMA MESIN',
       'LOKASI GEDUNG',
       'KATEGORI',
@@ -262,7 +342,6 @@ export async function exportToExcel(opts: ExportOptions): Promise<void> {
     machines.forEach((m, idx) => {
       const row = ws.addRow([
         m.code,
-        m.isLetterPrefixed ? 'Huruf' : 'Numerik',
         m.name,
         m.location,
         m.category,
@@ -277,7 +356,7 @@ export async function exportToExcel(opts: ExportOptions): Promise<void> {
         cell.border = thinBorder;
         cell.alignment = {
           vertical: 'middle',
-          horizontal: colNumber === 6 ? 'right' : colNumber === 2 ? 'center' : 'left',
+          horizontal: colNumber === 5 ? 'right' : 'left',
         };
       });
     });
@@ -405,10 +484,9 @@ export function exportToPdf(opts: ExportOptions): void {
     autoTable(doc, {
       startY: 21,
       margin: { top: 21, bottom: 14, left: 10, right: 10 },
-      head: [['KODE MESIN', 'TIPE', 'NAMA MESIN', 'LOKASI GEDUNG', 'KATEGORI', 'JML PART', 'HASHTAG', 'CATATAN']],
+      head: [['KODE MESIN', 'NAMA MESIN', 'LOKASI GEDUNG', 'KATEGORI', 'JML PART', 'HASHTAG', 'CATATAN']],
       body: machines.map((m) => [
         m.code,
-        m.isLetterPrefixed ? 'Huruf' : 'Numerik',
         m.name,
         m.location || '-',
         m.category || '-',
@@ -429,7 +507,7 @@ export function exportToPdf(opts: ExportOptions): void {
         fontStyle: 'bold',
       },
       columnStyles: {
-        5: { halign: 'right' },
+        4: { halign: 'right' },
       },
       didDrawPage: () => {
         drawChrome('Daftar Mesin');
@@ -566,13 +644,13 @@ export async function parseImportFile(
         const lokRaw = cLok > 0 ? String(row.getCell(cLok).text || '').trim() : '';
         const { lokasi, relocationNote } = extractRelocationNote(lokRaw);
 
-        // Prioritize Excel font color (matches original spreadsheet convention), fallback to fill color
+        // Prioritize Excel font color (argb, theme+tint, indexed, or richText runs), fallback to fill color
         const primaryCell = row.getCell(cKode > 0 ? cKode : 1);
         const namaCell = cNama > 0 ? row.getCell(cNama) : undefined;
-        const fontArgb = primaryCell.font?.color?.argb || namaCell?.font?.color?.argb;
+        const fontHex = extractCellFontHex(primaryCell) || extractCellFontHex(namaCell);
         const fill = primaryCell.fill as ExcelJS.FillPattern | undefined;
-        const fgHex = fill?.pattern === 'solid' ? fill.fgColor?.argb : undefined;
-        let colorKey = matchColorKeyFromFontHex(fontArgb, colorRules) || matchColorKeyFromHex(fgHex, colorRules);
+        const fgHex = fill?.pattern === 'solid' ? resolveExcelColorObject(fill.fgColor) : undefined;
+        let colorKey = matchColorKeyFromFontHex(fontHex, colorRules) || matchColorKeyFromHex(fgHex, colorRules);
 
         if (!colorKey && cStatus > 0) {
           const stText = String(row.getCell(cStatus).text || '').toLowerCase();
@@ -597,7 +675,7 @@ export async function parseImportFile(
               ? `Unit Subkode ${link.machineCode}`
               : `Mesin ${link.machineCode}`,
             location: '',
-            category: section === 'SUBKODE' ? 'Subkode' : 'Umum',
+            category: section,
             hashtags: [],
             notes: '',
             updatedAt: nowIso,
@@ -617,16 +695,174 @@ export async function parseImportFile(
           saldoRaw,
           lokasi,
           relocationNote: relocationNote || undefined,
-          kategori:
-            cKat > 0
-              ? String(row.getCell(cKat).text || '').trim() || (section === 'SUBKODE' ? 'Subkode' : 'Sparepart')
-              : section === 'SUBKODE'
-                ? 'Subkode'
-                : 'Sparepart',
+          kategori: cKat > 0 ? String(row.getCell(cKat).text || '').trim() || section : section,
           colorKey,
           hashtags:
             cTag > 0
               ? String(row.getCell(cTag).text || '')
+                  .split(/[\s,;]+/)
+                  .map((t) => t.replace(/^#/, '').trim())
+                  .filter(Boolean)
+              : [],
+          notes: noteText
+            ? noteText.split('|').map((txt, idx) => ({
+                id: `imp_${r}_${idx}`,
+                text: txt.trim(),
+                createdAt: nowIso,
+              }))
+            : [],
+          updatedAt: nowIso,
+        });
+      }
+    }
+
+    return {
+      sourceLabel: file.name,
+      parts,
+      machines: Array.from(machinesMap.values()).sort((a, b) =>
+        a.code.localeCompare(b.code, 'id', { numeric: true }),
+      ),
+    };
+  }
+
+  // .xls, .ods, .xlsm, .tsv import via SheetJS (offline) — Req #24
+  if (lower.endsWith('.xls') || lower.endsWith('.ods') || lower.endsWith('.xlsm') || lower.endsWith('.tsv')) {
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array', cellStyles: true });
+    const stockName =
+      wb.SheetNames.find((n) => n.toLowerCase().includes('stock')) || wb.SheetNames[0];
+    const machName = wb.SheetNames.find((n) => n.toLowerCase().includes('mesin'));
+    const machinesMap = new Map<string, Machine>();
+
+    if (machName && wb.Sheets[machName]) {
+      const mRows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[machName], { header: 1, defval: '' });
+      let headerIdx = 0;
+      for (let r = 0; r < Math.min(5, mRows.length); r++) {
+        if ((mRows[r] || []).join(' ').toLowerCase().includes('kode')) {
+          headerIdx = r;
+          break;
+        }
+      }
+      const hdr = (mRows[headerIdx] || []).map((v) => String(v).toLowerCase());
+      const fIdx = (keys: string[]) => hdr.findIndex((t) => keys.some((k) => t.includes(k)));
+      const cCode = fIdx(['kode']);
+      const cName = fIdx(['nama']);
+      const cLoc = fIdx(['gedung', 'lokasi']);
+      const cCat = fIdx(['kategori']);
+      const cTag = fIdx(['hashtag', 'tag']);
+      const cNote = fIdx(['catatan', 'note']);
+
+      for (let r = headerIdx + 1; r < mRows.length; r++) {
+        const row = mRows[r] || [];
+        const code = normalizeKode(String(cCode >= 0 ? row[cCode] : row[0] || '')).toUpperCase();
+        if (!code) continue;
+        const isLetter = /^[A-Z]/.test(code);
+        machinesMap.set(code, {
+          code,
+          isLetterPrefixed: isLetter,
+          prefixLetter: isLetter ? code.match(/^[A-Z]+/)?.[0] : undefined,
+          name: cName >= 0 ? String(row[cName] || '').trim() : `Mesin ${code}`,
+          location: cLoc >= 0 ? String(row[cLoc] || '').trim() : '',
+          category: cCat >= 0 ? String(row[cCat] || '').trim() || 'SPAREPART' : 'SPAREPART',
+          hashtags:
+            cTag >= 0
+              ? String(row[cTag] || '')
+                  .split(/[\s,;]+/)
+                  .map((t) => t.replace(/^#/, '').trim())
+                  .filter(Boolean)
+              : [],
+          notes: cNote >= 0 ? String(row[cNote] || '').trim() : '',
+          updatedAt: nowIso,
+        });
+      }
+    }
+
+    const parts: SparePart[] = [];
+    if (stockName && wb.Sheets[stockName]) {
+      const ws = wb.Sheets[stockName];
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+      let headerIdx = 0;
+      for (let r = 0; r < Math.min(6, rows.length); r++) {
+        const txt = (rows[r] || []).join(' ').toLowerCase();
+        if (txt.includes('kode') || txt.includes('subkode')) {
+          headerIdx = r;
+          break;
+        }
+      }
+      const hdr = (rows[headerIdx] || []).map((v) => String(v).toLowerCase());
+      const fIdx = (keys: string[]) => hdr.findIndex((t) => keys.some((k) => t.includes(k)));
+      const cKode = fIdx(['kode', 'subkode']);
+      const cNama = fIdx(['nama']);
+      const cSat = fIdx(['sat']);
+      const cSaldo = fIdx(['saldo', 'stok']);
+      const cLok = fIdx(['lokasi rak', 'lokasi']);
+      const cKat = fIdx(['kategori']);
+      const cTag = fIdx(['hashtag', 'tag']);
+      const cNote = fIdx(['catatan', 'note']);
+
+      let section: 'SPAREPART' | 'SUBKODE' = 'SPAREPART';
+      for (let r = headerIdx + 1; r < rows.length; r++) {
+        const row = rows[r] || [];
+        const offset = cKode >= 0 ? cKode : String(row[0] || '').trim() === '' && row.length > 1 ? 1 : 0;
+        const kodeRaw = String(row[offset] || '').trim();
+        if (!kodeRaw) continue;
+        if (kodeRaw.toUpperCase() === 'SUBKODE') {
+          section = 'SUBKODE';
+          continue;
+        }
+        if (kodeRaw.toUpperCase() === 'KODE' || kodeRaw.toUpperCase() === 'SPAREPART') continue;
+
+        const kode = normalizeKode(kodeRaw);
+        const link = extractMachineCode(kode, section);
+        const namaBarang = String((cNama >= 0 ? row[cNama] : row[offset + 1]) || '').trim();
+        const satuan = String((cSat >= 0 ? row[cSat] : row[offset + 2]) || '').trim();
+        const saldoRaw = String((cSaldo >= 0 ? row[cSaldo] : row[offset + 3]) || '').trim();
+        const lokRaw = String((cLok >= 0 ? row[cLok] : row[offset + 4]) || '').trim();
+        const saldo = parseSaldo(saldoRaw);
+        const { lokasi, relocationNote } = extractRelocationNote(lokRaw);
+
+        // Try reading SheetJS font color if present (.xls cellStyles)
+        const cellAddr = XLSX.utils.encode_cell({ r, c: offset });
+        const sheetCell = ws[cellAddr] as { s?: { font?: { color?: { rgb?: string } } } } | undefined;
+        const rgb = sheetCell?.s?.font?.color?.rgb;
+        const colorKey =
+          matchColorKeyFromFontHex(rgb, colorRules) ||
+          (saldo !== null && saldo > 0 ? 'available' : 'empty');
+
+        if (!machinesMap.has(link.machineCode)) {
+          machinesMap.set(link.machineCode, {
+            code: link.machineCode,
+            isLetterPrefixed: link.isLetterPrefixed,
+            prefixLetter: link.prefixLetter,
+            name: link.isLetterPrefixed
+              ? `Unit Subkode ${link.machineCode}`
+              : `Mesin ${link.machineCode}`,
+            location: '',
+            category: section,
+            hashtags: [],
+            notes: '',
+            updatedAt: nowIso,
+          });
+        }
+
+        const noteText = cNote >= 0 ? String(row[cNote] || '').trim() : '';
+        parts.push({
+          id: `${kode}_${r}`,
+          kode,
+          section,
+          machineCode: link.machineCode,
+          isLetterPrefixed: link.isLetterPrefixed,
+          namaBarang,
+          satuan,
+          saldo,
+          saldoRaw,
+          lokasi,
+          relocationNote: relocationNote || undefined,
+          kategori: cKat >= 0 ? String(row[cKat] || '').trim() || section : section,
+          colorKey,
+          hashtags:
+            cTag >= 0
+              ? String(row[cTag] || '')
                   .split(/[\s,;]+/)
                   .map((t) => t.replace(/^#/, '').trim())
                   .filter(Boolean)

@@ -62,7 +62,7 @@ export async function loadSeedFromCsv(): Promise<ParsedSeedResult> {
             ? 'Umum / Tanpa Kode Mesin'
             : `Mesin ${link.machineCode}`,
         location: '',
-        category: section === 'SUBKODE' ? 'Subkode' : 'Umum',
+        category: section,
         hashtags: [],
         notes: '',
         updatedAt: nowIso,
@@ -84,7 +84,7 @@ export async function loadSeedFromCsv(): Promise<ParsedSeedResult> {
       saldoRaw,
       lokasi,
       relocationNote: relocationNote || undefined,
-      kategori: section === 'SUBKODE' ? 'Subkode' : 'Sparepart',
+      kategori: section,
       colorKey,
       hashtags: [],
       notes: [],
