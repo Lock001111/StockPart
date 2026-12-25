@@ -685,3 +685,59 @@ export function buildPageSizeOptions(total: number): number[] {
   }
   return opts.length > 0 ? opts : [25];
 }
+
+/**
+ * Sync enabled search synonym terms into matching dimension type keywords/aliases.
+ * Any dimension type whose existing keywords or normalized name overlaps with a synonym
+ * group automatically inherits all missing terms from that group.
+ */
+export function syncDimensionKeywordsWithSynonyms(
+  dimensionTypes: PartDimensionType[],
+  synonyms: SearchSynonymGroup[],
+): PartDimensionType[] {
+  const activeGroups = (synonyms || [])
+    .filter((g) => g.enabled !== false)
+    .map((g) =>
+      Array.from(
+        new Set(
+          (g.terms || [])
+            .map((t) => t.trim().toLowerCase())
+            .filter((t) => t.length >= 2),
+        ),
+      ),
+    )
+    .filter((terms) => terms.length >= 2);
+
+  if (activeGroups.length === 0) return dimensionTypes;
+
+  let changedAny = false;
+  const next = dimensionTypes.map((dt) => {
+    const existingSet = new Set(dt.keywords.map((k) => k.trim().toLowerCase()).filter(Boolean));
+    const nameNorm = dt.name.trim().toLowerCase();
+    const additions: string[] = [];
+
+    for (const terms of activeGroups) {
+      const overlaps = terms.some(
+        (term) =>
+          existingSet.has(term) ||
+          (nameNorm.length >= 2 && (nameNorm === term || nameNorm.includes(term))),
+      );
+      if (!overlaps) continue;
+      for (const term of terms) {
+        if (!existingSet.has(term)) {
+          existingSet.add(term);
+          additions.push(term);
+        }
+      }
+    }
+
+    if (additions.length === 0) return dt;
+    changedAny = true;
+    return {
+      ...dt,
+      keywords: [...dt.keywords, ...additions],
+    };
+  });
+
+  return changedAny ? next : dimensionTypes;
+}

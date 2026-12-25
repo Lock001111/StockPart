@@ -158,6 +158,15 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   const [refNotes, setRefNotes] = useState('');
   const [toastMsg, setToastMsg] = useState('');
 
+  // Online reference lookup (manual review before saving offline)
+  const [onlineQuery, setOnlineQuery] = useState('');
+  const [onlineLoading, setOnlineLoading] = useState(false);
+  const [onlineError, setOnlineError] = useState('');
+  const [onlineResults, setOnlineResults] = useState<
+    { pageid: number; title: string; snippet: string; url: string }[]
+  >([]);
+  const onlineSectionRef = useRef<HTMLDivElement | null>(null);
+
   // Add Part modal (#11, #5)
   const [showAddPart, setShowAddPart] = useState(false);
   const [newName, setNewName] = useState('');
@@ -639,22 +648,69 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     onSaveRef(ref);
     flash(
       source === 'online-auto'
-        ? 'Referensi online cocok & otomatis tersimpan offline!'
+        ? 'Referensi online berhasil disimpan offline!'
         : 'Spesifikasi dimensi berhasil disimpan offline.',
     );
   };
 
+  const stripHtmlToText = (html: string): string => {
+    try {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+    } catch {
+      return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+  };
+
+  const runOnlineSearch = async (rawQuery?: string) => {
+    const q = (rawQuery ?? onlineQuery).trim();
+    if (!q) {
+      setOnlineError('Masukkan kata kunci part/ukuran untuk dicari online.');
+      return;
+    }
+    if (!isOnline) {
+      setOnlineError('Perangkat sedang offline. Hubungkan ke internet untuk mencari referensi online.');
+      return;
+    }
+    setOnlineQuery(q);
+    setOnlineLoading(true);
+    setOnlineError('');
+    try {
+      const endpoint = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+        q,
+      )}&format=json&origin=*&srlimit=6`;
+      const res = await fetch(endpoint);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as {
+        query?: {
+          search?: { pageid: number; title: string; snippet: string }[];
+        };
+      };
+      const items = (json.query?.search || []).map((item) => ({
+        pageid: item.pageid,
+        title: item.title,
+        snippet: stripHtmlToText(item.snippet || ''),
+        url: `https://en.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/\s+/g, '_'))}`,
+      }));
+      setOnlineResults(items);
+      if (items.length === 0) {
+        setOnlineError('Tidak ada hasil di Wikipedia untuk kata kunci tersebut. Coba tautan Google Datasheet / 123Bearing di bawah.');
+      }
+    } catch {
+      setOnlineError('Gagal mengambil hasil online. Periksa koneksi internet atau gunakan tautan pencarian langsung di bawah.');
+      setOnlineResults([]);
+    } finally {
+      setOnlineLoading(false);
+    }
+  };
+
   const handleOnlineLookup = () => {
     if (!activeType) return;
-    saveCurrentOffline('online-auto');
-    if (isOnline) {
-      const q = `${activeType.name} ${queryTuple.replace(/x/g, 'x')} mm datasheet ID OD`;
-      const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(q)}`;
-      const a = document.createElement('a');
-      a.href = searchUrl;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      a.click();
+    const defaultQ = `${activeType.name} ${queryTuple ? queryTuple.replace(/x/g, 'x') + ' mm' : ''}`.trim();
+    setOnlineQuery(defaultQ);
+    onlineSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (isOnline && defaultQ) {
+      runOnlineSearch(defaultQ);
     }
   };
 
@@ -896,6 +952,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                 )}
                 <IconBtn
                   size="sm"
+                  tooltipPlacement="bottom"
                   tooltip="Atur parameter kustom part ini"
                   onClick={() => setShowParamEditor(true)}
                 >
@@ -910,6 +967,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             <IconBtn
               size="sm"
               tone="primary"
+              tooltipPlacement="bottom-end"
               tooltip="Daftarkan jenis part baru"
               onClick={() => setShowAddPart(true)}
             >
@@ -941,192 +999,200 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
           </div>
         )}
 
-        <div
-          className={`mt-2.5 grid grid-cols-1 gap-2.5 ${
-            displayedParams.length >= 4 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'
-          }`}
-        >
-          {displayedParams.map((p) => {
-            const rawVal = inputs[p.key] ?? '';
-            const calcVal = activeType && !isElectricalOrGeneric ? computed.values[p.key] : undefined;
-            const isAutoTarget =
-              !isElectricalOrGeneric &&
-              !!activeType &&
-              activeType.autoCalcMode === 'torus' &&
-              activeType.autoParamKey === p.key;
-            const inputType = p.inputType || 'number';
-            const isOptional = isElectricalOrGeneric && p.required === false;
-
-            return (
-              <label key={p.key} className="block">
-                <span className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                  <span>{p.label}</span>
-                  {isAutoTarget ? (
-                    <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
-                      Otomatis
-                    </span>
-                  ) : isOptional ? (
-                    <span className="text-[10px] font-normal text-slate-400">Opsional</span>
-                  ) : null}
-                </span>
-                <div className="relative">
-                  {inputType === 'select' ? (
-                    <select
-                      value={rawVal}
-                      onChange={(e) => setInputs((prev) => ({ ...prev, [p.key]: e.target.value }))}
-                      className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    >
-                      <option value="">-- {isOptional ? 'Semua' : 'Pilih'} --</option>
-                      {(p.options || []).map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <>
-                      <input
-                        type="text"
-                        inputMode={inputType === 'number' ? 'decimal' : 'text'}
-                        value={
-                          isAutoTarget
-                            ? areParamsComplete
-                              ? String(calcVal ?? '')
-                              : ''
-                            : rawVal
-                        }
-                        readOnly={isAutoTarget}
-                        onChange={(e) => {
-                          if (isAutoTarget) return;
-                          setInputs((prev) => ({ ...prev, [p.key]: e.target.value }));
-                        }}
-                        placeholder={isAutoTarget ? 'Otomatis' : p.placeholder || ''}
-                        className={`h-8 w-full rounded-md border px-2.5 text-xs focus:border-blue-600 focus:outline-none ${
-                          p.unit ? 'pr-9' : ''
-                        } ${inputType === 'number' ? 'font-mono' : ''} ${
-                          isAutoTarget
-                            ? 'border-blue-300 bg-blue-50/70 text-blue-900 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200'
-                            : 'border-slate-300 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
-                        }`}
-                      />
-                      {p.unit && (
-                        <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400">
-                          {p.unit}
-                        </span>
-                      )}
-                    </>
-                  )}
-                </div>
-              </label>
-            );
-          })}
-        </div>
-
-        {!isElectricalOrGeneric && activeType && computed.error && (
-          <p className="mt-1.5 text-[11px] font-medium text-red-600 dark:text-red-400">
-            {computed.error}
-          </p>
-        )}
-
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
-          <div className="text-[11px] text-slate-600 dark:text-slate-400">
-            {!areParamsComplete ? (
-              <span className="text-amber-700 dark:text-amber-400">
-                Lengkapi parameter:{' '}
-                <strong className="font-mono">{missingParamLabels.join(', ')}</strong> untuk menampilkan hasil pencarian.
-              </span>
-            ) : isElectricalOrGeneric && activeType ? (
-              <>
-                Spesifikasi aktif:{' '}
-                <strong className="font-mono text-slate-900 dark:text-slate-100">
-                  {filledSpecPairs
-                    .map(({ param, raw }) => `${param.shortLabel}: ${raw}${param.unit ? ` ${param.unit}` : ''}`)
-                    .join(' · ')}
-                </strong>
-              </>
-            ) : activeType ? (
-              <>
-                Hasil terukur:{' '}
-                <strong className="font-mono text-slate-900 dark:text-slate-100">
-                  ID {computed.id} · OD {computed.od} ·{' '}
-                  {activeType.template === 'torus' ? `CS ${computed.cs}` : `T/B ${computed.width}`} mm
-                </strong>
-              </>
-            ) : (
-              <span>
-                Ukuran lengkap:{' '}
-                <strong className="font-mono text-slate-900 dark:text-slate-100">
-                  {queryTuple.replace(/x/g, ' × ')} mm
-                </strong>
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {!isElectricalOrGeneric && (
-              <label
-                className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
-                  showNearby
-                    ? 'border-amber-500 bg-amber-50 text-amber-800 dark:border-amber-600 dark:bg-amber-950/50 dark:text-amber-200'
-                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={showNearby}
-                  onChange={(e) => setShowNearby(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-amber-600"
-                />
-                <span>Rekomendasi ukuran terdekat</span>
-              </label>
-            )}
-            <button
-              type="button"
-              disabled={!areParamsComplete || !queryTuple}
-              onClick={() =>
-                onSearchInStock(
-                  activeType?.id || dimensionTypes[0]?.id || '',
-                  isElectricalOrGeneric ? effectiveMatchQuery : queryTuple,
-                  {
-                    inStockOnly,
-                    includeHashtags,
-                    includeNotes,
-                    isSmart: isElectricalOrGeneric,
-                  },
-                )
-              }
-              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
+        {activeType || quickQuery.trim() ? (
+          <>
+            <div
+              className={`mt-2.5 grid grid-cols-1 gap-2.5 ${
+                displayedParams.length >= 4 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'
+              }`}
             >
-              <Search className="h-3.5 w-3.5" />
-              Cari Stok{queryTuple ? ` (${isElectricalOrGeneric ? queryTuple : queryTuple.replace(/x/g, '×')})` : ''}
-            </button>
-            {activeType && !isElectricalOrGeneric && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => saveCurrentOffline('manual')}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  Simpan Offline
-                </button>
-                <button
-                  type="button"
-                  onClick={handleOnlineLookup}
-                  disabled={!isOnline}
-                  title={
-                    isOnline
-                      ? 'Buka pencarian referensi online & simpan otomatis ke offline'
-                      : 'Sedang offline — gunakan arsip tersimpan di bawah'
-                  }
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-600 px-2.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-45 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/50 cursor-pointer"
-                >
-                  <Globe className="h-3.5 w-3.5" />
-                  Cari Online & Auto-Simpan
-                </button>
-              </>
+              {displayedParams.map((p) => {
+                const rawVal = inputs[p.key] ?? '';
+                const calcVal = activeType && !isElectricalOrGeneric ? computed.values[p.key] : undefined;
+                const isAutoTarget =
+                  !isElectricalOrGeneric &&
+                  !!activeType &&
+                  activeType.autoCalcMode === 'torus' &&
+                  activeType.autoParamKey === p.key;
+                const inputType = p.inputType || 'number';
+                const isOptional = isElectricalOrGeneric && p.required === false;
+
+                return (
+                  <label key={p.key} className="block">
+                    <span className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                      <span>{p.label}</span>
+                      {isAutoTarget ? (
+                        <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                          Otomatis
+                        </span>
+                      ) : isOptional ? (
+                        <span className="text-[10px] font-normal text-slate-400">Opsional</span>
+                      ) : null}
+                    </span>
+                    <div className="relative">
+                      {inputType === 'select' ? (
+                        <select
+                          value={rawVal}
+                          onChange={(e) => setInputs((prev) => ({ ...prev, [p.key]: e.target.value }))}
+                          className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        >
+                          <option value="">-- {isOptional ? 'Semua' : 'Pilih'} --</option>
+                          {(p.options || []).map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <>
+                          <input
+                            type="text"
+                            inputMode={inputType === 'number' ? 'decimal' : 'text'}
+                            value={
+                              isAutoTarget
+                                ? areParamsComplete
+                                  ? String(calcVal ?? '')
+                                  : ''
+                                : rawVal
+                            }
+                            readOnly={isAutoTarget}
+                            onChange={(e) => {
+                              if (isAutoTarget) return;
+                              setInputs((prev) => ({ ...prev, [p.key]: e.target.value }));
+                            }}
+                            placeholder={isAutoTarget ? 'Otomatis' : p.placeholder || ''}
+                            className={`h-8 w-full rounded-md border px-2.5 text-xs focus:border-blue-600 focus:outline-none ${
+                              p.unit ? 'pr-9' : ''
+                            } ${inputType === 'number' ? 'font-mono' : ''} ${
+                              isAutoTarget
+                                ? 'border-blue-300 bg-blue-50/70 text-blue-900 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200'
+                                : 'border-slate-300 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
+                            }`}
+                          />
+                          {p.unit && (
+                            <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400">
+                              {p.unit}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            {!isElectricalOrGeneric && activeType && computed.error && (
+              <p className="mt-1.5 text-[11px] font-medium text-red-600 dark:text-red-400">
+                {computed.error}
+              </p>
             )}
+
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+              <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                {!areParamsComplete ? (
+                  <span className="text-amber-700 dark:text-amber-400">
+                    Lengkapi parameter:{' '}
+                    <strong className="font-mono">{missingParamLabels.join(', ')}</strong> untuk menampilkan hasil pencarian.
+                  </span>
+                ) : isElectricalOrGeneric && activeType ? (
+                  <>
+                    Spesifikasi aktif:{' '}
+                    <strong className="font-mono text-slate-900 dark:text-slate-100">
+                      {filledSpecPairs
+                        .map(({ param, raw }) => `${param.shortLabel}: ${raw}${param.unit ? ` ${param.unit}` : ''}`)
+                        .join(' · ')}
+                    </strong>
+                  </>
+                ) : activeType ? (
+                  <>
+                    Hasil terukur:{' '}
+                    <strong className="font-mono text-slate-900 dark:text-slate-100">
+                      ID {computed.id} · OD {computed.od} ·{' '}
+                      {activeType.template === 'torus' ? `CS ${computed.cs}` : `T/B ${computed.width}`} mm
+                    </strong>
+                  </>
+                ) : (
+                  <span>
+                    Ukuran lengkap:{' '}
+                    <strong className="font-mono text-slate-900 dark:text-slate-100">
+                      {queryTuple.replace(/x/g, ' × ')} mm
+                    </strong>
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!isElectricalOrGeneric && (
+                  <label
+                    className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+                      showNearby
+                        ? 'border-amber-500 bg-amber-50 text-amber-800 dark:border-amber-600 dark:bg-amber-950/50 dark:text-amber-200'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={showNearby}
+                      onChange={(e) => setShowNearby(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-amber-600"
+                    />
+                    <span>Rekomendasi ukuran terdekat</span>
+                  </label>
+                )}
+                <button
+                  type="button"
+                  disabled={!areParamsComplete || !queryTuple}
+                  onClick={() =>
+                    onSearchInStock(
+                      activeType?.id || dimensionTypes[0]?.id || '',
+                      isElectricalOrGeneric ? effectiveMatchQuery : queryTuple,
+                      {
+                        inStockOnly,
+                        includeHashtags,
+                        includeNotes,
+                        isSmart: isElectricalOrGeneric,
+                      },
+                    )
+                  }
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  Cari Stok{queryTuple ? ` (${isElectricalOrGeneric ? queryTuple : queryTuple.replace(/x/g, '×')})` : ''}
+                </button>
+                {activeType && !isElectricalOrGeneric && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => saveCurrentOffline('manual')}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      Simpan Offline
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOnlineLookup}
+                      disabled={!isOnline}
+                      title={
+                        isOnline
+                          ? 'Cari referensi online lalu tinjau sebelum menyimpan offline'
+                          : 'Sedang offline — gunakan arsip tersimpan di bawah'
+                      }
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-600 px-2.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-45 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/50 cursor-pointer"
+                    >
+                      <Globe className="h-3.5 w-3.5" />
+                      Cari Referensi Online
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="mt-2.5 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            Ketik nama part pada kolom di atas untuk menampilkan parameter ukuran dan hasil pencarian.
           </div>
-        </div>
+        )}
 
         {toastMsg && (
           <div className="mt-2 rounded bg-emerald-50 px-3 py-1.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
@@ -1519,8 +1585,11 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         </div>
       )}
 
-      {/* Offline Reference Archive */}
-      <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+      {/* Offline Reference Archive + Inline Online Lookup */}
+      <div
+        ref={onlineSectionRef}
+        className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+      >
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <BookmarkCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
@@ -1529,11 +1598,120 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             </h3>
           </div>
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            Data yang cocok dari pencarian online disimpan otomatis ke IndexedDB perangkat ini.
+            {isOnline
+              ? 'Terhubung internet: cari referensi online, tinjau hasilnya, lalu simpan ke arsip offline.'
+              : 'Mode offline: tampilkan dan kelola referensi dimensi yang sudah tersimpan di perangkat.'}
           </span>
         </div>
 
-        <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+        {/* Inline Online Reference Search */}
+        <div className="mb-3 rounded-md border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[200px] flex-1">
+              <Globe className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-emerald-600 dark:text-emerald-400" />
+              <input
+                value={onlineQuery}
+                onChange={(e) => setOnlineQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    runOnlineSearch();
+                  }
+                }}
+                placeholder={
+                  activeType && queryTuple
+                    ? `Cari online, mis. ${activeType.name} ${queryTuple.replace(/x/g, 'x')} mm`
+                    : 'Cari referensi online (cth: O-ring ISO 3601, lip seal, 6204 bearing)'
+                }
+                className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={!isOnline || onlineLoading}
+              onClick={() => runOnlineSearch()}
+              className="inline-flex h-8 items-center gap-1.5 rounded bg-emerald-600 px-3 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-45 cursor-pointer"
+            >
+              <Search className="h-3.5 w-3.5" />
+              {onlineLoading ? 'Mencari...' : 'Cari Online'}
+            </button>
+            <a
+              href={`https://www.google.com/search?q=${encodeURIComponent(
+                `${onlineQuery.trim() || `${activeType?.name || 'oil seal'} ${queryTuple.replace(/x/g, 'x')}`} datasheet ID OD`,
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Google Datasheet
+              <ExternalLink className="h-3 w-3" />
+            </a>
+            <a
+              href={`https://www.123bearing.com/search?q=${encodeURIComponent(
+                onlineQuery.trim() || queryTuple.replace(/x/g, 'x'),
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              123Bearing
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+
+          {onlineError && (
+            <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-300">{onlineError}</p>
+          )}
+
+          {onlineResults.length > 0 && (
+            <div className="mt-2.5 grid grid-cols-1 gap-2 md:grid-cols-2">
+              {onlineResults.map((item) => (
+                <div
+                  key={item.pageid}
+                  className="flex flex-col justify-between gap-2 rounded border border-slate-200 bg-white p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-900"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {item.title}
+                      </span>
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 text-blue-600 hover:underline dark:text-blue-400"
+                        title="Buka halaman sumber"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                    {item.snippet && (
+                      <p className="mt-1 line-clamp-2 text-slate-600 dark:text-slate-400">
+                        {item.snippet}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRefTitle(item.title);
+                        setRefUrl(item.url);
+                        setRefNotes(item.snippet.slice(0, 220));
+                        flash('Hasil dimuat ke form referensi — tinjau lalu klik "Simpan ke Arsip Offline".');
+                      }}
+                      className="inline-flex h-7 items-center gap-1 rounded border border-emerald-600 px-2 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/50 cursor-pointer"
+                    >
+                      Pilih & Tinjau
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-4">
           <input
             value={refTitle}
             onChange={(e) => setRefTitle(e.target.value)}
@@ -1552,11 +1730,25 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             placeholder="Catatan material / standar (cth: NBR / Viton)"
             className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
           />
+          <button
+            type="button"
+            disabled={!activeType}
+            onClick={() => saveCurrentOffline(refUrl.trim() ? 'online-auto' : 'manual')}
+            title={
+              activeType
+                ? 'Simpan referensi di atas ke arsip offline perangkat'
+                : 'Pilih/ketik jenis part terlebih dahulu di atas'
+            }
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded bg-blue-600 px-3 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
+          >
+            <Save className="h-3.5 w-3.5" />
+            Simpan ke Arsip Offline
+          </button>
         </div>
 
         {savedRefs.length === 0 ? (
           <p className="py-4 text-center text-xs italic text-slate-500 dark:text-slate-400">
-            Belum ada referensi dimensi tersimpan offline. Tekan "Simpan Offline" atau "Cari Online & Auto-Simpan".
+            Belum ada referensi dimensi tersimpan offline. Cari referensi online di atas atau simpan ukuran aktif secara manual.
           </p>
         ) : (
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-3">
@@ -1584,7 +1776,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   {r.notes && <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">{r.notes}</p>}
                 </div>
                 <div className="flex items-center justify-between text-[10px] text-slate-400">
-                  <span>{r.source === 'online-auto' ? 'Auto-simpan online' : 'Simpan manual'} · {formatTimestampId(r.savedAt)}</span>
+                  <span>{r.source === 'online-auto' ? 'Dari referensi online' : 'Simpan manual'} · {formatTimestampId(r.savedAt)}</span>
                   {r.referenceUrl && (
                     <a
                       href={r.referenceUrl}

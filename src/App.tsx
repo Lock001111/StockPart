@@ -23,10 +23,12 @@ import {
   migrateColorRules,
   SEED_VERSION,
   SETTINGS_VERSION,
+  syncDimensionKeywordsWithSynonyms,
 } from './constants/defaults';
 import { DimensionFinderView, type DimensionViewState } from './components/DimensionFinderView';
 import { IconBtn } from './components/IconBtn';
 import { ImportExportModal } from './components/ImportExportModal';
+import { ImportLogModal } from './components/ImportLogModal';
 import { MachinesView } from './components/MachinesView';
 import { PartEditModal } from './components/PartEditModal';
 import { SettingsView } from './components/SettingsView';
@@ -41,15 +43,20 @@ import {
 } from './lib/backup';
 import {
   appendActivityLog,
+  appendImportLog,
   clearActivityLogs,
+  clearDimensionRefs,
+  clearImportLogs,
   deleteBackupSnapshot,
   deleteDimensionRef,
+  deleteImportLog,
   deleteMachineByCode,
   deletePartById,
   deletePartOverride,
   loadAllActivityLogs,
   loadAllBackups,
   loadAllDimensionRefs,
+  loadAllImportLogs,
   loadAllMachines,
   loadAllPartOverrides,
   loadAllParts,
@@ -72,6 +79,8 @@ import type {
   AppView,
   BackupSnapshot,
   ImportDiffSummary,
+  ImportLogEntry,
+  ImportLogPartItem,
   Machine,
   PartOverride,
   SavedDimensionRef,
@@ -186,6 +195,7 @@ export default function App() {
   const [partOverrides, setPartOverrides] = useState<PartOverride[]>([]);
   const [backups, setBackups] = useState<BackupSnapshot[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
+  const [importLogs, setImportLogs] = useState<ImportLogEntry[]>([]);
   const [meta, setMeta] = useState<AppMeta>({
     lastBulkUpdateAt: new Date().toISOString(),
     lastSyncAt: null,
@@ -251,6 +261,7 @@ export default function App() {
   const [warehouseTargetMachineCode, setWarehouseTargetMachineCode] = useState<string | null>(null);
   const [ioModalOpen, setIoModalOpen] = useState(false);
   const [ioTab, setIoTab] = useState<'export' | 'import'>('export');
+  const [importLogModalOpen, setImportLogModalOpen] = useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<
     { kind: 'part'; item: SparePart } | { kind: 'machine'; code: string } | null
@@ -309,6 +320,11 @@ export default function App() {
     if (showIOSGuide) registerOverlay('app-ios-guide', () => setShowIOSGuide(false));
     else registerOverlay('app-ios-guide', null);
   }, [showIOSGuide, registerOverlay]);
+
+  useEffect(() => {
+    if (importLogModalOpen) registerOverlay('app-import-log-modal', () => setImportLogModalOpen(false));
+    else registerOverlay('app-import-log-modal', null);
+  }, [importLogModalOpen, registerOverlay]);
 
   // Global ESC key + mobile Back (popstate) listener closing topmost open popup sequentially (#13)
   useEffect(() => {
@@ -453,6 +469,7 @@ export default function App() {
           storedOverrides,
           storedBackups,
           storedLogs,
+          storedImportLogs,
         ] = await Promise.all([
           loadAllParts(),
           loadAllMachines(),
@@ -461,10 +478,12 @@ export default function App() {
           loadAllPartOverrides(),
           loadAllBackups(),
           loadAllActivityLogs(),
+          loadAllImportLogs(),
         ]);
         setPartOverrides(storedOverrides);
         setBackups(storedBackups);
         setActivityLogs(storedLogs);
+        setImportLogs(storedImportLogs);
 
         if (storedParts.length > 0) {
           // Migrate legacy letter-prefixed machine codes (e.g. "E-401" -> "E") and categories ("Umum" -> "SPAREPART", "Subkode" -> "SUBKODE")
@@ -655,8 +674,26 @@ export default function App() {
   }, []);
 
   const handleUpdateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
+    setSettings((prev) => {
+      const next: AppSettings = { ...prev, ...patch };
+      if (patch.searchSynonyms && !patch.dimensionTypes) {
+        next.dimensionTypes = syncDimensionKeywordsWithSynonyms(
+          prev.dimensionTypes,
+          patch.searchSynonyms,
+        );
+      }
+      return next;
+    });
   }, []);
+
+  const handleChangePageSize = useCallback(
+    (size: number) => {
+      setPageSize(size);
+      setPage(1);
+      handleUpdateSettings({ defaultPageSize: size });
+    },
+    [handleUpdateSettings],
+  );
 
   // Backup snapshot helper (#5)
   const saveSnapshotWithLimit = useCallback(
@@ -949,6 +986,13 @@ export default function App() {
     logActivity('crud', 'Hapus Referensi Dimensi', `Arsip ID: ${id}`);
   };
 
+  const handleClearDimRefs = async () => {
+    await clearDimensionRefs();
+    setDimensionRefs([]);
+    notify('Semua arsip dimensi dihapus.');
+    logActivity('crud', 'Hapus Semua Arsip Dimensi', 'Seluruh referensi dimensi dibersihkan');
+  };
+
   // Import & Sync commits (with auto-backup before import if enabled, #5)
   const handleCommitImport = async (summary: ImportDiffSummary) => {
     if (settings.autoBackup.backupOnImport && parts.length > 0) {
@@ -964,6 +1008,35 @@ export default function App() {
       lastSourceFile: summary.sourceLabel,
       totalRowsAtLastUpdate: summary.mergedParts.length,
     };
+    const toLogItem = (item: ImportDiffSummary['partsAdded'][number]): ImportLogPartItem => ({
+      kode: item.kode,
+      namaBarang: item.namaBarang,
+      status: item.status,
+      changes: item.changes,
+      saldoBefore: item.before ? (item.before.saldoRaw || String(item.before.saldo ?? '-')) : undefined,
+      saldoAfter: item.after ? (item.after.saldoRaw || String(item.after.saldo ?? '-')) : undefined,
+      machineCode: item.after?.machineCode || item.before?.machineCode,
+      satuan: item.after?.satuan || item.before?.satuan,
+      lokasi: item.after?.lokasi || item.before?.lokasi,
+    });
+    const logEntry: ImportLogEntry = {
+      id: `imp_${Date.now()}`,
+      timestamp: nextMeta.lastBulkUpdateAt,
+      sourceLabel: summary.sourceLabel,
+      mode: summary.mode,
+      totalBefore: parts.length,
+      totalAfter: summary.mergedParts.length,
+      addedCount: summary.partsAdded.length,
+      modifiedCount: summary.partsModified.length,
+      removedCount: summary.partsRemoved.length,
+      unchangedCount: summary.partsUnchangedCount,
+      saldoChangedCount: summary.partsModified.filter((p) =>
+        (p.changes || []).some((c) => c.field === 'Saldo'),
+      ).length,
+      partsAdded: summary.partsAdded.map(toLogItem),
+      partsModified: summary.partsModified.map(toLogItem),
+      partsRemoved: summary.partsRemoved.map(toLogItem),
+    };
     await replaceFullDataset(
       summary.mergedParts,
       summary.mergedMachines,
@@ -971,6 +1044,12 @@ export default function App() {
       nextMeta,
       partOverrides,
     );
+    try {
+      await appendImportLog(logEntry);
+      setImportLogs(await loadAllImportLogs());
+    } catch {
+      // keep import successful even if log persistence fails
+    }
     setParts(summary.mergedParts);
     setMachines(summary.mergedMachines);
     setDimensionRefs(summary.mergedDimensionRefs);
@@ -1080,7 +1159,7 @@ export default function App() {
   return (
     <div className="flex h-dvh w-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
       {/* Compact 3-zone top bar tuned for 1366x768 (#11) */}
-      <header className="sticky top-0 z-30 flex h-11 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-3 dark:border-slate-800 dark:bg-slate-900 md:gap-6 md:px-4">
+      <header className="sticky top-0 z-40 flex h-11 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-3 dark:border-slate-800 dark:bg-slate-900 md:gap-6 md:px-4">
         {/* Zone 1: Single-line wordmark */}
         <button
           type="button"
@@ -1207,9 +1286,11 @@ export default function App() {
             sortDir={sortDir}
             onToggleSort={handleToggleSort}
             pageSize={pageSize}
-            onChangePageSize={setPageSize}
+            onChangePageSize={handleChangePageSize}
             page={page}
             onChangePage={setPage}
+            importLogsCount={importLogs.length}
+            onOpenImportLog={() => setImportLogModalOpen(true)}
             editMode={editMode}
             isDark={isDark}
             lastBulkUpdateAt={meta.lastBulkUpdateAt}
@@ -1391,6 +1472,7 @@ export default function App() {
             totalParts={parts.length}
             totalMachines={machines.length}
             totalRefs={dimensionRefs.length}
+            savedRefs={dimensionRefs}
             partOverrides={partOverrides}
             backups={backups}
             activityLogs={activityLogs}
@@ -1403,6 +1485,10 @@ export default function App() {
                   ...prev,
                   matchMode: patch.defaultMatchMode!,
                 }));
+              }
+              if (patch.defaultPageSize) {
+                setPageSize(patch.defaultPageSize);
+                setPage(1);
               }
               const keys = Object.keys(patch).join(', ');
               logActivity('settings', 'Ubah Setting', `Parameter diperbarui: ${keys}`);
@@ -1437,6 +1523,9 @@ export default function App() {
               notify('Penyesuaian kode dihapus.');
               logActivity('crud', 'Hapus Override Kode', `Kode asal: ${origKode}`);
             }}
+            onSaveRef={handleSaveDimRef}
+            onDeleteRef={handleDeleteDimRef}
+            onClearRefs={handleClearDimRefs}
             onClearActivityLogs={async () => {
               await clearActivityLogs();
               setActivityLogs([]);
@@ -1587,6 +1676,23 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Import Change Log Modal */}
+      <ImportLogModal
+        open={importLogModalOpen}
+        logs={importLogs}
+        onClose={() => setImportLogModalOpen(false)}
+        onDeleteLog={async (id) => {
+          await deleteImportLog(id);
+          setImportLogs((prev) => prev.filter((l) => l.id !== id));
+          notify('Tab log impor dihapus.');
+        }}
+        onClearAllLogs={async () => {
+          await clearImportLogs();
+          setImportLogs([]);
+          notify('Log perubahan impor dibersihkan.');
+        }}
+      />
     </div>
   );
 }

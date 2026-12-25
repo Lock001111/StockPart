@@ -343,6 +343,35 @@ export interface ImportDiffSummary {
   mergedDimensionRefs: SavedDimensionRef[];
 }
 
+export interface ImportLogPartItem {
+  kode: string;
+  namaBarang: string;
+  status: 'added' | 'removed' | 'modified';
+  changes?: PartFieldChange[];
+  saldoBefore?: string;
+  saldoAfter?: string;
+  machineCode?: string;
+  satuan?: string;
+  lokasi?: string;
+}
+
+export interface ImportLogEntry {
+  id: string;
+  timestamp: string;
+  sourceLabel: string;
+  mode: 'update' | 'replace';
+  totalBefore: number;
+  totalAfter: number;
+  addedCount: number;
+  modifiedCount: number;
+  removedCount: number;
+  unchangedCount: number;
+  saldoChangedCount: number;
+  partsAdded: ImportLogPartItem[];
+  partsModified: ImportLogPartItem[];
+  partsRemoved: ImportLogPartItem[];
+}
+
 export interface ParsedLocation {
   raw: string;
   area: string | null;

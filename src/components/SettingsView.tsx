@@ -3,11 +3,13 @@ import {
   Archive,
   ArrowDown,
   ArrowUp,
+  BookmarkCheck,
   ChevronDown,
   ChevronUp,
   ClipboardList,
   Database,
   Download,
+  ExternalLink,
   Info,
   Laptop,
   Monitor,
@@ -28,6 +30,7 @@ import {
   formatTimestampId,
   isLightSwatch,
   normalizeHex6,
+  syncDimensionKeywordsWithSynonyms,
 } from '../constants/defaults';
 import { formatBytesId, parseBackupFile } from '../lib/backup';
 import type {
@@ -43,6 +46,7 @@ import type {
   DimTemplate,
   PartDimensionType,
   PartOverride,
+  SavedDimensionRef,
   SearchSynonymGroup,
   SmartMatchMode,
   SyncBundle,
@@ -50,7 +54,7 @@ import type {
 } from '../types';
 import { IconBtn } from './IconBtn';
 
-type SettingTab = 'appearance' | 'colors' | 'dimensions' | 'backup' | 'logs' | 'system';
+type SettingTab = 'appearance' | 'colors' | 'dimensions' | 'refs' | 'backup' | 'logs' | 'system';
 
 const LOG_CATEGORY_LABELS: Record<ActivityLogCategory, string> = {
   crud: 'Perubahan Data',
@@ -81,6 +85,7 @@ interface SettingsViewProps {
   totalParts: number;
   totalMachines: number;
   totalRefs: number;
+  savedRefs: SavedDimensionRef[];
   partOverrides: PartOverride[];
   backups: BackupSnapshot[];
   activityLogs: ActivityLogEntry[];
@@ -101,6 +106,9 @@ interface SettingsViewProps {
   onDownloadSnapshot: (snap: BackupSnapshot) => void;
   onDeleteSnapshot: (id: string) => Promise<void>;
   onDeleteOverride: (originalKode: string) => Promise<void>;
+  onSaveRef: (ref: SavedDimensionRef) => Promise<void> | void;
+  onDeleteRef: (id: string) => Promise<void> | void;
+  onClearRefs: () => Promise<void> | void;
   onClearActivityLogs: () => Promise<void>;
   onOverlayChange?: (id: string, closer: (() => void) | null) => void;
 }
@@ -111,9 +119,10 @@ const SETTING_TABS: {
   desc: string;
   icon: React.FC<{ className?: string }>;
 }[] = [
+  { id: 'dimensions', label: 'Ukuran & Search', desc: 'Susunan & alias part', icon: Ruler },
+  { id: 'refs', label: 'Arsip Dimensi', desc: 'Kelola referensi offline', icon: BookmarkCheck },
   { id: 'appearance', label: 'Tampilan', desc: 'Tema & instalasi PWA', icon: Monitor },
   { id: 'colors', label: 'Warna Font', desc: 'Aturan warna teks stok', icon: Palette },
-  { id: 'dimensions', label: 'Ukuran & Search', desc: 'Susunan & alias part', icon: Ruler },
   { id: 'backup', label: 'Backup & Restore', desc: 'Otomatis & manual', icon: Archive },
   { id: 'logs', label: 'Log Aktivitas', desc: 'Riwayat lengkap aksi', icon: ClipboardList },
   { id: 'system', label: 'Data & Sistem', desc: 'Ringkasan & reset data', icon: Database },
@@ -126,6 +135,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   totalParts,
   totalMachines,
   totalRefs,
+  savedRefs,
   partOverrides,
   backups,
   activityLogs,
@@ -139,10 +149,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDownloadSnapshot,
   onDeleteSnapshot,
   onDeleteOverride,
+  onSaveRef,
+  onDeleteRef,
+  onClearRefs,
   onClearActivityLogs,
   onOverlayChange,
 }) => {
-  const [activeTab, setActiveTab] = useState<SettingTab>('appearance');
+  const [activeTab, setActiveTab] = useState<SettingTab>('dimensions');
   const [expandedDimId, setExpandedDimId] = useState<string | null>(null);
   const [showColorNotice, setShowColorNotice] = useState(false);
 
@@ -152,6 +165,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [logDateFrom, setLogDateFrom] = useState('');
   const [logDateTo, setLogDateTo] = useState('');
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
+
+  // Offline dimension reference archive manager state
+  const [refSearch, setRefSearch] = useState('');
+  const [confirmClearRefs, setConfirmClearRefs] = useState(false);
+  const [editingRefId, setEditingRefId] = useState<string | null>(null);
+  const [editRefDraft, setEditRefDraft] = useState<{
+    referenceTitle: string;
+    referenceUrl: string;
+    notes: string;
+    valuesText: string;
+  }>({ referenceTitle: '', referenceUrl: '', notes: '', valuesText: '' });
+  const [newRefDraft, setNewRefDraft] = useState<{
+    partTypeId: string;
+    queryKey: string;
+    referenceTitle: string;
+    referenceUrl: string;
+    notes: string;
+  }>({
+    partTypeId: settings.dimensionTypes[0]?.id || '',
+    queryKey: '',
+    referenceTitle: '',
+    referenceUrl: '',
+    notes: '',
+  });
 
   useEffect(() => {
     if (!onOverlayChange) return;
@@ -249,8 +286,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const searchSynonyms = settings.searchSynonyms || [];
 
   const updateSynonymGroup = (id: string, patch: Partial<SearchSynonymGroup>) => {
+    const nextSynonyms = searchSynonyms.map((g) => (g.id === id ? { ...g, ...patch } : g));
+    const nextDimTypes = syncDimensionKeywordsWithSynonyms(settings.dimensionTypes, nextSynonyms);
     onUpdateSettings({
-      searchSynonyms: searchSynonyms.map((g) => (g.id === id ? { ...g, ...patch } : g)),
+      searchSynonyms: nextSynonyms,
+      dimensionTypes: nextDimTypes,
     });
   };
 
@@ -270,7 +310,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       terms,
       enabled: true,
     };
-    onUpdateSettings({ searchSynonyms: [...searchSynonyms, next] });
+    const nextSynonyms = [...searchSynonyms, next];
+    const nextDimTypes = syncDimensionKeywordsWithSynonyms(settings.dimensionTypes, nextSynonyms);
+    onUpdateSettings({
+      searchSynonyms: nextSynonyms,
+      dimensionTypes: nextDimTypes,
+    });
     setNewSynLabel('');
     setNewSynTerms('');
   };
@@ -600,6 +645,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         }`}
                       >
                         {activityLogs.length}
+                      </span>
+                    )}
+                    {t.id === 'refs' && savedRefs.length > 0 && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[9px] tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {savedRefs.length}
                       </span>
                     )}
                   </div>
@@ -1458,6 +1514,356 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </section>
             </div>
           )}
+
+          {/* TAB: ARSIP REFERENSI DIMENSI OFFLINE */}
+          {activeTab === 'refs' && (() => {
+            const q = refSearch.trim().toLowerCase();
+            const filteredRefs = savedRefs.filter((r) => {
+              if (!q) return true;
+              const vals = Object.entries(r.values || {})
+                .map(([k, v]) => `${k} ${v}`)
+                .join(' ');
+              return `${r.referenceTitle} ${r.partTypeName} ${r.queryKey} ${r.notes || ''} ${r.source} ${vals}`
+                .toLowerCase()
+                .includes(q);
+            });
+            const parseValuesDraft = (raw: string): Record<string, number> => {
+              const out: Record<string, number> = {};
+              raw
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+                .forEach((pair) => {
+                  const idx = pair.indexOf('=');
+                  if (idx <= 0) return;
+                  const k = pair.slice(0, idx).trim();
+                  const vStr = pair.slice(idx + 1).trim();
+                  if (!k || !vStr) return;
+                  const num = Number(vStr);
+                  if (Number.isFinite(num)) {
+                    out[k] = num;
+                  }
+                });
+              return out;
+            };
+            return (
+              <div className="space-y-4">
+                <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Arsip Referensi Dimensi Tersimpan Offline ({savedRefs.length})
+                      </h2>
+                      <p className="mt-1 text-slate-500 dark:text-slate-400">
+                        Kelola referensi ukuran & spesifikasi yang disimpan offline dari menu Dimensi maupun input manual. Data ini tetap tersedia tanpa koneksi internet.
+                      </p>
+                    </div>
+                    {savedRefs.length > 0 && (
+                      <div className="flex items-center gap-2">
+                        {confirmClearRefs ? (
+                          <>
+                            <span className="text-[11px] text-red-600 dark:text-red-400">
+                              Hapus semua {savedRefs.length} arsip?
+                            </span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onClearRefs();
+                                setConfirmClearRefs(false);
+                              }}
+                              className="h-8 rounded bg-red-600 px-2.5 text-[11px] font-medium text-white hover:bg-red-700 cursor-pointer"
+                            >
+                              Ya, Hapus Semua
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmClearRefs(false)}
+                              className="h-8 rounded border border-slate-300 px-2.5 text-[11px] text-slate-700 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearRefs(true)}
+                            className="inline-flex h-8 items-center gap-1.5 rounded border border-red-200 bg-red-50 px-2.5 text-[11px] font-medium text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Bersihkan Semua
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Manual Add Form */}
+                  <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                    <div className="mb-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      Tambah Referensi Dimensi Manual
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                      <select
+                        value={newRefDraft.partTypeId || settings.dimensionTypes[0]?.id || ''}
+                        onChange={(e) => setNewRefDraft((prev) => ({ ...prev, partTypeId: e.target.value }))}
+                        className="h-8 rounded border border-slate-300 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                      >
+                        {settings.dimensionTypes.map((dt) => (
+                          <option key={dt.id} value={dt.id}>
+                            {dt.name}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={newRefDraft.queryKey}
+                        onChange={(e) => setNewRefDraft((prev) => ({ ...prev, queryKey: e.target.value }))}
+                        placeholder="Ukuran / Kunci (cth: 40x50x35)"
+                        className="h-8 rounded border border-slate-300 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                      />
+                      <input
+                        type="text"
+                        value={newRefDraft.referenceTitle}
+                        onChange={(e) => setNewRefDraft((prev) => ({ ...prev, referenceTitle: e.target.value }))}
+                        placeholder="Judul referensi (wajib)"
+                        className="h-8 rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                      />
+                      <input
+                        type="url"
+                        value={newRefDraft.referenceUrl}
+                        onChange={(e) => setNewRefDraft((prev) => ({ ...prev, referenceUrl: e.target.value }))}
+                        placeholder="URL sumber (opsional)"
+                        className="h-8 rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                      />
+                      <button
+                        type="button"
+                        disabled={!newRefDraft.referenceTitle.trim() || !newRefDraft.queryKey.trim()}
+                        onClick={async () => {
+                          const targetType =
+                            settings.dimensionTypes.find((d) => d.id === newRefDraft.partTypeId) ||
+                            settings.dimensionTypes[0];
+                          if (!targetType) return;
+                          const now = new Date().toISOString();
+                          await onSaveRef({
+                            id: `ref_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                            partTypeId: targetType.id,
+                            partTypeName: targetType.name,
+                            queryKey: newRefDraft.queryKey.trim(),
+                            orderSnapshot: [...targetType.dimensionOrder],
+                            values: {},
+                            source: 'manual',
+                            referenceTitle: newRefDraft.referenceTitle.trim(),
+                            referenceUrl: newRefDraft.referenceUrl.trim() || undefined,
+                            notes: newRefDraft.notes.trim(),
+                            savedAt: now,
+                          });
+                          setNewRefDraft((prev) => ({
+                            ...prev,
+                            queryKey: '',
+                            referenceTitle: '',
+                            referenceUrl: '',
+                            notes: '',
+                          }));
+                        }}
+                        className="inline-flex h-8 items-center justify-center gap-1.5 rounded bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Simpan Manual
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={newRefDraft.notes}
+                      onChange={(e) => setNewRefDraft((prev) => ({ ...prev, notes: e.target.value }))}
+                      placeholder="Catatan singkat / spesifikasi tambahan (opsional)"
+                      className="mt-2 h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+
+                  {/* Search bar */}
+                  <div className="relative mt-4">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
+                    <input
+                      type="text"
+                      value={refSearch}
+                      onChange={(e) => setRefSearch(e.target.value)}
+                      placeholder="Cari arsip berdasarkan judul, tipe part, ukuran, atau catatan..."
+                      className="h-8 w-full rounded-md border border-slate-300 bg-white pl-8 pr-8 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    />
+                    {refSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setRefSearch('')}
+                        className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        aria-label="Hapus pencarian arsip"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* List */}
+                  <div className="mt-3 divide-y divide-slate-200 rounded-md border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                    {filteredRefs.length === 0 ? (
+                      <div className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                        {savedRefs.length === 0
+                          ? 'Belum ada referensi dimensi yang tersimpan offline. Cari referensi online di menu Dimensi saat terhubung internet atau tambahkan manual di atas.'
+                          : 'Tidak ada arsip referensi yang cocok dengan pencarian.'}
+                      </div>
+                    ) : (
+                      filteredRefs.map((ref) => {
+                        const isEditing = editingRefId === ref.id;
+                        const valuesEntries = Object.entries(ref.values || {});
+                        return (
+                          <div key={ref.id} className="p-3">
+                            {isEditing ? (
+                              <div className="space-y-2">
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  <input
+                                    type="text"
+                                    value={editRefDraft.referenceTitle}
+                                    onChange={(e) =>
+                                      setEditRefDraft((prev) => ({ ...prev, referenceTitle: e.target.value }))
+                                    }
+                                    placeholder="Judul referensi"
+                                    className="h-8 rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                                  />
+                                  <input
+                                    type="url"
+                                    value={editRefDraft.referenceUrl}
+                                    onChange={(e) =>
+                                      setEditRefDraft((prev) => ({ ...prev, referenceUrl: e.target.value }))
+                                    }
+                                    placeholder="URL sumber (opsional)"
+                                    className="h-8 rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                                  />
+                                </div>
+                                <input
+                                  type="text"
+                                  value={editRefDraft.valuesText}
+                                  onChange={(e) =>
+                                    setEditRefDraft((prev) => ({ ...prev, valuesText: e.target.value }))
+                                  }
+                                  placeholder="Nilai parameter (cth: ID=40, OD=50, W=35)"
+                                  className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                                />
+                                <textarea
+                                  rows={2}
+                                  value={editRefDraft.notes}
+                                  onChange={(e) =>
+                                    setEditRefDraft((prev) => ({ ...prev, notes: e.target.value }))
+                                  }
+                                  placeholder="Catatan / ringkasan spesifikasi"
+                                  className="w-full rounded border border-slate-300 bg-white p-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                                />
+                                <div className="flex justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingRefId(null)}
+                                    className="h-7 rounded border border-slate-300 px-2.5 text-[11px] text-slate-700 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!editRefDraft.referenceTitle.trim()}
+                                    onClick={async () => {
+                                      await onSaveRef({
+                                        ...ref,
+                                        referenceTitle: editRefDraft.referenceTitle.trim(),
+                                        referenceUrl: editRefDraft.referenceUrl.trim() || undefined,
+                                        notes: editRefDraft.notes.trim(),
+                                        values: parseValuesDraft(editRefDraft.valuesText),
+                                      });
+                                      setEditingRefId(null);
+                                    }}
+                                    className="h-7 rounded bg-blue-600 px-3 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
+                                  >
+                                    Simpan Perubahan
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                      {ref.referenceTitle}
+                                    </span>
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                      {ref.partTypeName}
+                                    </span>
+                                    <span className="font-mono text-[10px] text-blue-700 tabular-nums dark:text-blue-300">
+                                      {ref.queryKey}
+                                    </span>
+                                    <span className="text-[10px] uppercase text-slate-400">
+                                      {ref.source}
+                                    </span>
+                                  </div>
+                                  {valuesEntries.length > 0 && (
+                                    <div className="mt-1 font-mono text-[10px] text-slate-600 tabular-nums dark:text-slate-300">
+                                      {valuesEntries.map(([k, v]) => `${k}: ${v}`).join(' · ')}
+                                    </div>
+                                  )}
+                                  {ref.notes && (
+                                    <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                                      {ref.notes}
+                                    </p>
+                                  )}
+                                  <div className="mt-1 text-[10px] text-slate-400 font-mono tabular-nums">
+                                    Disimpan: {formatTimestampId(ref.savedAt)}
+                                  </div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {ref.referenceUrl && (
+                                    <a
+                                      href={ref.referenceUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      title="Buka URL sumber"
+                                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                                    >
+                                      <ExternalLink className="h-3.5 w-3.5" />
+                                    </a>
+                                  )}
+                                  <button
+                                    type="button"
+                                    title="Edit referensi"
+                                    onClick={() => {
+                                      setEditingRefId(ref.id);
+                                      setEditRefDraft({
+                                        referenceTitle: ref.referenceTitle,
+                                        referenceUrl: ref.referenceUrl || '',
+                                        notes: ref.notes || '',
+                                        valuesText: Object.entries(ref.values || {})
+                                          .map(([k, v]) => `${k}=${v}`)
+                                          .join(', '),
+                                      });
+                                    }}
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Hapus referensi"
+                                    onClick={() => onDeleteRef(ref.id)}
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-red-200 text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </section>
+              </div>
+            );
+          })()}
 
           {/* TAB 4: BACKUP & RESTORE (#5) */}
           {activeTab === 'backup' && (
