@@ -49,7 +49,28 @@ export interface ColorRule {
   swatchHex: string;
   excelBgHex: string; // ARGB without '#' e.g. 'DCFCE7'
   excelTextHex: string; // e.g. '166534'
+  /** Exact uppercase 6-char hex codes (without '#') mapped to this rule before HSL fallback */
+  matchHexes?: string[];
   isDefault?: boolean;
+}
+
+export type OdsColumnKey = 'nama' | 'kode' | 'satuan' | 'saldo' | 'lokasi';
+
+/**
+ * Transient per-row font color audit data kept strictly in modal memory during import preview.
+ * NEVER persisted onto SparePart or IndexedDB.
+ */
+export interface ImportColorAuditRow {
+  rowIndex: number; // 0-based index aligned with ParsedImportFile.parts
+  rowNumber: number; // 1-based spreadsheet row number
+  kode: string;
+  namaBarang: string;
+  columnFontHexes: Partial<Record<OdsColumnKey, string>>;
+  columnIsWindowBlack?: Partial<Record<OdsColumnKey, boolean>>;
+  resolvedHex?: string; // 6-char uppercase hex without '#'
+  resolvedSourceCol: OdsColumnKey | 'status-col' | 'default';
+  hasMultiColumnColor: boolean;
+  colorKey: string;
 }
 
 export type ZoneKind = 'empty' | 'room' | 'door' | 'aisle' | 'rack';

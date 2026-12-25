@@ -7,17 +7,30 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { formatSaldoId, formatTimestampId } from '../constants/defaults';
+import {
+  formatSaldoId,
+  formatTimestampId,
+  getAdaptiveRuleTextColor,
+  isLightSwatch,
+  normalizeHex6,
+} from '../constants/defaults';
 import { computeImportDiff } from '../lib/diffEngine';
-import { exportToExcel, exportToPdf, parseImportFile } from '../lib/excelPdf';
+import {
+  exportToExcel,
+  exportToPdf,
+  matchColorKeyFromFontHex,
+  parseImportFile,
+} from '../lib/excelPdf';
 import type {
   ColorRule,
+  ImportColorAuditRow,
   ImportDiffSummary,
   Machine,
   PartOverride,
   SavedDimensionRef,
   SparePart,
 } from '../types';
+import { ColorInspectorPanel } from './ColorInspectorPanel';
 import { IconBtn } from './IconBtn';
 
 interface ImportExportModalProps {
@@ -29,9 +42,36 @@ interface ImportExportModalProps {
   dimensionRefs: SavedDimensionRef[];
   partOverrides: PartOverride[];
   colorRules: ColorRule[];
+  isDark?: boolean;
   lastUpdatedAt: string;
   onClose: () => void;
   onCommitImport: (summary: ImportDiffSummary) => Promise<void>;
+  onUpdateColorRules?: (rules: ColorRule[]) => void;
+}
+
+function applyHexOverridesToRules(
+  baseRules: ColorRule[],
+  overrides: Record<string, string>,
+): ColorRule[] {
+  const normalizedEntries = Object.entries(overrides)
+    .map(([rawHex, ruleKey]) => [normalizeHex6(rawHex), ruleKey] as const)
+    .filter((pair): pair is [string, string] => Boolean(pair[0]));
+  if (normalizedEntries.length === 0) return baseRules;
+  const overrideHexSet = new Set(normalizedEntries.map(([h]) => h));
+  const addByRule = new Map<string, string[]>();
+  for (const [hex, ruleKey] of normalizedEntries) {
+    const arr = addByRule.get(ruleKey) || [];
+    arr.push(hex);
+    addByRule.set(ruleKey, arr);
+  }
+  return baseRules.map((rule) => {
+    const kept = (rule.matchHexes || []).filter((h) => !overrideHexSet.has(h.toUpperCase()));
+    const added = addByRule.get(rule.key) || [];
+    return {
+      ...rule,
+      matchHexes: Array.from(new Set([...kept, ...added])),
+    };
+  });
 }
 
 export const ImportExportModal: React.FC<ImportExportModalProps> = ({
@@ -43,9 +83,11 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   dimensionRefs,
   partOverrides,
   colorRules,
+  isDark = false,
   lastUpdatedAt,
   onClose,
   onCommitImport,
+  onUpdateColorRules,
 }) => {
   const [tab, setTab] = useState<'export' | 'import'>(initialTab);
   const [scope, setScope] = useState<'filtered' | 'all'>('filtered');
@@ -64,7 +106,9 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     sourceLabel: string;
     parts: SparePart[];
     machines: Machine[];
+    colorAuditRows?: ImportColorAuditRow[];
   } | null>(null);
+  const [hexOverrides, setHexOverrides] = useState<Record<string, string>>({});
   const [overrideChoices, setOverrideChoices] = useState<Record<string, boolean>>({});
   const [diffFilter, setDiffFilter] = useState<
     'all' | 'added' | 'modified' | 'removed' | 'machines_added'
@@ -79,8 +123,12 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
       setErrorMsg('');
       setDiffSummary(null);
       setParsedCache(null);
+      setHexOverrides({});
       setOverrideChoices({});
       setDiffFilter('all');
+    } else {
+      setParsedCache(null);
+      setHexOverrides({});
     }
   }, [open, initialTab]);
 
@@ -170,22 +218,70 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     setBusy(true);
     setErrorMsg('');
     setDiffSummary(null);
+    setHexOverrides({});
     try {
       const parsed = await parseImportFile(file, colorRules);
       const initialChoices: Record<string, boolean> = {};
       for (const ov of partOverrides) initialChoices[ov.originalKode] = true;
-      setParsedCache({
+      const nextCache = {
         sourceLabel: parsed.sourceLabel,
         parts: parsed.parts,
         machines: parsed.machines,
-      });
+        colorAuditRows: parsed.colorAuditRows,
+      };
+      setParsedCache(nextCache);
       setOverrideChoices(initialChoices);
-      recomputeDiff(parsed, initialChoices, importMode, preserveNotes);
+      recomputeDiff(
+        { sourceLabel: parsed.sourceLabel, parts: parsed.parts, machines: parsed.machines },
+        initialChoices,
+        importMode,
+        preserveNotes,
+      );
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Gagal membaca file impor.');
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleOverrideHex = (hex6: string, ruleKey: string) => {
+    const clean = normalizeHex6(hex6);
+    if (!clean || !parsedCache?.colorAuditRows) return;
+    const nextOverrides = { ...hexOverrides, [clean]: ruleKey };
+    setHexOverrides(nextOverrides);
+
+    const effectiveRules = applyHexOverridesToRules(colorRules, nextOverrides);
+    const nextParts = [...parsedCache.parts];
+    const nextAuditRows = parsedCache.colorAuditRows.map((row) => {
+      if (!row.resolvedHex || row.resolvedSourceCol === 'default' || row.resolvedSourceCol === 'status-col') {
+        return row;
+      }
+      const nextKey = matchColorKeyFromFontHex(row.resolvedHex, effectiveRules, true) || 'empty';
+      if (nextKey !== row.colorKey && nextParts[row.rowIndex]) {
+        nextParts[row.rowIndex] = { ...nextParts[row.rowIndex], colorKey: nextKey };
+      }
+      return nextKey !== row.colorKey ? { ...row, colorKey: nextKey } : row;
+    });
+
+    const nextCache = {
+      ...parsedCache,
+      parts: nextParts,
+      colorAuditRows: nextAuditRows,
+    };
+    setParsedCache(nextCache);
+    recomputeDiff(
+      { sourceLabel: nextCache.sourceLabel, parts: nextCache.parts, machines: nextCache.machines },
+      overrideChoices,
+      importMode,
+      preserveNotes,
+    );
+  };
+
+  const handleSaveMappingsToSettings = (overrides: Record<string, string>) => {
+    if (!onUpdateColorRules) return;
+    const nextRules = applyHexOverridesToRules(colorRules, overrides);
+    onUpdateColorRules(nextRules);
+    setHexOverrides({});
   };
 
   const handleToggleOverrideChoice = (origKode: string, nextVal: boolean) => {
@@ -212,6 +308,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
         `Impor "${diffSummary.sourceLabel}" selesai (${diffSummary.mode === 'update' ? 'Update' : 'Replace'}).`,
       );
       setDiffSummary(null);
+      setParsedCache(null);
+      setHexOverrides({});
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Gagal menyimpan hasil impor.');
     } finally {
@@ -630,23 +728,49 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       <span className="font-semibold text-slate-600 dark:text-slate-300">
                         Warna terdeteksi:
                       </span>
-                      {detectedColorStats.map(({ rule, count }) => (
-                        <span
-                          key={rule.key}
-                          className="inline-flex items-center gap-1.5 font-medium"
-                          style={{ color: rule.textLight }}
-                        >
+                      {detectedColorStats.map(({ rule, count }) => {
+                        const light = isLightSwatch(rule.swatchHex);
+                        return (
                           <span
-                            className="h-2.5 w-2.5 rounded-sm border border-black/15"
-                            style={{ backgroundColor: rule.swatchHex }}
-                          />
-                          <span>{rule.name}</span>
-                          <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
-                            {count.toLocaleString('id-ID')}
+                            key={rule.key}
+                            className="inline-flex items-center gap-1.5 font-medium"
+                            style={{ color: getAdaptiveRuleTextColor(rule, isDark) }}
+                          >
+                            <span
+                              className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-sm border border-black/15 ${
+                                light ? 'bg-[#1E293B] p-[1px]' : ''
+                              }`}
+                              style={light ? undefined : { backgroundColor: rule.swatchHex }}
+                            >
+                              {light && (
+                                <span
+                                  className="h-full w-full rounded-[1px]"
+                                  style={{ backgroundColor: rule.swatchHex }}
+                                />
+                              )}
+                            </span>
+                            <span>{rule.name}</span>
+                            <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                              {count.toLocaleString('id-ID')}
+                            </span>
                           </span>
-                        </span>
-                      ))}
+                        );
+                      })}
                     </div>
+                  )}
+
+                  {/* Transient Inspektor Hex Asli & Audit Per Baris */}
+                  {parsedCache?.colorAuditRows && parsedCache.colorAuditRows.length > 0 && (
+                    <ColorInspectorPanel
+                      auditRows={parsedCache.colorAuditRows}
+                      colorRules={colorRules}
+                      hexOverrides={hexOverrides}
+                      isDark={isDark}
+                      onOverrideHex={handleOverrideHex}
+                      onSaveMappingsToSettings={
+                        onUpdateColorRules ? handleSaveMappingsToSettings : undefined
+                      }
+                    />
                   )}
 
                   {/* Previously Adjusted Invalid Codes Confirmation Panel (#3) */}

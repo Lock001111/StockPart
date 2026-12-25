@@ -23,7 +23,12 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { formatTimestampId } from '../constants/defaults';
+import {
+  DEFAULT_COLOR_RULES,
+  formatTimestampId,
+  isLightSwatch,
+  normalizeHex6,
+} from '../constants/defaults';
 import { formatBytesId, parseBackupFile } from '../lib/backup';
 import type {
   ActivityLogCategory,
@@ -206,6 +211,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [newColorName, setNewColorName] = useState('');
   const [newColorHex, setNewColorHex] = useState('#0D9488');
+  const [hexDraftByRule, setHexDraftByRule] = useState<Record<string, string>>({});
   const [newTypeName, setNewTypeName] = useState('');
   const [newTypeCategory, setNewTypeCategory] = useState<'mechanical' | 'electrical'>('mechanical');
   const [newTypeTemplate, setNewTypeTemplate] = useState<DimTemplate>('lip_seal');
@@ -290,10 +296,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     });
   };
 
+  const addMatchHexToRule = (ruleKey: string, raw: string) => {
+    const clean = normalizeHex6(raw);
+    if (!clean) return;
+    onUpdateSettings({
+      colorRules: settings.colorRules.map((rule) => {
+        const filtered = (rule.matchHexes || []).filter((h) => h.toUpperCase() !== clean);
+        if (rule.key === ruleKey) {
+          return { ...rule, matchHexes: [...filtered, clean] };
+        }
+        return filtered.length !== (rule.matchHexes || []).length
+          ? { ...rule, matchHexes: filtered }
+          : rule;
+      }),
+    });
+    setHexDraftByRule((prev) => ({ ...prev, [ruleKey]: '' }));
+  };
+
+  const removeMatchHexFromRule = (ruleKey: string, hex6: string) => {
+    const clean = hex6.toUpperCase();
+    onUpdateSettings({
+      colorRules: settings.colorRules.map((rule) =>
+        rule.key === ruleKey
+          ? { ...rule, matchHexes: (rule.matchHexes || []).filter((h) => h.toUpperCase() !== clean) }
+          : rule,
+      ),
+    });
+  };
+
+  const resetColorRulesToDefault = () => {
+    onUpdateSettings({
+      colorRules: DEFAULT_COLOR_RULES.map((r) => ({ ...r, matchHexes: [...(r.matchHexes || [])] })),
+    });
+  };
+
   const addColorRule = () => {
     const name = newColorName.trim();
     if (!name) return;
-    const cleanHex = newColorHex.replace('#', '').toUpperCase();
+    const cleanHex = normalizeHex6(newColorHex);
     const key = `custom_${Date.now()}`;
     onUpdateSettings({
       colorRules: [
@@ -308,7 +348,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           textDark: newColorHex,
           swatchHex: newColorHex,
           excelBgHex: 'FFFFFF',
-          excelTextHex: cleanHex.length === 6 ? cleanHex : '0F172A',
+          excelTextHex: cleanHex || '0F172A',
+          matchHexes: cleanHex ? [cleanHex] : [],
         },
       ],
     });
@@ -669,81 +710,175 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     Pengaturan Warna Font Status (Sesuai File Sumber)
                   </h2>
                   <p className="mt-1 text-slate-500 dark:text-slate-400">
-                    Aplikasi membaca warna <strong>font/teks</strong> asli dari Excel (<code className="font-mono">.xlsx/.xls</code> termasuk warna tema, indexed, dan rich-text). Catatan: file <code className="font-mono">.csv</code> tidak menyimpan warna font.
+                    Aplikasi membaca warna <strong>font/teks</strong> asli dari <code className="font-mono">.ods</code>, <code className="font-mono">.xlsx</code>, dan <code className="font-mono">.xls</code> (warna latar/background sel diabaikan). Kode hex dapat disesuaikan per aturan; file <code className="font-mono">.csv</code> tidak menyimpan warna font.
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={resetColorRulesToDefault}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset ke Kalibrasi Bawaan
+                </button>
               </div>
 
-              <div className="mt-4 grid grid-cols-1 gap-2 xl:grid-cols-2">
-                {settings.colorRules.map((c) => (
-                  <div
-                    key={c.key}
-                    className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50/60 p-2.5 dark:border-slate-800 dark:bg-slate-950/60"
-                  >
-                    <span
-                      className="inline-flex h-8 w-10 shrink-0 items-center justify-center rounded border border-slate-300 font-mono text-xs font-bold"
-                      style={{ backgroundColor: c.bgLight, color: c.textLight }}
-                      title="Pratinjau warna teks pada tabel"
+              <div className="mt-4 grid grid-cols-1 gap-2.5 xl:grid-cols-2">
+                {settings.colorRules.map((c) => {
+                  const previewIsLight = isLightSwatch(c.textLight) || c.key === 'putih';
+                  const draftHex = hexDraftByRule[c.key] || '';
+                  const hexList = c.matchHexes || [];
+                  return (
+                    <div
+                      key={c.key}
+                      className="flex flex-col gap-2 rounded-md border border-slate-200 bg-slate-50/60 p-2.5 dark:border-slate-800 dark:bg-slate-950/60"
                     >
-                      Aa
-                    </span>
-                    <span className="w-16 shrink-0 font-semibold text-slate-800 dark:text-slate-200">
-                      {c.name}
-                    </span>
-                    <input
-                      type="text"
-                      value={c.label}
-                      onChange={(e) => updateColorRule(c.key, { label: e.target.value })}
-                      placeholder="Arti warna (opsional)..."
-                      className="h-8 min-w-[120px] flex-1 rounded border border-slate-300 bg-white px-2.5 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                    />
-                    <label className="flex items-center gap-1 text-[10px] text-slate-500" title="Warna teks (font)">
-                      <span>Teks</span>
-                      <input
-                        type="color"
-                        value={c.textLight}
-                        onChange={(e) => {
-                          const hex = e.target.value;
-                          updateColorRule(c.key, {
-                            textLight: hex,
-                            swatchHex: hex,
-                            excelTextHex: hex.replace('#', '').toUpperCase(),
-                          });
-                        }}
-                        className="h-7 w-7 cursor-pointer rounded border border-slate-300 bg-transparent dark:border-slate-700"
-                      />
-                    </label>
-                    <label className="flex items-center gap-1 text-[10px] text-slate-500" title="Warna latar (opsional)">
-                      <span>Latar</span>
-                      <input
-                        type="color"
-                        value={c.bgLight}
-                        onChange={(e) => {
-                          const hex = e.target.value;
-                          updateColorRule(c.key, {
-                            bgLight: hex,
-                            excelBgHex: hex.replace('#', '').toUpperCase(),
-                          });
-                        }}
-                        className="h-7 w-7 cursor-pointer rounded border border-slate-300 bg-transparent dark:border-slate-700"
-                      />
-                    </label>
-                    {!c.isDefault && editMode && (
-                      <IconBtn
-                        size="sm"
-                        tone="danger"
-                        tooltip="Hapus warna kustom"
-                        onClick={() =>
-                          onUpdateSettings({
-                            colorRules: settings.colorRules.filter((x) => x.key !== c.key),
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className="inline-flex h-8 w-10 shrink-0 items-center justify-center rounded border border-slate-300 font-mono text-xs font-bold dark:border-slate-600"
+                          style={
+                            previewIsLight
+                              ? { backgroundColor: '#1E293B', color: '#FFFFFF' }
+                              : { backgroundColor: c.bgLight, color: c.textLight }
+                          }
+                          title="Pratinjau warna teks pada tabel"
+                        >
+                          Aa
+                        </span>
+                        <input
+                          type="text"
+                          value={c.name}
+                          onChange={(e) => updateColorRule(c.key, { name: e.target.value })}
+                          aria-label={`Nama aturan warna ${c.name}`}
+                          placeholder="Nama warna..."
+                          className="h-8 w-28 shrink-0 rounded border border-slate-300 bg-white px-2 font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                        <input
+                          type="text"
+                          value={c.label}
+                          onChange={(e) => updateColorRule(c.key, { label: e.target.value })}
+                          placeholder="Arti warna (opsional)..."
+                          className="h-8 min-w-[120px] flex-1 rounded border border-slate-300 bg-white px-2.5 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                        <label className="flex items-center gap-1 text-[10px] text-slate-500" title="Warna teks (font)">
+                          <span>Teks</span>
+                          <input
+                            type="color"
+                            value={c.textLight}
+                            onChange={(e) => {
+                              const hex = e.target.value;
+                              updateColorRule(c.key, {
+                                textLight: hex,
+                                swatchHex: hex,
+                                excelTextHex: hex.replace('#', '').toUpperCase(),
+                              });
+                            }}
+                            className="h-7 w-7 cursor-pointer rounded border border-slate-300 bg-transparent dark:border-slate-700"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1 text-[10px] text-slate-500" title="Warna latar (opsional)">
+                          <span>Latar</span>
+                          <input
+                            type="color"
+                            value={c.bgLight}
+                            onChange={(e) => {
+                              const hex = e.target.value;
+                              updateColorRule(c.key, {
+                                bgLight: hex,
+                                excelBgHex: hex.replace('#', '').toUpperCase(),
+                              });
+                            }}
+                            className="h-7 w-7 cursor-pointer rounded border border-slate-300 bg-transparent dark:border-slate-700"
+                          />
+                        </label>
+                        {!c.isDefault && editMode && (
+                          <IconBtn
+                            size="sm"
+                            tone="danger"
+                            tooltip="Hapus warna kustom"
+                            onClick={() =>
+                              onUpdateSettings({
+                                colorRules: settings.colorRules.filter((x) => x.key !== c.key),
+                              })
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </IconBtn>
+                        )}
+                      </div>
+
+                      {/* Exact Hex Mapping Editor (Zero-Pill UI) */}
+                      <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-200/80 pt-2 text-[10px] dark:border-slate-800">
+                        <span className="shrink-0 font-semibold text-slate-500 dark:text-slate-400">
+                          Hex Cocok:
+                        </span>
+                        {hexList.length === 0 ? (
+                          <span className="text-slate-400">Belum ada</span>
+                        ) : (
+                          hexList.map((hex) => {
+                            const light = isLightSwatch(hex);
+                            return (
+                              <span
+                                key={hex}
+                                className="inline-flex items-center gap-1 rounded-sm border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                              >
+                                <span
+                                  className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-sm border border-black/15 ${
+                                    light ? 'bg-[#1E293B] p-[1px]' : ''
+                                  }`}
+                                  style={light ? undefined : { backgroundColor: `#${hex}` }}
+                                >
+                                  {light && (
+                                    <span
+                                      className="h-full w-full rounded-[1px]"
+                                      style={{ backgroundColor: `#${hex}` }}
+                                    />
+                                  )}
+                                </span>
+                                <span>#{hex}</span>
+                                <button
+                                  type="button"
+                                  aria-label={`Hapus hex #${hex} dari ${c.name}`}
+                                  onClick={() => removeMatchHexFromRule(c.key, hex)}
+                                  className="ml-0.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                                >
+                                  <X className="h-2.5 w-2.5" />
+                                </button>
+                              </span>
+                            );
                           })
-                        }
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </IconBtn>
-                    )}
-                  </div>
-                ))}
+                        )}
+                        <div className="ml-auto flex items-center gap-1">
+                          <input
+                            type="text"
+                            value={draftHex}
+                            onChange={(e) =>
+                              setHexDraftByRule((prev) => ({ ...prev, [c.key]: e.target.value }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                addMatchHexToRule(c.key, draftHex);
+                              }
+                            }}
+                            placeholder="#RRGGBB"
+                            maxLength={7}
+                            className="h-6 w-20 rounded-sm border border-slate-300 bg-white px-1.5 font-mono text-[10px] uppercase text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => addMatchHexToRule(c.key, draftHex)}
+                            disabled={!normalizeHex6(draftHex)}
+                            className="inline-flex h-6 items-center gap-0.5 rounded-sm border border-slate-300 bg-white px-1.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            <Plus className="h-2.5 w-2.5" />
+                            Hex
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">

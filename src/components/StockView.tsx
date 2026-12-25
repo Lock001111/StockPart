@@ -29,6 +29,8 @@ import {
   EMPTY_COLUMN_FILTERS,
   formatSaldoId,
   formatTimestampId,
+  getAdaptiveRuleTextColor,
+  isLightSwatch,
 } from '../constants/defaults';
 import { extractDisplayPartCode, extractSubPrefix } from '../lib/codeParser';
 import { extractDimensionTuples, formatDimensionLabels } from '../lib/searchEngine';
@@ -351,7 +353,7 @@ export const StockView: React.FC<StockViewProps> = ({
       rawBg.toUpperCase() === '#FFFFFF' ||
       rawBg.toUpperCase() === '#0F172A';
     return {
-      color: isDark ? cr.textDark : cr.textLight,
+      color: getAdaptiveRuleTextColor(cr, isDark),
       backgroundColor: isNeutralBg
         ? isDark
           ? rowIdx % 2 === 1
@@ -673,13 +675,22 @@ export const StockView: React.FC<StockViewProps> = ({
                     style={
                       isSelected
                         ? undefined
-                        : { color: isDark ? cr.textDark : cr.textLight }
+                        : { color: getAdaptiveRuleTextColor(cr, isDark) }
                     }
                   >
                     <span
-                      className="h-2.5 w-2.5 rounded-sm border border-black/15"
-                      style={{ backgroundColor: cr.swatchHex }}
-                    />
+                      className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-sm border border-black/15 ${
+                        isLightSwatch(cr.swatchHex) ? 'bg-[#1E293B] p-[1px]' : ''
+                      }`}
+                      style={isLightSwatch(cr.swatchHex) ? undefined : { backgroundColor: cr.swatchHex }}
+                    >
+                      {isLightSwatch(cr.swatchHex) && (
+                        <span
+                          className="h-full w-full rounded-[1px]"
+                          style={{ backgroundColor: cr.swatchHex }}
+                        />
+                      )}
+                    </span>
                     <span>{cr.label || cr.name}</span>
                   </button>
                 );

@@ -3,7 +3,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { formatSaldoId, formatTimestampId } from '../constants/defaults';
-import type { ColorRule, Machine, SparePart } from '../types';
+import type { ColorRule, ImportColorAuditRow, Machine, OdsColumnKey, SparePart } from '../types';
 import {
   decodeBytesSmart,
   extractMachineCode,
@@ -34,10 +34,14 @@ function argb(hexNoHash: string): string {
 
 function hexToRgbTuple(hexNoHash: string): [number, number, number] {
   const clean = (hexNoHash || 'FFFFFF').replace('#', '');
-  const r = Number.parseInt(clean.slice(0, 2), 16) || 255;
-  const g = Number.parseInt(clean.slice(2, 4), 16) || 255;
-  const b = Number.parseInt(clean.slice(4, 6), 16) || 255;
-  return [r, g, b];
+  const r = Number.parseInt(clean.slice(0, 2), 16);
+  const g = Number.parseInt(clean.slice(2, 4), 16);
+  const b = Number.parseInt(clean.slice(4, 6), 16);
+  return [
+    Number.isNaN(r) ? 255 : r,
+    Number.isNaN(g) ? 255 : g,
+    Number.isNaN(b) ? 255 : b,
+  ];
 }
 
 function colorDist(a: string, b: string): number {
@@ -75,11 +79,25 @@ function hexToHsl(hexNoHash: string): { h: number; s: number; l: number } {
   return { h, s, l };
 }
 
+export function isWhiteHex(hexNoHash: string | undefined): boolean {
+  const c = cleanHex6(hexNoHash);
+  if (!c) return false;
+  const [r255, g255, b255] = hexToRgbTuple(c);
+  const chroma = (Math.max(r255, g255, b255) - Math.min(r255, g255, b255)) / 255;
+  const { s, l } = hexToHsl(c);
+  return l >= 0.88 && (s <= 0.15 || (l >= 0.94 && chroma <= 0.08));
+}
+
 function isChromaticHex(hexNoHash: string | undefined): boolean {
   const c = cleanHex6(hexNoHash);
   if (!c) return false;
+  if (isWhiteHex(c)) return false;
   const { s, l } = hexToHsl(c);
   return s >= 0.14 && l > 0.04 && l < 0.96;
+}
+
+export function isChromaticOrWhiteHex(hexNoHash: string | undefined): boolean {
+  return isWhiteHex(hexNoHash) || isChromaticHex(hexNoHash);
 }
 
 function hueDistance(a: number, b: number): number {
@@ -290,51 +308,94 @@ function resolveExcelColorObject(
   return undefined;
 }
 
-function collectCellFontHex(
+interface ExtractedCellFont {
+  hex?: string;
+  isWindowBlack?: boolean;
+}
+
+function extractExcelCellFont(
   cell: ExcelJS.Cell | undefined,
   row: ExcelJS.Row | undefined,
   col: ExcelJS.Column | undefined,
   palettes?: XlsxPalettes,
-): { chromatic?: string; black?: string } {
-  let black: string | undefined;
-  const consider = (hex: string | undefined): string | undefined => {
-    const clean = cleanHex6(hex);
-    if (!clean || clean === 'FFFFFF') return undefined;
-    if (isChromaticHex(clean)) return clean;
-    if (!black && hexToHsl(clean).l < 0.85) black = clean;
-    return undefined;
-  };
-
+): ExtractedCellFont {
+  // Inspect rich-text runs weighted by non-whitespace char count when present
   if (cell) {
-    const direct = consider(resolveExcelColorObject(cell.font?.color, palettes));
-    if (direct) return { chromatic: direct };
-
-    // Also inspect ALL richText runs inside the cell (preferring a chromatic run over black)
-    const val = cell.value as { richText?: { font?: { color?: Partial<ExcelJS.Color> } }[] } | null;
-    if (val && typeof val === 'object' && Array.isArray(val.richText)) {
+    const val = cell.value as {
+      richText?: { text?: string; font?: { color?: Partial<ExcelJS.Color> } }[];
+    } | null;
+    if (val && typeof val === 'object' && Array.isArray(val.richText) && val.richText.length > 0) {
+      const weights = new Map<string, { count: number; order: number; isWindowBlack: boolean }>();
+      let order = 0;
+      const cellBaseColor = resolveExcelColorObject(cell.font?.color, palettes);
+      const cellBaseAuto = Boolean((cell.font?.color as { auto?: boolean } | undefined)?.auto);
       for (const run of val.richText) {
-        const rh = consider(resolveExcelColorObject(run.font?.color, palettes));
-        if (rh) return { chromatic: rh };
+        const len = (run.text || '').replace(/\s+/g, '').length;
+        if (len === 0) continue;
+        const runColorObj = run.font?.color as { auto?: boolean } | undefined;
+        let hex: string | undefined;
+        let isWin = false;
+        if (runColorObj?.auto) {
+          hex = '000000';
+          isWin = true;
+        } else {
+          hex = resolveExcelColorObject(run.font?.color, palettes) || cellBaseColor;
+          if (!hex && cellBaseAuto) {
+            hex = '000000';
+            isWin = true;
+          }
+        }
+        if (!hex) continue;
+        const key = `${hex}|${isWin ? 'w' : 'e'}`;
+        const existing = weights.get(key);
+        if (existing) existing.count += len;
+        else weights.set(key, { count: len, order: order++, isWindowBlack: isWin });
+      }
+      if (weights.size > 0) {
+        let bestHex: string | undefined;
+        let bestMeta: { count: number; order: number; isWindowBlack: boolean } | undefined;
+        for (const [k, meta] of weights.entries()) {
+          if (
+            !bestMeta ||
+            meta.count > bestMeta.count ||
+            (meta.count === bestMeta.count && meta.order < bestMeta.order)
+          ) {
+            bestMeta = meta;
+            bestHex = k.split('|')[0];
+          }
+        }
+        if (bestHex) {
+          return { hex: bestHex, isWindowBlack: bestMeta?.isWindowBlack };
+        }
       }
     }
+
+    const directObj = cell.font?.color as { auto?: boolean } | undefined;
+    if (directObj?.auto) return { hex: '000000', isWindowBlack: true };
+    const direct = resolveExcelColorObject(cell.font?.color, palettes);
+    if (direct) return { hex: direct, isWindowBlack: false };
   }
 
-  const rowHit = consider(resolveExcelColorObject(row?.font?.color, palettes));
-  if (rowHit) return { chromatic: rowHit };
+  const rowObj = row?.font?.color as { auto?: boolean } | undefined;
+  if (rowObj?.auto) return { hex: '000000', isWindowBlack: true };
+  const rowHex = resolveExcelColorObject(row?.font?.color, palettes);
+  if (rowHex) return { hex: rowHex, isWindowBlack: false };
 
-  const colHit = consider(resolveExcelColorObject(col?.font?.color, palettes));
-  if (colHit) return { chromatic: colHit };
+  const colObj = col?.font?.color as { auto?: boolean } | undefined;
+  if (colObj?.auto) return { hex: '000000', isWindowBlack: true };
+  const colHex = resolveExcelColorObject(col?.font?.color, palettes);
+  if (colHex) return { hex: colHex, isWindowBlack: false };
 
-  return { black };
+  return {};
 }
 
 /**
- * Perceptual HSL-aware color matcher so bright greens (#00FF00, #92D050),
- * dark greens (#274E13, #1E4620, #003300), yellows (#FFFF00), oranges (#FF9900),
- * blues (#0070C0, #00B0F0), purples (#800080, #FF00FF), and reds (#800000)
- * all match accurately instead of dropping out or turning black!
+ * Calibrated v4 font-color matcher:
+ * 1. Exact `matchHexes` lookup across ALL rules (honors user overrides / remapping)
+ * 2. Non-default custom rules close RGB distance (< 40) for chromatic colors
+ * 3. Calibrated HSL bands (putih, empty/Hitam, new/Hijau, biru-muda, biru-tua, amber, orange, red, purple)
  */
-function matchColorKeyFromFontHex(
+export function matchColorKeyFromFontHex(
   fontHex: string | undefined,
   rules: ColorRule[],
   allowNeutralBlack = true,
@@ -342,57 +403,79 @@ function matchColorKeyFromFontHex(
   const clean = cleanHex6(fontHex);
   if (!clean) return null;
 
-  const { h, s, l } = hexToHsl(clean);
-  if (l >= 0.96) return null; // Ignore white / near-white
+  // 1. Exact matchHexes lookup across ALL rules first
+  for (const r of rules) {
+    if (!r.matchHexes || r.matchHexes.length === 0) continue;
+    for (const h of r.matchHexes) {
+      if (cleanHex6(h) === clean) return r.key;
+    }
+  }
 
+  const { h, s, l } = hexToHsl(clean);
   const findRule = (key: string) => rules.find((r) => r.key === key);
 
-  // Neutral black / dark gray text
-  if (l <= 0.04 || (s < 0.14 && l < 0.85)) {
+  // White / near-white -> putih
+  if (isWhiteHex(clean)) {
+    return findRule('putih')?.key || findRule('white')?.key || null;
+  }
+
+  // Neutral black / dark gray text -> empty (Hitam)
+  if (l <= 0.20 || (s < 0.14 && l < 0.88)) {
     if (!allowNeutralBlack) return null;
     return findRule('empty')?.key || findRule('black')?.key || findRule('hitam')?.key || null;
   }
 
-  // Chromatic color: never match against Hitam/Putih/neutral rules
-  // 1. Check custom (non-default) user rules first if closely matched in RGB
-  for (const r of rules) {
-    if (r.isDefault) continue;
-    const targetHex = cleanHex6(r.excelTextHex) || cleanHex6(r.swatchHex);
-    if (!targetHex || !isChromaticHex(targetHex)) continue;
-    if (colorDist(clean, targetHex) < 55) return r.key;
-  }
-
-  // 2. Perceptual hue bands aligned to spreadsheet palettes (Excel / Calc / Google Sheets)
-  let bandKey: string;
-  if (h < 15 || h >= 330) bandKey = 'red';
-  else if (h < 37) bandKey = 'orange';
-  else if (h < 72) bandKey = 'amber';
-  else if (h <= 172) bandKey = 'new'; // Green (yellow-green #9BBB59/#92D050 to emerald #00B050/#339966)
-  else if (h <= 252) bandKey = 'available'; // Blue (cyan-blue #00B0F0 to navy #000080)
-  else bandKey = 'purple';
-
-  const bandRule = findRule(bandKey);
-  // Allow a custom chromatic rule to win if it is clearly closer in hue than the band rule
+  // 2. Non-default custom rules close RGB distance (< 40) for chromatic colors
   let bestCustomKey: string | null = null;
-  let bestCustomDist = 18;
+  let bestCustomDist = 40;
   for (const r of rules) {
     if (r.isDefault) continue;
     const targetHex = cleanHex6(r.excelTextHex) || cleanHex6(r.swatchHex);
     if (!targetHex || !isChromaticHex(targetHex)) continue;
-    const hd = hueDistance(h, hexToHsl(targetHex).h);
-    if (hd < bestCustomDist) {
-      bestCustomDist = hd;
+    const d = colorDist(clean, targetHex);
+    if (d < bestCustomDist) {
+      bestCustomDist = d;
       bestCustomKey = r.key;
     }
   }
   if (bestCustomKey) return bestCustomKey;
+
+  // 3. Calibrated HSL fallback bands aligned to LibreOffice Calc / Excel palettes
+  let bandKey: string;
+  if (h >= 75 && h < 170) {
+    bandKey = 'new'; // Hijau
+  } else if (h >= 170 && h <= 205 && l > 0.50) {
+    bandKey = 'biru-muda';
+  } else if (h >= 170 && h < 260) {
+    bandKey = 'biru-tua';
+  } else if (h >= 48 && h <= 74 && l >= 0.45) {
+    bandKey = 'amber'; // Kuning
+  } else if (h >= 20 && h <= 47) {
+    bandKey = 'orange'; // Oranye
+  } else if (h >= 345 || h < 20) {
+    bandKey = 'red'; // Merah
+  } else if (h >= 260 && h <= 344) {
+    bandKey = 'purple'; // Ungu
+  } else if (h >= 48 && h <= 74) {
+    bandKey = 'orange';
+  } else {
+    bandKey = 'biru-tua';
+  }
+
+  const bandRule = findRule(bandKey);
   if (bandRule) return bandRule.key;
 
-  // 3. Fallback: nearest chromatic rule by hue distance
+  // Fallback for legacy ruleset where 'available' might still exist
+  if (bandKey === 'biru-muda' || bandKey === 'biru-tua') {
+    const legacyBlue = findRule('biru-muda') || findRule('biru-tua') || findRule('available');
+    if (legacyBlue) return legacyBlue.key;
+  }
+
+  // Final nearest chromatic rule by hue distance
   let bestKey: string | null = null;
   let bestHueD = Infinity;
   for (const r of rules) {
-    if (r.key === 'empty' || r.key === 'black' || r.key === 'white') continue;
+    if (r.key === 'empty' || r.key === 'putih' || r.key === 'black' || r.key === 'white') continue;
     const targetHex = cleanHex6(r.excelTextHex) || cleanHex6(r.swatchHex);
     if (!targetHex || !isChromaticHex(targetHex)) continue;
     const hd = hueDistance(h, hexToHsl(targetHex).h);
@@ -404,13 +487,122 @@ function matchColorKeyFromFontHex(
   return bestKey;
 }
 
-function matchColorKeyFromHex(fillHex: string | undefined, rules: ColorRule[]): string | null {
-  const clean = cleanHex6(fillHex);
-  if (!clean) return null;
-  const { s, l } = hexToHsl(clean);
-  // Ignore white, near-white, and light-gray zebra stripes
-  if (l >= 0.92 || s < 0.14) return null;
-  return matchColorKeyFromFontHex(clean, rules, false);
+interface ResolvedRowColorResult {
+  colorKey: string;
+  resolvedHex?: string;
+  resolvedSourceCol: OdsColumnKey | 'status-col' | 'default';
+  hasMultiColumnColor: boolean;
+}
+
+/**
+ * Shared priority font color resolver (STRICTLY ignores background fills and NEVER falls back to saldo > 0):
+ * 1. If `nama` is non-empty and has chromatic OR white font -> `nama` wins
+ * 2. Else if `kode` is non-empty and has chromatic OR white font -> `kode` wins
+ * 3. Else if `nama` is non-empty and has font hex (incl. black/window) -> `nama` wins
+ * 4. Else if `kode` is non-empty and has font hex (incl. black/window) -> `kode` wins
+ * 5. Else check `saldo` -> `satuan` -> `lokasi` (first non-empty with font hex)
+ * 6. Else if `Status/Warna` text column matches a rule -> `status-col`
+ * 7. Else fallback `'empty'` (`Hitam`), `resolvedSourceCol: 'default'`
+ */
+function resolveRowFontColor(
+  colTexts: Record<OdsColumnKey, string>,
+  columnFontHexes: Partial<Record<OdsColumnKey, string>>,
+  columnIsWindowBlack: Partial<Record<OdsColumnKey, boolean>>,
+  statusText: string,
+  colorRules: ColorRule[],
+): ResolvedRowColorResult {
+  const defaultKey = colorRules.find((r) => r.key === 'empty')?.key || colorRules[0]?.key || 'empty';
+  const isNonEmpty = (k: OdsColumnKey) => colTexts[k].trim().length > 0;
+
+  let resolvedHex: string | undefined;
+  let resolvedSourceCol: OdsColumnKey | 'status-col' | 'default' = 'default';
+  let colorKey: string | null = null;
+
+  // Priority 1 & 2: chromatic or white font on nama, then kode
+  for (const colKey of ['nama', 'kode'] as OdsColumnKey[]) {
+    if (!isNonEmpty(colKey)) continue;
+    const hex = cleanHex6(columnFontHexes[colKey]);
+    if (hex && isChromaticOrWhiteHex(hex)) {
+      resolvedHex = hex;
+      resolvedSourceCol = colKey;
+      colorKey = matchColorKeyFromFontHex(hex, colorRules, true);
+      break;
+    }
+  }
+
+  // Priority 3 & 4: any recorded font hex (incl. black / window) on nama, then kode
+  if (resolvedSourceCol === 'default') {
+    for (const colKey of ['nama', 'kode'] as OdsColumnKey[]) {
+      if (!isNonEmpty(colKey)) continue;
+      const hex = cleanHex6(columnFontHexes[colKey]);
+      if (hex) {
+        resolvedHex = hex;
+        resolvedSourceCol = colKey;
+        colorKey = matchColorKeyFromFontHex(hex, colorRules, true);
+        break;
+      }
+    }
+  }
+
+  // Priority 5: saldo -> satuan -> lokasi
+  if (resolvedSourceCol === 'default') {
+    for (const colKey of ['saldo', 'satuan', 'lokasi'] as OdsColumnKey[]) {
+      if (!isNonEmpty(colKey)) continue;
+      const hex = cleanHex6(columnFontHexes[colKey]);
+      if (hex) {
+        resolvedHex = hex;
+        resolvedSourceCol = colKey;
+        colorKey = matchColorKeyFromFontHex(hex, colorRules, true);
+        break;
+      }
+    }
+  }
+
+  // Priority 6: optional Status/Warna text column
+  if (!colorKey && statusText.trim()) {
+    const stLower = statusText.toLowerCase();
+    const matchedRule = colorRules.find(
+      (cr) =>
+        (cr.label && stLower.includes(cr.label.toLowerCase())) ||
+        stLower.includes(cr.name.toLowerCase()) ||
+        stLower === cr.key,
+    );
+    if (matchedRule) {
+      colorKey = matchedRule.key;
+      resolvedSourceCol = 'status-col';
+    }
+  }
+
+  // Detect multi-column font color variance across non-empty columns
+  const allCols: OdsColumnKey[] = ['nama', 'kode', 'satuan', 'saldo', 'lokasi'];
+  const presentHexes = new Set<string>();
+  let hasAnyNonBlack = false;
+  for (const colKey of allCols) {
+    if (!isNonEmpty(colKey)) continue;
+    const h = cleanHex6(columnFontHexes[colKey]);
+    if (h && h !== '000000') {
+      hasAnyNonBlack = true;
+      presentHexes.add(h);
+    } else if (h === '000000' || columnIsWindowBlack[colKey]) {
+      presentHexes.add('000000');
+    }
+  }
+  if (hasAnyNonBlack) {
+    for (const colKey of allCols) {
+      if (!isNonEmpty(colKey)) continue;
+      if (!cleanHex6(columnFontHexes[colKey])) {
+        presentHexes.add('000000');
+      }
+    }
+  }
+  const hasMultiColumnColor = presentHexes.size >= 2;
+
+  return {
+    colorKey: colorKey || defaultKey,
+    resolvedHex,
+    resolvedSourceCol,
+    hasMultiColumnColor,
+  };
 }
 
 export interface ExportOptions {
@@ -770,6 +962,8 @@ export interface ParsedImportFile {
   sourceLabel: string;
   parts: SparePart[];
   machines: Machine[];
+  /** Transient per-row font color audit data (NEVER persisted to IndexedDB) */
+  colorAuditRows?: ImportColorAuditRow[];
 }
 
 /** Import either a 2-sheet .xlsx (reading cell fill colors too!) or a .csv (UTF-8 / Windows-1252) */
@@ -843,6 +1037,7 @@ export async function parseImportFile(
     }
 
     const parts: SparePart[] = [];
+    const colorAuditRows: ImportColorAuditRow[] = [];
     if (stockWs) {
       let headerRowIdx = 1;
       let fallbackHeaderIdx = -1;
@@ -893,7 +1088,8 @@ export async function parseImportFile(
 
       for (let r = headerRowIdx + 1; r <= stockWs.rowCount; r++) {
         const row = stockWs.getRow(r);
-        const kodeRaw = String((cKode > 0 ? row.getCell(cKode) : row.getCell(1)).text || '').trim();
+        const kodeColIdx = cKode > 0 ? cKode : 1;
+        const kodeRaw = String(row.getCell(kodeColIdx).text || '').trim();
         if (!kodeRaw) continue;
         const kodeUpper = kodeRaw.toUpperCase();
         if (kodeUpper === 'SUBKODE') {
@@ -915,62 +1111,41 @@ export async function parseImportFile(
         const lokRaw = cLok > 0 ? String(row.getCell(cLok).text || '').trim() : '';
         const { lokasi, relocationNote } = extractRelocationNote(lokRaw);
 
-        // Scan priority columns (Kode -> Nama -> Saldo -> Satuan -> Lokasi) without short-circuiting on black!
-        const candidateCols = Array.from(
-          new Set([cKode > 0 ? cKode : 1, cNama, cSaldo, cSat, cLok].filter((c) => c > 0)),
+        // STRICT FONT COLOR ONLY: collect font hex per column, ignoring all background fills
+        const colIndexMap: Record<OdsColumnKey, number> = {
+          nama: cNama,
+          kode: kodeColIdx,
+          satuan: cSat,
+          saldo: cSaldo,
+          lokasi: cLok,
+        };
+        const colTexts: Record<OdsColumnKey, string> = {
+          nama: namaBarang,
+          kode: kodeRaw,
+          satuan,
+          saldo: saldoRaw,
+          lokasi: lokRaw,
+        };
+        const columnFontHexes: Partial<Record<OdsColumnKey, string>> = {};
+        const columnIsWindowBlack: Partial<Record<OdsColumnKey, boolean>> = {};
+
+        for (const colKey of ['nama', 'kode', 'satuan', 'saldo', 'lokasi'] as OdsColumnKey[]) {
+          const ci = colIndexMap[colKey];
+          if (ci <= 0) continue;
+          const hit = extractExcelCellFont(row.getCell(ci), row, stockWs.getColumn(ci), palettes);
+          if (hit.hex) columnFontHexes[colKey] = hit.hex;
+          if (hit.isWindowBlack) columnIsWindowBlack[colKey] = true;
+        }
+
+        const statusText = cStatus > 0 ? String(row.getCell(cStatus).text || '') : '';
+        const resolvedColor = resolveRowFontColor(
+          colTexts,
+          columnFontHexes,
+          columnIsWindowBlack,
+          statusText,
+          colorRules,
         );
-        let chromaticFontHex: string | undefined;
-        let explicitBlackHex: string | undefined;
-        let chromaticFillHex: string | undefined;
-
-        for (const colIdx of candidateCols) {
-          const cell = row.getCell(colIdx);
-          const colObj = stockWs.getColumn(colIdx);
-          const hit = collectCellFontHex(cell, row, colObj, palettes);
-          if (hit.chromatic && !chromaticFontHex) {
-            chromaticFontHex = hit.chromatic;
-            break;
-          }
-          if (hit.black && !explicitBlackHex && (colIdx === (cKode > 0 ? cKode : 1) || colIdx === cNama)) {
-            explicitBlackHex = hit.black;
-          }
-        }
-
-        if (!chromaticFontHex) {
-          const fillCols = Array.from(new Set([cKode > 0 ? cKode : 1, cNama].filter((c) => c > 0)));
-          for (const colIdx of fillCols) {
-            const fill = row.getCell(colIdx).fill as ExcelJS.FillPattern | undefined;
-            const fgHex =
-              fill?.pattern === 'solid' ? resolveExcelColorObject(fill.fgColor, palettes) : undefined;
-            if (fgHex && isChromaticHex(fgHex)) {
-              chromaticFillHex = fgHex;
-              break;
-            }
-          }
-        }
-
-        let colorKey =
-          matchColorKeyFromFontHex(chromaticFontHex, colorRules, false) ||
-          matchColorKeyFromHex(chromaticFillHex, colorRules);
-
-        if (!colorKey && cStatus > 0) {
-          const stText = String(row.getCell(cStatus).text || '').toLowerCase();
-          if (stText.trim()) {
-            const matchedRule = colorRules.find(
-              (cr) =>
-                (cr.label && stText.includes(cr.label.toLowerCase())) ||
-                stText.includes(cr.name.toLowerCase()) ||
-                stText === cr.key,
-            );
-            if (matchedRule) colorKey = matchedRule.key;
-          }
-        }
-        if (!colorKey && explicitBlackHex) {
-          colorKey = matchColorKeyFromFontHex(explicitBlackHex, colorRules, true);
-        }
-        if (!colorKey) {
-          colorKey = saldo !== null && saldo > 0 ? 'available' : 'empty';
-        }
+        const colorKey = resolvedColor.colorKey;
 
         if (!machinesMap.has(link.machineCode)) {
           machinesMap.set(link.machineCode, {
@@ -989,6 +1164,7 @@ export async function parseImportFile(
         }
 
         const noteText = cNote > 0 ? String(row.getCell(cNote).text || '').trim() : '';
+        const rowIndex = parts.length;
         parts.push({
           id: `${kode}_${r}`,
           kode,
@@ -1019,6 +1195,19 @@ export async function parseImportFile(
             : [],
           updatedAt: nowIso,
         });
+
+        colorAuditRows.push({
+          rowIndex,
+          rowNumber: r,
+          kode,
+          namaBarang,
+          columnFontHexes,
+          columnIsWindowBlack: Object.keys(columnIsWindowBlack).length > 0 ? columnIsWindowBlack : undefined,
+          resolvedHex: resolvedColor.resolvedHex,
+          resolvedSourceCol: resolvedColor.resolvedSourceCol,
+          hasMultiColumnColor: resolvedColor.hasMultiColumnColor,
+          colorKey,
+        });
       }
     }
 
@@ -1028,6 +1217,7 @@ export async function parseImportFile(
       machines: Array.from(machinesMap.values()).sort((a, b) =>
         a.code.localeCompare(b.code, 'id', { numeric: true }),
       ),
+      colorAuditRows,
     };
   }
 
@@ -1086,6 +1276,7 @@ export async function parseImportFile(
     }
 
     const parts: SparePart[] = [];
+    const colorAuditRows: ImportColorAuditRow[] = [];
     if (stockName && wb.Sheets[stockName]) {
       const ws = wb.Sheets[stockName];
       const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
@@ -1153,93 +1344,91 @@ export async function parseImportFile(
 
         const kode = normalizeKode(kodeRaw);
         const link = extractMachineCode(kode, section);
-        const namaBarang = String((cNama >= 0 ? row[cNama] : row[offset + 1]) || '').trim();
-        const satuan = String((cSat >= 0 ? row[cSat] : row[offset + 2]) || '').trim();
-        const saldoRaw = String((cSaldo >= 0 ? row[cSaldo] : row[offset + 3]) || '').trim();
-        const lokRaw = String((cLok >= 0 ? row[cLok] : row[offset + 4]) || '').trim();
-        const saldo = parseSaldo(saldoRaw);
-        const { lokasi, relocationNote } = extractRelocationNote(lokRaw);
-
-        // Read font & background colors using exact absolute sheet coordinates (refRange.s.r + r, refRange.s.c + c)
-        // Scan priority columns without short-circuiting on black text!
         const namaCol = cNama >= 0 ? cNama : offset + 1;
         const satCol = cSat >= 0 ? cSat : offset + 2;
         const saldoCol = cSaldo >= 0 ? cSaldo : offset + 3;
         const lokCol = cLok >= 0 ? cLok : offset + 4;
+        const namaBarang = String(row[namaCol] || '').trim();
+        const satuan = String(row[satCol] || '').trim();
+        const saldoRaw = String(row[saldoCol] || '').trim();
+        const lokRaw = String(row[lokCol] || '').trim();
+        const saldo = parseSaldo(saldoRaw);
+        const { lokasi, relocationNote } = extractRelocationNote(lokRaw);
+
+        // STRICT FONT COLOR ONLY using exact absolute sheet coordinates (refRange.s.r + r, refRange.s.c + c)
+        // Never reads background fills and never falls back to saldo > 0!
         const absR = refRange.s.r + r;
-        const candidateCols = Array.from(
-          new Set([offset, namaCol, saldoCol, satCol, lokCol].filter((c) => c >= 0)),
-        );
+        const colIndexMap: Record<OdsColumnKey, number> = {
+          nama: namaCol,
+          kode: offset,
+          satuan: satCol,
+          saldo: saldoCol,
+          lokasi: lokCol,
+        };
+        const colTexts: Record<OdsColumnKey, string> = {
+          nama: namaBarang,
+          kode: kodeRaw,
+          satuan,
+          saldo: saldoRaw,
+          lokasi: lokRaw,
+        };
+        const columnFontHexes: Partial<Record<OdsColumnKey, string>> = {};
+        const columnIsWindowBlack: Partial<Record<OdsColumnKey, boolean>> = {};
 
-        let chromaticFontHex: string | undefined;
-        let explicitBlackHex: string | undefined;
-        let chromaticFillHex: string | undefined;
-
-        for (const cIdx of candidateCols) {
+        for (const colKey of ['nama', 'kode', 'satuan', 'saldo', 'lokasi'] as OdsColumnKey[]) {
+          const cIdx = colIndexMap[colKey];
+          if (cIdx < 0) continue;
           const absC = refRange.s.c + cIdx;
           let cellFontHex: string | undefined;
-          let cellBgHex: string | undefined;
+          let isWindowBlack = false;
 
           if (isOds) {
             const odsC = getOdsCellColors(odsColorMap, stockName, absR, absC);
-            cellFontHex = odsC?.fontHex;
-            cellBgHex = odsC?.bgHex;
+            if (odsC?.fontHex) {
+              cellFontHex = cleanHex6(odsC.fontHex);
+              isWindowBlack = Boolean(odsC.isWindowFontColor);
+            }
           }
 
-          if (!cellFontHex || !cellBgHex) {
+          if (!cellFontHex) {
             const cellAddr = XLSX.utils.encode_cell({ r: absR, c: absC });
             const sheetCell = ws[cellAddr] as
               | {
                   s?: {
-                    font?: { color?: { rgb?: string; theme?: number; tint?: number; indexed?: number; auto?: boolean } };
-                    fgColor?: { rgb?: string; theme?: number; tint?: number; indexed?: number; auto?: boolean };
-                    bgColor?: { rgb?: string; theme?: number; tint?: number; indexed?: number; auto?: boolean };
+                    font?: {
+                      color?: {
+                        rgb?: string;
+                        theme?: number;
+                        tint?: number;
+                        indexed?: number;
+                        auto?: boolean;
+                      };
+                    };
                   };
                 }
               | undefined;
-            if (!cellFontHex) cellFontHex = resolveExcelColorObject(sheetCell?.s?.font?.color);
-            if (!cellBgHex) {
-              cellBgHex =
-                resolveExcelColorObject(sheetCell?.s?.fgColor) ||
-                resolveExcelColorObject(sheetCell?.s?.bgColor);
+            const fontColorObj = sheetCell?.s?.font?.color;
+            if (fontColorObj?.auto) {
+              cellFontHex = '000000';
+              isWindowBlack = true;
+            } else {
+              cellFontHex = resolveExcelColorObject(fontColorObj);
             }
           }
 
-          if (cellFontHex && isChromaticHex(cellFontHex)) {
-            chromaticFontHex = cleanHex6(cellFontHex);
-            break;
-          }
-          if (cellFontHex && !explicitBlackHex && (cIdx === offset || cIdx === namaCol)) {
-            const clean = cleanHex6(cellFontHex);
-            if (clean && hexToHsl(clean).l < 0.85) explicitBlackHex = clean;
-          }
-          if (cellBgHex && !chromaticFillHex && isChromaticHex(cellBgHex) && (cIdx === offset || cIdx === namaCol)) {
-            chromaticFillHex = cleanHex6(cellBgHex);
-          }
+          if (cellFontHex) columnFontHexes[colKey] = cellFontHex;
+          if (isWindowBlack) columnIsWindowBlack[colKey] = true;
         }
 
-        let colorKey =
-          matchColorKeyFromFontHex(chromaticFontHex, colorRules, false) ||
-          matchColorKeyFromHex(chromaticFillHex, colorRules);
-
-        if (!colorKey && cStatus >= 0) {
-          const stText = String(row[cStatus] || '').toLowerCase();
-          if (stText.trim()) {
-            const matchedRule = colorRules.find(
-              (cr) =>
-                (cr.label && stText.includes(cr.label.toLowerCase())) ||
-                stText.includes(cr.name.toLowerCase()) ||
-                stText === cr.key,
-            );
-            if (matchedRule) colorKey = matchedRule.key;
-          }
-        }
-        if (!colorKey && explicitBlackHex) {
-          colorKey = matchColorKeyFromFontHex(explicitBlackHex, colorRules, true);
-        }
-        if (!colorKey) {
-          colorKey = saldo !== null && saldo > 0 ? 'available' : 'empty';
-        }
+        const statusText = cStatus >= 0 ? String(row[cStatus] || '') : '';
+        const resolvedColor = resolveRowFontColor(
+          colTexts,
+          columnFontHexes,
+          columnIsWindowBlack,
+          statusText,
+          colorRules,
+        );
+        const colorKey = resolvedColor.colorKey;
 
         if (!machinesMap.has(link.machineCode)) {
           machinesMap.set(link.machineCode, {
@@ -1258,6 +1447,7 @@ export async function parseImportFile(
         }
 
         const noteText = cNote >= 0 ? String(row[cNote] || '').trim() : '';
+        const rowIndex = parts.length;
         parts.push({
           id: `${kode}_${r}`,
           kode,
@@ -1288,6 +1478,19 @@ export async function parseImportFile(
             : [],
           updatedAt: nowIso,
         });
+
+        colorAuditRows.push({
+          rowIndex,
+          rowNumber: absR + 1,
+          kode,
+          namaBarang,
+          columnFontHexes,
+          columnIsWindowBlack: Object.keys(columnIsWindowBlack).length > 0 ? columnIsWindowBlack : undefined,
+          resolvedHex: resolvedColor.resolvedHex,
+          resolvedSourceCol: resolvedColor.resolvedSourceCol,
+          hasMultiColumnColor: resolvedColor.hasMultiColumnColor,
+          colorKey,
+        });
       }
     }
 
@@ -1297,6 +1500,7 @@ export async function parseImportFile(
       machines: Array.from(machinesMap.values()).sort((a, b) =>
         a.code.localeCompare(b.code, 'id', { numeric: true }),
       ),
+      colorAuditRows: lower.endsWith('.tsv') ? undefined : colorAuditRows,
     };
   }
 
@@ -1360,7 +1564,7 @@ export async function parseImportFile(
       lokasi,
       relocationNote: relocationNote || undefined,
       kategori: section === 'SUBKODE' ? 'Subkode' : 'Sparepart',
-      colorKey: saldo !== null && saldo > 0 ? 'available' : 'empty',
+      colorKey: saldo !== null && saldo > 0 ? 'biru-muda' : 'empty',
       hashtags: [],
       notes: [],
       updatedAt: nowIso,

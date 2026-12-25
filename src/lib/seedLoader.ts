@@ -69,7 +69,7 @@ export async function loadSeedFromCsv(): Promise<ParsedSeedResult> {
       });
     }
 
-    const colorKey = saldo !== null && saldo > 0 ? 'available' : 'empty';
+    const colorKey = saldo !== null && saldo > 0 ? 'biru-muda' : 'empty';
     const id = `${kode || 'ROW'}_${i}`;
 
     parts.push({

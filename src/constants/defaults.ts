@@ -8,35 +8,9 @@ import type {
 } from '../types';
 
 export const SEED_VERSION = 1;
-export const SETTINGS_VERSION = 3;
+export const SETTINGS_VERSION = 4;
 
 export const DEFAULT_COLOR_RULES: ColorRule[] = [
-  {
-    key: 'new',
-    name: 'Hijau',
-    label: 'Stok baru datang',
-    bgLight: '#FFFFFF',
-    textLight: '#15803D',
-    bgDark: '#0F172A',
-    textDark: '#4ADE80',
-    swatchHex: '#16A34A',
-    excelBgHex: 'FFFFFF',
-    excelTextHex: '15803D',
-    isDefault: true,
-  },
-  {
-    key: 'available',
-    name: 'Biru',
-    label: 'Stok masih ada',
-    bgLight: '#FFFFFF',
-    textLight: '#1D4ED8',
-    bgDark: '#0F172A',
-    textDark: '#60A5FA',
-    swatchHex: '#2563EB',
-    excelBgHex: 'FFFFFF',
-    excelTextHex: '1D4ED8',
-    isDefault: true,
-  },
   {
     key: 'empty',
     name: 'Hitam',
@@ -45,9 +19,66 @@ export const DEFAULT_COLOR_RULES: ColorRule[] = [
     textLight: '#0F172A',
     bgDark: '#0F172A',
     textDark: '#E2E8F0',
-    swatchHex: '#0F172A',
+    swatchHex: '#000000',
     excelBgHex: 'FFFFFF',
-    excelTextHex: '0F172A',
+    excelTextHex: '000000',
+    matchHexes: ['000000'],
+    isDefault: true,
+  },
+  {
+    key: 'putih',
+    name: 'Putih',
+    label: '',
+    bgLight: '#FFFFFF',
+    textLight: '#475569',
+    bgDark: '#0F172A',
+    textDark: '#F8FAFC',
+    swatchHex: '#FFFFFF',
+    excelBgHex: '1E293B',
+    excelTextHex: 'FFFFFF',
+    matchHexes: ['FFFFFF'],
+    isDefault: true,
+  },
+  {
+    key: 'biru-muda',
+    name: 'Biru Muda',
+    label: 'Stok masih ada',
+    bgLight: '#FFFFFF',
+    textLight: '#0E7490',
+    bgDark: '#0F172A',
+    textDark: '#67E8F9',
+    swatchHex: '#00FFFF',
+    excelBgHex: 'FFFFFF',
+    excelTextHex: '00FFFF',
+    matchHexes: ['00FFFF', '66FFFF', '23B8DC'],
+    isDefault: true,
+  },
+  {
+    key: 'biru-tua',
+    name: 'Biru Tua',
+    label: '',
+    bgLight: '#FFFFFF',
+    textLight: '#1D4ED8',
+    bgDark: '#0F172A',
+    textDark: '#60A5FA',
+    swatchHex: '#00CCCC',
+    excelBgHex: 'FFFFFF',
+    excelTextHex: '00CCCC',
+    matchHexes: ['00CCCC', '00CCFF', '0070C0', '0000FF', '000080', '1D4ED8'],
+    isDefault: true,
+  },
+  {
+    key: 'new',
+    name: 'Hijau',
+    label: 'Stok baru datang',
+    bgLight: '#FFFFFF',
+    textLight: '#15803D',
+    bgDark: '#0F172A',
+    textDark: '#4ADE80',
+    swatchHex: '#00FF00',
+    excelBgHex: 'FFFFFF',
+    excelTextHex: '00FF00',
+    matchHexes: ['00FF00', '00FF66', '20FF33', '66FF00', '33FF99'],
     isDefault: true,
   },
   {
@@ -58,35 +89,10 @@ export const DEFAULT_COLOR_RULES: ColorRule[] = [
     textLight: '#A16207',
     bgDark: '#0F172A',
     textDark: '#FACC15',
-    swatchHex: '#CA8A04',
+    swatchHex: '#FFFF00',
     excelBgHex: 'FFFFFF',
-    excelTextHex: 'A16207',
-    isDefault: true,
-  },
-  {
-    key: 'red',
-    name: 'Merah',
-    label: '',
-    bgLight: '#FFFFFF',
-    textLight: '#DC2626',
-    bgDark: '#0F172A',
-    textDark: '#F87171',
-    swatchHex: '#DC2626',
-    excelBgHex: 'FFFFFF',
-    excelTextHex: 'DC2626',
-    isDefault: true,
-  },
-  {
-    key: 'purple',
-    name: 'Ungu',
-    label: '',
-    bgLight: '#FFFFFF',
-    textLight: '#7E22CE',
-    bgDark: '#0F172A',
-    textDark: '#C084FC',
-    swatchHex: '#9333EA',
-    excelBgHex: 'FFFFFF',
-    excelTextHex: '7E22CE',
+    excelTextHex: 'FFFF00',
+    matchHexes: ['FFFF00'],
     isDefault: true,
   },
   {
@@ -97,12 +103,143 @@ export const DEFAULT_COLOR_RULES: ColorRule[] = [
     textLight: '#C2410C',
     bgDark: '#0F172A',
     textDark: '#FB923C',
-    swatchHex: '#EA580C',
+    swatchHex: '#FF950E',
     excelBgHex: 'FFFFFF',
-    excelTextHex: 'C2410C',
+    excelTextHex: 'FF950E',
+    matchHexes: ['FF950E'],
+    isDefault: true,
+  },
+  {
+    key: 'red',
+    name: 'Merah',
+    label: '',
+    bgLight: '#FFFFFF',
+    textLight: '#DC2626',
+    bgDark: '#0F172A',
+    textDark: '#F87171',
+    swatchHex: '#FF0000',
+    excelBgHex: 'FFFFFF',
+    excelTextHex: 'FF0000',
+    matchHexes: ['FF0000'],
+    isDefault: true,
+  },
+  {
+    key: 'purple',
+    name: 'Ungu',
+    label: '',
+    bgLight: '#FFFFFF',
+    textLight: '#7E22CE',
+    bgDark: '#0F172A',
+    textDark: '#C084FC',
+    swatchHex: '#800080',
+    excelBgHex: 'FFFFFF',
+    excelTextHex: '800080',
+    matchHexes: ['800080', 'FF00FF'],
     isDefault: true,
   },
 ];
+
+export function normalizeHex6(raw: string | undefined | null): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.trim().replace(/^#/, '').toUpperCase();
+  if (/^[0-9A-F]{6}$/.test(cleaned)) return cleaned;
+  if (/^[0-9A-F]{3}$/.test(cleaned)) {
+    return cleaned
+      .split('')
+      .map((ch) => ch + ch)
+      .join('');
+  }
+  return undefined;
+}
+
+function getRelativeLuminance(hex: string | undefined): number {
+  const clean = normalizeHex6(hex);
+  if (!clean) return 0.5;
+  const r = Number.parseInt(clean.slice(0, 2), 16) / 255;
+  const g = Number.parseInt(clean.slice(2, 4), 16) / 255;
+  const b = Number.parseInt(clean.slice(4, 6), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  return (max + min) / 2;
+}
+
+/** True when a swatch hex is so bright (e.g. #FFFFFF) it needs a dark backing (#1E293B) on light UI */
+export function isLightSwatch(hex: string | undefined): boolean {
+  return getRelativeLuminance(hex) >= 0.85;
+}
+
+/** Ensures rule label/row text stays legible on both light and dark UI surfaces (especially Putih) */
+export function getAdaptiveRuleTextColor(rule: ColorRule, isDark: boolean): string {
+  const candidate = isDark ? rule.textDark : rule.textLight;
+  const lum = getRelativeLuminance(candidate);
+  if (!isDark && lum >= 0.82) return '#334155';
+  if (isDark && lum <= 0.18) return '#E2E8F0';
+  return candidate;
+}
+
+/**
+ * Migrate v1/v2/v3 color rules into v4 without losing user-edited labels/names/custom rules.
+ * Splits legacy `available` (Biru) into `biru-muda` + `biru-tua`, adds `putih`,
+ * and fills missing calibrated `matchHexes`.
+ */
+export function migrateColorRules(saved: ColorRule[] | undefined): ColorRule[] {
+  if (!Array.isArray(saved) || saved.length === 0) {
+    return DEFAULT_COLOR_RULES.map((r) => ({ ...r, matchHexes: [...(r.matchHexes || [])] }));
+  }
+
+  const savedByKey = new Map(saved.map((r) => [r.key, r]));
+  const legacyAvailable = savedByKey.get('available');
+  const defaultKeys = new Set(DEFAULT_COLOR_RULES.map((r) => r.key));
+  const merged: ColorRule[] = [];
+
+  for (const def of DEFAULT_COLOR_RULES) {
+    const existing = savedByKey.get(def.key);
+    if (existing) {
+      const normalizedHexes = Array.from(
+        new Set(
+          (Array.isArray(existing.matchHexes) && existing.matchHexes.length > 0
+            ? existing.matchHexes
+            : def.matchHexes || []
+          )
+            .map((h) => normalizeHex6(h))
+            .filter((h): h is string => Boolean(h)),
+        ),
+      );
+      merged.push({
+        ...def,
+        ...existing,
+        matchHexes: normalizedHexes,
+        isDefault: true,
+      });
+    } else if (def.key === 'biru-muda' && legacyAvailable) {
+      merged.push({
+        ...def,
+        label: legacyAvailable.label || def.label,
+        matchHexes: [...(def.matchHexes || [])],
+      });
+    } else {
+      merged.push({
+        ...def,
+        matchHexes: [...(def.matchHexes || [])],
+      });
+    }
+  }
+
+  // Preserve any custom user-created rules (excluding legacy 'available' which was split)
+  for (const r of saved) {
+    if (defaultKeys.has(r.key) || r.key === 'available') continue;
+    merged.push({
+      ...r,
+      matchHexes: Array.isArray(r.matchHexes)
+        ? Array.from(
+            new Set(r.matchHexes.map((h) => normalizeHex6(h)).filter((h): h is string => Boolean(h))),
+          )
+        : [],
+    });
+  }
+
+  return merged;
+}
 
 /**
  * Default warehouse grid layout matching real rack prefixes in the attached CSV

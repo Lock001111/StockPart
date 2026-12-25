@@ -20,6 +20,7 @@ import {
   DEFAULT_SEARCH_SYNONYMS,
   DEFAULT_SETTINGS,
   EMPTY_COLUMN_FILTERS,
+  migrateColorRules,
   SEED_VERSION,
   SETTINGS_VERSION,
 } from './constants/defaults';
@@ -148,10 +149,10 @@ function loadSavedSettings(): AppSettings {
     const nextSettings: AppSettings = {
       ...DEFAULT_SETTINGS,
       ...parsed,
-      // Upgrade v1 background-heavy color rules to clean source-matched font colors
+      // Migrate color rules to v4 (splits Biru -> Biru Muda/Biru Tua, adds Putih) while preserving user edits
       colorRules:
-        !needsV2Migration && Array.isArray(parsed.colorRules) && parsed.colorRules.length > 0
-          ? parsed.colorRules
+        Array.isArray(parsed.colorRules) && parsed.colorRules.length > 0
+          ? migrateColorRules(parsed.colorRules)
           : DEFAULT_SETTINGS.colorRules,
       warehouseLayout: parsed.warehouseLayout?.zones?.length
         ? parsed.warehouseLayout
@@ -476,6 +477,7 @@ export default function App() {
                 : p.kategori === 'Subkode'
                   ? 'SUBKODE'
                   : p.kategori;
+            const nextColorKey = p.colorKey === 'available' ? 'biru-muda' : p.colorKey;
             if (link.isLetterPrefixed && p.machineCode !== link.machineCode) {
               needsMigration = true;
               return {
@@ -483,11 +485,12 @@ export default function App() {
                 machineCode: link.machineCode,
                 isLetterPrefixed: true,
                 kategori: nextCat,
+                colorKey: nextColorKey,
               };
             }
-            if (nextCat !== p.kategori) {
+            if (nextCat !== p.kategori || nextColorKey !== p.colorKey) {
               needsMigration = true;
-              return { ...p, kategori: nextCat };
+              return { ...p, kategori: nextCat, colorKey: nextColorKey };
             }
             return p;
           });
@@ -1509,9 +1512,11 @@ export default function App() {
         dimensionRefs={dimensionRefs}
         partOverrides={partOverrides}
         colorRules={settings.colorRules}
+        isDark={isDark}
         lastUpdatedAt={meta.lastBulkUpdateAt}
         onClose={() => setIoModalOpen(false)}
         onCommitImport={handleCommitImport}
+        onUpdateColorRules={(nextRules) => handleUpdateSettings({ colorRules: nextRules })}
       />
 
       {/* Local Offline P2P WebRTC Sync Modal */}

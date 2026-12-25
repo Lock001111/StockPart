@@ -1,20 +1,29 @@
 import { inflateRaw } from 'pako';
 
 export interface OdsCellColors {
+  /** Normalized 6-char uppercase RGB hex without '#', e.g. '00FF00', '000000', 'FFFFFF' */
   fontHex?: string;
-  bgHex?: string;
-  /** True if an inline text node (<text:p>, <text:span>, <text:a>) specifies a color */
-  inlineFontHex?: string;
+  /** True when style explicitly set style:use-window-font-color="true" (automatic black) */
+  isWindowFontColor?: boolean;
+  /** True when resolved from inline text (<text:p>, <text:span>, <text:a>) rather than cell style */
+  isInline?: boolean;
 }
 
 interface RawOdsStyle {
   parent?: string;
   fontHex?: string;
-  bgHex?: string;
+  isWindowFontColor?: boolean;
+  dataStyleName?: string;
+}
+
+interface RawDataStyle {
+  fontHex?: string;
 }
 
 const MAX_REPEATED_ROWS = 50000;
 const MAX_REPEATED_COLS = 120;
+
+const sheetAliasWeakMap = new WeakMap<Map<string, OdsCellColors>, Map<string, string>>();
 
 function readUint16LE(view: DataView, offset: number): number {
   return view.getUint16(offset, true);
@@ -121,21 +130,6 @@ function normalizeHex(raw: string | null | undefined): string | undefined {
   return undefined;
 }
 
-/** Quick check whether a 6-char hex color is visibly chromatic (not pure black/gray/white) */
-function isChromaticHex(hex: string | undefined): boolean {
-  if (!hex || hex.length !== 6) return false;
-  const r = (Number.parseInt(hex.slice(0, 2), 16) || 0) / 255;
-  const g = (Number.parseInt(hex.slice(2, 4), 16) || 0) / 255;
-  const b = (Number.parseInt(hex.slice(4, 6), 16) || 0) / 255;
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const l = (max + min) / 2;
-  const d = max - min;
-  if (d < 0.04 || l <= 0.04 || l >= 0.96) return false;
-  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-  return s >= 0.14;
-}
-
 function localTag(el: Element): string {
   if (el.localName) return el.localName;
   const idx = el.tagName.indexOf(':');
@@ -145,7 +139,11 @@ function localTag(el: Element): string {
 function getAttr(el: Element, localName: string): string | null {
   for (let i = 0; i < el.attributes.length; i++) {
     const attr = el.attributes[i];
-    if (attr.localName === localName || attr.name === localName || attr.name.endsWith(`:${localName}`)) {
+    if (
+      attr.localName === localName ||
+      attr.name === localName ||
+      attr.name.endsWith(`:${localName}`)
+    ) {
       return attr.value;
     }
   }
@@ -160,48 +158,104 @@ function findChildByLocalName(parent: Element, name: string): Element | null {
   return null;
 }
 
+const DATA_STYLE_TAGS = new Set([
+  'number-style',
+  'text-style',
+  'currency-style',
+  'percentage-style',
+  'date-style',
+]);
+
+function isAnnotationTag(tag: string): boolean {
+  return tag === 'annotation' || tag === 'annotation-end';
+}
+
+/**
+ * Parse a `<style:style>` or `<style:default-style>` entry.
+ * STRICT FONT COLOR ONLY:
+ * - Reads `<style:text-properties>` (`style:use-window-font-color`, `fo:color`).
+ * - Ignores ALL `<style:table-cell-properties>` backgrounds and `<style:graphic-properties>`.
+ * - Records `style:data-style-name` so number/text data-style `fo:color` can apply as fallback.
+ */
 function parseStyleEntry(el: Element): RawOdsStyle {
   const parent = getAttr(el, 'parent-style-name') || undefined;
+  const dataStyleName = getAttr(el, 'data-style-name') || undefined;
   const textProps = findChildByLocalName(el, 'text-properties');
-  const cellProps = findChildByLocalName(el, 'table-cell-properties');
 
   let fontHex: string | undefined;
+  let isWindowFontColor: boolean | undefined;
+
   if (textProps) {
     const useWindow = (getAttr(textProps, 'use-window-font-color') || '').toLowerCase() === 'true';
-    if (!useWindow) {
-      fontHex = normalizeHex(getAttr(textProps, 'color'));
+    if (useWindow) {
+      fontHex = '000000';
+      isWindowFontColor = true;
+    } else {
+      const explicit = normalizeHex(getAttr(textProps, 'color'));
+      if (explicit) {
+        fontHex = explicit;
+        isWindowFontColor = false;
+      }
     }
   }
-  const bgHex = cellProps ? normalizeHex(getAttr(cellProps, 'background-color')) : undefined;
-  return { parent, fontHex, bgHex };
+
+  return { parent, fontHex, isWindowFontColor, dataStyleName };
 }
 
 function parseStylesFromDoc(
   doc: Document,
   targetMap: Map<string, RawOdsStyle>,
-  fallbackMap?: Map<string, RawOdsStyle>,
+  dataStyleMap: Map<string, RawDataStyle>,
 ): void {
   const nodes = doc.getElementsByTagName('*');
   for (let i = 0; i < nodes.length; i++) {
     const el = nodes[i];
     const tag = localTag(el);
+
+    if (DATA_STYLE_TAGS.has(tag)) {
+      const name = getAttr(el, 'name');
+      if (!name) continue;
+      // Direct <style:text-properties> only (ignore conditional <style:map> branches)
+      const textProps = findChildByLocalName(el, 'text-properties');
+      if (textProps) {
+        const useWindow =
+          (getAttr(textProps, 'use-window-font-color') || '').toLowerCase() === 'true';
+        if (useWindow) {
+          dataStyleMap.set(name, { fontHex: '000000' });
+        } else {
+          const hex = normalizeHex(getAttr(textProps, 'color'));
+          if (hex) dataStyleMap.set(name, { fontHex: hex });
+        }
+      }
+      continue;
+    }
+
     if (tag !== 'style' && tag !== 'default-style') continue;
     const family = (getAttr(el, 'family') || '').toLowerCase();
     const name = tag === 'default-style' ? `__default__:${family}` : getAttr(el, 'name');
     if (!name) continue;
+
     const parsed = parseStyleEntry(el);
-    if (parsed.parent || parsed.fontHex || parsed.bgHex) {
-      // Key by family + name to prevent collisions between text/paragraph/cell styles,
-      // plus bare name as fallback.
-      if (family && tag === 'style') {
-        targetMap.set(`${family}::${name}`, parsed);
-      }
-      if (!targetMap.has(name) || parsed.fontHex || parsed.bgHex) {
-        targetMap.set(name, parsed);
-      }
-      if (fallbackMap && !fallbackMap.has(name)) {
-        fallbackMap.set(name, parsed);
-      }
+    const hasUsefulInfo =
+      Boolean(parsed.parent) ||
+      Boolean(parsed.fontHex) ||
+      parsed.isWindowFontColor !== undefined ||
+      Boolean(parsed.dataStyleName);
+
+    if (!hasUsefulInfo) continue;
+
+    if (family && tag === 'style') {
+      targetMap.set(`${family}::${name}`, parsed);
+    }
+    if (tag === 'default-style') {
+      targetMap.set(name, parsed);
+    } else if (
+      !targetMap.has(name) ||
+      parsed.fontHex ||
+      parsed.isWindowFontColor !== undefined ||
+      parsed.dataStyleName
+    ) {
+      targetMap.set(name, parsed);
     }
   }
 }
@@ -211,17 +265,23 @@ function resolveStyle(
   preferredFamily: string,
   autoStyles: Map<string, RawOdsStyle>,
   commonStyles: Map<string, RawOdsStyle>,
-  cache: Map<string, OdsCellColors>,
+  autoDataStyles: Map<string, RawDataStyle>,
+  commonDataStyles: Map<string, RawDataStyle>,
+  cache: Map<string, OdsCellColors | null>,
 ): OdsCellColors | undefined {
   if (!styleName) return undefined;
   const cacheKey = `${preferredFamily}::${styleName}`;
-  if (cache.has(cacheKey)) return cache.get(cacheKey);
+  if (cache.has(cacheKey)) {
+    const cached = cache.get(cacheKey);
+    return cached || undefined;
+  }
 
   const visited = new Set<string>();
   let cur: string | undefined = styleName;
   let isFirst = true;
-  let fontHex: string | undefined;
-  let bgHex: string | undefined;
+  let resolvedFontHex: string | undefined;
+  let resolvedIsWindow: boolean | undefined;
+  let resolvedDataStyleName: string | undefined;
 
   while (cur && !visited.has(cur)) {
     visited.add(cur);
@@ -234,43 +294,175 @@ function resolveStyle(
       autoStyles.get(curKey);
     isFirst = false;
     if (!s) break;
-    if (!fontHex && s.fontHex) fontHex = s.fontHex;
-    if (!bgHex && s.bgHex) bgHex = s.bgHex;
-    if (fontHex && bgHex) break;
+
+    if (resolvedFontHex === undefined) {
+      if (s.isWindowFontColor === true) {
+        // Explicit use-window-font-color="true" on child overrides parent chromatic font color!
+        resolvedFontHex = '000000';
+        resolvedIsWindow = true;
+        break;
+      }
+      if (s.fontHex) {
+        resolvedFontHex = s.fontHex;
+        resolvedIsWindow = false;
+        break;
+      }
+    }
+    if (!resolvedDataStyleName && s.dataStyleName) {
+      resolvedDataStyleName = s.dataStyleName;
+    }
     cur = s.parent;
   }
 
-  if (!fontHex && !bgHex) return undefined;
-  const resolved: OdsCellColors = { fontHex, bgHex };
+  // Fallback to linked data-style color (if cell style itself didn't define a font color)
+  if (resolvedFontHex === undefined && resolvedDataStyleName) {
+    const ds =
+      autoDataStyles.get(resolvedDataStyleName) || commonDataStyles.get(resolvedDataStyleName);
+    if (ds?.fontHex) {
+      resolvedFontHex = ds.fontHex;
+      resolvedIsWindow = false;
+    }
+  }
+
+  // Fallback to family default style (e.g. __default__:table-cell / paragraph / text)
+  if (resolvedFontHex === undefined && preferredFamily) {
+    const defKey = `__default__:${preferredFamily}`;
+    const defStyle = autoStyles.get(defKey) || commonStyles.get(defKey);
+    if (defStyle) {
+      if (defStyle.isWindowFontColor === true) {
+        resolvedFontHex = '000000';
+        resolvedIsWindow = true;
+      } else if (defStyle.fontHex) {
+        resolvedFontHex = defStyle.fontHex;
+        resolvedIsWindow = false;
+      }
+    }
+  }
+
+  if (resolvedFontHex === undefined) {
+    cache.set(cacheKey, null);
+    return undefined;
+  }
+
+  const resolved: OdsCellColors = {
+    fontHex: resolvedFontHex,
+    isWindowFontColor: Boolean(resolvedIsWindow),
+  };
   cache.set(cacheKey, resolved);
   return resolved;
 }
 
 /**
- * Inspect inline text nodes (<text:p>, <text:span>, <text:a>) inside a cell.
- * Prefers a chromatic (non-black/non-white) color over black/neutral text.
+ * Recursively check whether a cell contains visible text, skipping
+ * `<office:annotation>` and `<office:annotation-end>` subtrees completely.
  */
-function findInlineFontHex(
+function hasVisibleTextNode(node: Node): boolean {
+  if (node.nodeType === 3 /* TEXT_NODE */ || node.nodeType === 4 /* CDATA_SECTION_NODE */) {
+    return (node.nodeValue || '').trim().length > 0;
+  }
+  if (node.nodeType !== 1 /* ELEMENT_NODE */) return false;
+  const el = node as Element;
+  const tag = localTag(el);
+  if (isAnnotationTag(tag)) return false;
+  for (let i = 0; i < el.childNodes.length; i++) {
+    if (hasVisibleTextNode(el.childNodes[i])) return true;
+  }
+  return false;
+}
+
+/**
+ * Walk `<text:p>`, `<text:span>`, `<text:a>` inside a cell (skipping `<office:annotation>`
+ * subtrees) and accumulate non-whitespace character counts per effective font color.
+ * Returns the dominant inline font color (tie-break: first seen).
+ */
+function findDominantInlineFont(
   cell: Element,
+  cellBaseColor: OdsCellColors | undefined,
   autoStyles: Map<string, RawOdsStyle>,
   commonStyles: Map<string, RawOdsStyle>,
-  cache: Map<string, OdsCellColors>,
-): string | undefined {
-  let firstAny: string | undefined;
-  const descendants = cell.getElementsByTagName('*');
-  for (let i = 0; i < descendants.length; i++) {
-    const node = descendants[i];
-    const tag = localTag(node);
-    if (tag !== 'span' && tag !== 'p' && tag !== 'a') continue;
-    const styleName = getAttr(node, 'style-name');
-    if (!styleName) continue;
-    const family = tag === 'p' ? 'paragraph' : 'text';
-    const colors = resolveStyle(styleName, family, autoStyles, commonStyles, cache);
-    if (!colors?.fontHex) continue;
-    if (isChromaticHex(colors.fontHex)) return colors.fontHex;
-    if (!firstAny) firstAny = colors.fontHex;
+  autoDataStyles: Map<string, RawDataStyle>,
+  commonDataStyles: Map<string, RawDataStyle>,
+  cache: Map<string, OdsCellColors | null>,
+): OdsCellColors | undefined {
+  const weights = new Map<string, { count: number; order: number; color: OdsCellColors }>();
+  let orderSeq = 0;
+  let sawAnyInlineStyle = false;
+
+  const addWeight = (color: OdsCellColors | undefined, text: string, isFromInline: boolean) => {
+    const trimmedLen = text.replace(/\s+/g, '').length;
+    if (trimmedLen === 0 || !color?.fontHex) return;
+    const key = `${color.fontHex}|${color.isWindowFontColor ? 'w' : 'e'}`;
+    const existing = weights.get(key);
+    if (existing) {
+      existing.count += trimmedLen;
+      if (isFromInline) existing.color.isInline = true;
+    } else {
+      weights.set(key, {
+        count: trimmedLen,
+        order: orderSeq++,
+        color: {
+          fontHex: color.fontHex,
+          isWindowFontColor: Boolean(color.isWindowFontColor),
+          isInline: isFromInline,
+        },
+      });
+    }
+  };
+
+  const walk = (node: Node, inheritedColor: OdsCellColors | undefined, inheritedFromInline: boolean) => {
+    if (node.nodeType === 3 || node.nodeType === 4) {
+      if (inheritedFromInline && inheritedColor) {
+        addWeight(inheritedColor, node.nodeValue || '', true);
+      }
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node as Element;
+    const tag = localTag(el);
+    if (isAnnotationTag(tag)) return;
+
+    let nextColor = inheritedColor;
+    let nextFromInline = inheritedFromInline;
+
+    if (tag === 'p' || tag === 'span' || tag === 'a') {
+      const styleName = getAttr(el, 'style-name');
+      if (styleName) {
+        const family = tag === 'p' ? 'paragraph' : 'text';
+        const resolved = resolveStyle(
+          styleName,
+          family,
+          autoStyles,
+          commonStyles,
+          autoDataStyles,
+          commonDataStyles,
+          cache,
+        );
+        if (resolved?.fontHex) {
+          nextColor = resolved;
+          nextFromInline = true;
+          sawAnyInlineStyle = true;
+        }
+      }
+    }
+
+    for (let i = 0; i < el.childNodes.length; i++) {
+      walk(el.childNodes[i], nextColor, nextFromInline);
+    }
+  };
+
+  for (let i = 0; i < cell.childNodes.length; i++) {
+    walk(cell.childNodes[i], cellBaseColor, false);
   }
-  return firstAny;
+
+  if (!sawAnyInlineStyle || weights.size === 0) return undefined;
+
+  let best: { count: number; order: number; color: OdsCellColors } | undefined;
+  for (const entry of weights.values()) {
+    if (!best || entry.count > best.count || (entry.count === best.count && entry.order < best.order)) {
+      best = entry;
+    }
+  }
+  return best?.color;
 }
 
 interface ParsedOdsRowContext {
@@ -298,13 +490,26 @@ function collectOdsColumns(parent: Element, colDefaultStyles: (string | null)[])
   }
 }
 
+function pickInheritedFont(
+  explicitRes: OdsCellColors | undefined,
+  rowRes: OdsCellColors | undefined,
+  colRes: OdsCellColors | undefined,
+): OdsCellColors | undefined {
+  if (explicitRes?.fontHex) return explicitRes;
+  if (rowRes?.fontHex) return rowRes;
+  if (colRes?.fontHex) return colRes;
+  return undefined;
+}
+
 function collectOdsRows(
   parent: Element,
   sheetName: string,
   ctx: ParsedOdsRowContext,
   autoStyles: Map<string, RawOdsStyle>,
   commonStyles: Map<string, RawOdsStyle>,
-  styleCache: Map<string, OdsCellColors>,
+  autoDataStyles: Map<string, RawDataStyle>,
+  commonDataStyles: Map<string, RawDataStyle>,
+  styleCache: Map<string, OdsCellColors | null>,
   cellColors: Map<string, OdsCellColors>,
 ): void {
   for (let i = 0; i < parent.children.length; i++) {
@@ -314,7 +519,17 @@ function collectOdsRows(
 
     // Traverse wrapper elements so rowIdx stays 100% aligned with SheetJS!
     if (tag === 'table-header-rows' || tag === 'table-row-group' || tag === 'table-rows') {
-      collectOdsRows(child, sheetName, ctx, autoStyles, commonStyles, styleCache, cellColors);
+      collectOdsRows(
+        child,
+        sheetName,
+        ctx,
+        autoStyles,
+        commonStyles,
+        autoDataStyles,
+        commonDataStyles,
+        styleCache,
+        cellColors,
+      );
       continue;
     }
 
@@ -322,7 +537,15 @@ function collectOdsRows(
 
     const rowRepeatRaw = Number.parseInt(getAttr(child, 'number-rows-repeated') || '1', 10) || 1;
     const rowDefaultStyle = getAttr(child, 'default-cell-style-name');
-    const rowResolved = resolveStyle(rowDefaultStyle, 'table-cell', autoStyles, commonStyles, styleCache);
+    const rowResolved = resolveStyle(
+      rowDefaultStyle,
+      'table-cell',
+      autoStyles,
+      commonStyles,
+      autoDataStyles,
+      commonDataStyles,
+      styleCache,
+    );
 
     const hasStyledOrContentChild = child.children.length > 0 && rowRepeatRaw < 1000;
     const rowRepeat = hasStyledOrContentChild
@@ -334,7 +557,7 @@ function collectOdsRows(
       continue;
     }
 
-    const rowCells: { colStart: number; colRepeat: number; colors: OdsCellColors }[] = [];
+    const rowCells: { colStart: number; colors: OdsCellColors }[] = [];
     let colIdx = 0;
 
     for (let c = 0; c < child.children.length; c++) {
@@ -345,36 +568,54 @@ function collectOdsRows(
       if (!isNormalCell && !isCoveredCell) continue;
 
       const colRepeatRaw = Number.parseInt(getAttr(cell, 'number-columns-repeated') || '1', 10) || 1;
-      const hasText = (cell.textContent || '').trim().length > 0;
+      const hasText = isNormalCell && hasVisibleTextNode(cell);
 
       if (isNormalCell && (hasText || colRepeatRaw <= MAX_REPEATED_COLS)) {
         const explicitStyle = getAttr(cell, 'style-name');
-        const expRes = resolveStyle(explicitStyle, 'table-cell', autoStyles, commonStyles, styleCache);
-        const inlineFontHex =
-          hasText && !isChromaticHex(expRes?.fontHex || rowResolved?.fontHex)
-            ? findInlineFontHex(cell, autoStyles, commonStyles, styleCache)
-            : undefined;
+        const expRes = resolveStyle(
+          explicitStyle,
+          'table-cell',
+          autoStyles,
+          commonStyles,
+          autoDataStyles,
+          commonDataStyles,
+          styleCache,
+        );
+
         const repeatLimit = hasText
           ? Math.min(colRepeatRaw, MAX_REPEATED_COLS)
           : Math.min(colRepeatRaw, 50);
 
         for (let cc = 0; cc < repeatLimit; cc++) {
           const colStyle = ctx.colDefaultStyles[colIdx + cc] || null;
-          const colRes = resolveStyle(colStyle, 'table-cell', autoStyles, commonStyles, styleCache);
+          const colRes = resolveStyle(
+            colStyle,
+            'table-cell',
+            autoStyles,
+            commonStyles,
+            autoDataStyles,
+            commonDataStyles,
+            styleCache,
+          );
 
-          // Inherit each property individually: explicit cell -> row default -> column default
-          const cellFontHex = expRes?.fontHex || rowResolved?.fontHex || colRes?.fontHex;
-          const bgHex = expRes?.bgHex || rowResolved?.bgHex || colRes?.bgHex;
+          const baseColor = pickInheritedFont(expRes, rowResolved, colRes);
+          const inlineDominant = hasText
+            ? findDominantInlineFont(
+                cell,
+                baseColor,
+                autoStyles,
+                commonStyles,
+                autoDataStyles,
+                commonDataStyles,
+                styleCache,
+              )
+            : undefined;
 
-          const finalFontHex = isChromaticHex(inlineFontHex)
-            ? inlineFontHex
-            : cellFontHex || inlineFontHex;
-
-          if (finalFontHex || bgHex) {
+          const finalColor = inlineDominant || baseColor;
+          if (finalColor?.fontHex) {
             rowCells.push({
               colStart: colIdx + cc,
-              colRepeat: 1,
-              colors: { fontHex: finalFontHex, bgHex, inlineFontHex },
+              colors: finalColor,
             });
           }
         }
@@ -389,9 +630,7 @@ function collectOdsRows(
         const targetRow = ctx.rowIdx + rr;
         if (targetRow >= MAX_REPEATED_ROWS) break;
         for (const entry of rowCells) {
-          for (let cc = 0; cc < entry.colRepeat; cc++) {
-            cellColors.set(`${sheetName}::${targetRow}:${entry.colStart + cc}`, entry.colors);
-          }
+          cellColors.set(`${sheetName}::${targetRow}:${entry.colStart}`, entry.colors);
         }
       }
     }
@@ -401,11 +640,15 @@ function collectOdsRows(
 }
 
 /**
- * Extract font and background colors directly from an .ods archive's
- * styles.xml and content.xml, keyed by `${sheetName}::${row0}:${col0}`.
+ * Extract font colors ONLY directly from an .ods archive's styles.xml and content.xml,
+ * keyed by `${sheetName}::${row0}:${col0}`.
+ * Background fills, graphic properties, and <office:annotation> comments are ignored.
  */
 export function parseOdsColorMap(buffer: ArrayBuffer): Map<string, OdsCellColors> {
   const cellColors = new Map<string, OdsCellColors>();
+  const aliases = new Map<string, string>();
+  sheetAliasWeakMap.set(cellColors, aliases);
+
   try {
     const entries = extractZipTextEntries(buffer, ['styles.xml', 'content.xml']);
     const contentXml = entries.get('content.xml');
@@ -414,17 +657,19 @@ export function parseOdsColorMap(buffer: ArrayBuffer): Map<string, OdsCellColors
     const parser = new DOMParser();
     const commonStyles = new Map<string, RawOdsStyle>();
     const autoStyles = new Map<string, RawOdsStyle>();
+    const commonDataStyles = new Map<string, RawDataStyle>();
+    const autoDataStyles = new Map<string, RawDataStyle>();
 
     const stylesXml = entries.get('styles.xml');
     if (stylesXml) {
       const stylesDoc = parser.parseFromString(stylesXml, 'application/xml');
-      parseStylesFromDoc(stylesDoc, commonStyles);
+      parseStylesFromDoc(stylesDoc, commonStyles, commonDataStyles);
     }
 
     const contentDoc = parser.parseFromString(contentXml, 'application/xml');
-    parseStylesFromDoc(contentDoc, autoStyles);
+    parseStylesFromDoc(contentDoc, autoStyles, autoDataStyles);
 
-    const styleCache = new Map<string, OdsCellColors>();
+    const styleCache = new Map<string, OdsCellColors | null>();
     const allNodes = contentDoc.getElementsByTagName('*');
 
     for (let t = 0; t < allNodes.length; t++) {
@@ -435,12 +680,21 @@ export function parseOdsColorMap(buffer: ArrayBuffer): Map<string, OdsCellColors
 
       const ctx: ParsedOdsRowContext = { colDefaultStyles: [], rowIdx: 0 };
       collectOdsColumns(tableEl, ctx.colDefaultStyles);
-      collectOdsRows(tableEl, rawName, ctx, autoStyles, commonStyles, styleCache, cellColors);
-      // Store trimmed lowercase alias key only if name has surrounding whitespace/mixed case
+      collectOdsRows(
+        tableEl,
+        rawName,
+        ctx,
+        autoStyles,
+        commonStyles,
+        autoDataStyles,
+        commonDataStyles,
+        styleCache,
+        cellColors,
+      );
+
       const normName = rawName.trim().toLowerCase();
       if (normName && normName !== rawName) {
-        // Sheet lookups can check fallback in getOdsCellColors
-        cellColors.set(`__alias__::${normName}`, { fontHex: rawName });
+        aliases.set(normName, rawName);
       }
     }
   } catch {
@@ -458,7 +712,7 @@ export function getOdsCellColors(
   if (!map) return undefined;
   const direct = map.get(`${sheetName}::${row0}:${col0}`);
   if (direct) return direct;
-  const alias = map.get(`__alias__::${sheetName.trim().toLowerCase()}`)?.fontHex;
+  const alias = sheetAliasWeakMap.get(map)?.get(sheetName.trim().toLowerCase());
   if (alias) return map.get(`${alias}::${row0}:${col0}`);
   return undefined;
 }
