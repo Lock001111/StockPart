@@ -8,7 +8,7 @@ import type {
 } from '../types';
 
 export const SEED_VERSION = 1;
-export const SETTINGS_VERSION = 4;
+export const SETTINGS_VERSION = 5;
 
 export const DEFAULT_COLOR_RULES: ColorRule[] = [
   {
@@ -548,7 +548,15 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
     name: 'Bearing (Bola Radial)',
     category: 'mechanical',
     template: 'bearing',
-    keywords: ['bearing', 'laher', 'ball bearing'],
+    keywords: [
+      'bearing',
+      'laher',
+      'ball bearing',
+      'needle bearing',
+      'thrust bearing',
+      'roller bearing',
+      'tapered bearing',
+    ],
     params: [
       { key: 'ID', label: 'Bore / Diameter Dalam (d)', shortLabel: 'ID', unit: 'mm', role: 'id', inputType: 'number', required: true },
       { key: 'OD', label: 'Diameter Luar (D)', shortLabel: 'OD', unit: 'mm', role: 'od', inputType: 'number', required: true },
@@ -740,4 +748,22 @@ export function syncDimensionKeywordsWithSynonyms(
   });
 
   return changedAny ? next : dimensionTypes;
+}
+
+/**
+ * Ensure the part type's own display name (normalized) is always included in searchable keywords
+ * alongside any custom comma-separated aliases entered by the user.
+ */
+export function buildKeywordsWithPartName(name: string, rawKeywords: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (val: string) => {
+    const clean = val.trim().toLowerCase();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+  push(name);
+  for (const kw of rawKeywords) push(kw);
+  return out;
 }

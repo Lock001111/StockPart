@@ -25,7 +25,9 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { STANDARD_BEARING_REFS } from '../constants/bearingCatalog';
 import {
+  buildKeywordsWithPartName,
   DEFAULT_COLOR_RULES,
   formatTimestampId,
   isLightSwatch,
@@ -109,6 +111,7 @@ interface SettingsViewProps {
   onSaveRef: (ref: SavedDimensionRef) => Promise<void> | void;
   onDeleteRef: (id: string) => Promise<void> | void;
   onClearRefs: () => Promise<void> | void;
+  onLoadBearingCatalog?: () => Promise<void> | void;
   onClearActivityLogs: () => Promise<void>;
   onOverlayChange?: (id: string, closer: (() => void) | null) => void;
 }
@@ -152,6 +155,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSaveRef,
   onDeleteRef,
   onClearRefs,
+  onLoadBearingCatalog,
   onClearActivityLogs,
   onOverlayChange,
 }) => {
@@ -512,17 +516,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const name = newTypeName.trim();
     if (!name) return;
     const id = `dim_${Date.now()}`;
-    const kwList = newTypeKeywords
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
+    const kwList = buildKeywordsWithPartName(
+      name,
+      newTypeKeywords
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    );
     const isElec = newTypeCategory === 'electrical';
     const newType: PartDimensionType = {
       id,
       name,
       category: newTypeCategory,
       template: isElec ? 'electrical' : newTypeTemplate,
-      keywords: kwList.length > 0 ? kwList : [name.toLowerCase()],
+      keywords: kwList,
       params: isElec
         ? [
             { key: 'SPEC1', label: 'Spesifikasi Utama', shortLabel: 'Utama', unit: '', role: 'spec', inputType: 'text', placeholder: 'cth: 2.2 kW / 16A / NPN', required: true },
@@ -1558,43 +1565,62 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         Kelola referensi ukuran & spesifikasi yang disimpan offline dari menu Dimensi maupun input manual. Data ini tetap tersedia tanpa koneksi internet.
                       </p>
                     </div>
-                    {savedRefs.length > 0 && (
-                      <div className="flex items-center gap-2">
-                        {confirmClearRefs ? (
-                          <>
-                            <span className="text-[11px] text-red-600 dark:text-red-400">
-                              Hapus semua {savedRefs.length} arsip?
-                            </span>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await onClearRefs();
-                                setConfirmClearRefs(false);
-                              }}
-                              className="h-8 rounded bg-red-600 px-2.5 text-[11px] font-medium text-white hover:bg-red-700 cursor-pointer"
-                            >
-                              Ya, Hapus Semua
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmClearRefs(false)}
-                              className="h-8 rounded border border-slate-300 px-2.5 text-[11px] text-slate-700 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
-                            >
-                              Batal
-                            </button>
-                          </>
-                        ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onLoadBearingCatalog && (() => {
+                        const existingIds = new Set(savedRefs.map((r) => r.id));
+                        const missingCount = STANDARD_BEARING_REFS.filter((r) => !existingIds.has(r.id)).length;
+                        return (
                           <button
                             type="button"
-                            onClick={() => setConfirmClearRefs(true)}
-                            className="inline-flex h-8 items-center gap-1.5 rounded border border-red-200 bg-red-50 px-2.5 text-[11px] font-medium text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 cursor-pointer"
+                            disabled={missingCount === 0}
+                            onClick={() => onLoadBearingCatalog()}
+                            className="inline-flex h-8 items-center gap-1.5 rounded border border-blue-200 bg-blue-50 px-2.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300 cursor-pointer disabled:cursor-default"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            Bersihkan Semua
+                            <Download className="h-3.5 w-3.5" />
+                            {missingCount > 0
+                              ? `Muat Katalog Bearing ISO (+${missingCount})`
+                              : `Katalog Bearing ISO Lengkap (${STANDARD_BEARING_REFS.length})`}
                           </button>
-                        )}
-                      </div>
-                    )}
+                        );
+                      })()}
+                      {savedRefs.length > 0 && (
+                        <>
+                          {confirmClearRefs ? (
+                            <>
+                              <span className="text-[11px] text-red-600 dark:text-red-400">
+                                Hapus semua {savedRefs.length} arsip?
+                              </span>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onClearRefs();
+                                  setConfirmClearRefs(false);
+                                }}
+                                className="h-8 rounded bg-red-600 px-2.5 text-[11px] font-medium text-white hover:bg-red-700 cursor-pointer"
+                              >
+                                Ya, Hapus Semua
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmClearRefs(false)}
+                                className="h-8 rounded border border-slate-300 px-2.5 text-[11px] text-slate-700 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmClearRefs(true)}
+                              className="inline-flex h-8 items-center gap-1.5 rounded border border-red-200 bg-red-50 px-2.5 text-[11px] font-medium text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Bersihkan Semua
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   {/* Manual Add Form */}

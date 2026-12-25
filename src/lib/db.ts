@@ -233,6 +233,17 @@ export async function upsertDimensionRef(ref: SavedDimensionRef): Promise<void> 
   await txDone(tx);
 }
 
+export async function upsertDimensionRefs(refs: SavedDimensionRef[]): Promise<void> {
+  if (refs.length === 0) return;
+  const db = await openDb();
+  const tx = db.transaction(STORE_DIM_REFS, 'readwrite');
+  const store = tx.objectStore(STORE_DIM_REFS);
+  for (let i = 0; i < refs.length; i++) {
+    store.put(refs[i]);
+  }
+  await txDone(tx);
+}
+
 export async function deleteDimensionRef(id: string): Promise<void> {
   const db = await openDb();
   const tx = db.transaction(STORE_DIM_REFS, 'readwrite');

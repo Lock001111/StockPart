@@ -16,7 +16,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { EMPTY_COLUMN_FILTERS, formatSaldoId, formatTimestampId } from '../constants/defaults';
+import { buildKeywordsWithPartName, EMPTY_COLUMN_FILTERS, formatSaldoId, formatTimestampId } from '../constants/defaults';
 import { extractDisplayPartCode, normalizeDashes } from '../lib/codeParser';
 import { extractDimensionTuples, filterAndSortParts } from '../lib/searchEngine';
 import type {
@@ -156,6 +156,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   const [refTitle, setRefTitle] = useState('');
   const [refUrl, setRefUrl] = useState('');
   const [refNotes, setRefNotes] = useState('');
+  const [refArchiveFilter, setRefArchiveFilter] = useState('');
   const [toastMsg, setToastMsg] = useState('');
 
   // Online reference lookup (manual review before saving offline)
@@ -211,7 +212,74 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     setInputs({});
   };
 
-  // Unified search parser: detects registered part type and fills parameters ONLY if dimensions are typed
+  const getTypeSearchTerms = (dt: PartDimensionType): string[] => {
+    const base = new Set<string>();
+    const addTerm = (t: string) => {
+      const clean = normalizeDashes(t).trim().toLowerCase();
+      if (clean) base.add(clean);
+    };
+    addTerm(dt.name);
+    dt.keywords.forEach(addTerm);
+    if (searchSynonyms) {
+      for (const grp of searchSynonyms) {
+        if (!grp.enabled) continue;
+        const terms = grp.terms.map((t) => normalizeDashes(t).trim().toLowerCase()).filter(Boolean);
+        if (terms.some((t) => base.has(t))) {
+          terms.forEach(addTerm);
+        }
+      }
+    }
+    return Array.from(base);
+  };
+
+  const findMatchedPartType = (trimmed: string): PartDimensionType | null => {
+    const lower = normalizeDashes(trimmed).toLowerCase();
+    const compact = lower.replace(/[\s\-_]+/g, '');
+    const candidates: { dt: PartDimensionType; term: string; termCompact: string }[] = [];
+    for (const dt of dimensionTypes) {
+      for (const term of getTypeSearchTerms(dt)) {
+        candidates.push({ dt, term, termCompact: term.replace(/[\s\-_]+/g, '') });
+      }
+    }
+    // Check longest / most specific alias or name first
+    candidates.sort((a, b) => b.term.length - a.term.length);
+    for (const { dt, term, termCompact } of candidates) {
+      if (term.length === 1) {
+        if (lower === term) return dt;
+        continue;
+      }
+      const esc = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const wordRe = new RegExp(`(^|[\\s,;/()\\-_])${esc}(?=[\\s,;/()\\-_0-9]|$)`, 'i');
+      if (wordRe.test(lower)) return dt;
+      if (
+        termCompact.length >= 2 &&
+        (compact === termCompact ||
+          new RegExp(`^${termCompact.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[0-9]|$)`).test(compact))
+      ) {
+        return dt;
+      }
+    }
+    return null;
+  };
+
+  // Re-sync matched type if dimensionTypes in Settings changed while Dimensi query is present
+  useEffect(() => {
+    const trimmed = quickQuery.trim();
+    if (!trimmed) return;
+    if (matchedTypeId && !dimensionTypes.some((d) => d.id === matchedTypeId)) {
+      setMatchedTypeId(null);
+      setInputs({});
+      return;
+    }
+    if (!matchedTypeId) {
+      const matched = findMatchedPartType(trimmed);
+      if (matched) {
+        setMatchedTypeId(matched.id);
+      }
+    }
+  }, [dimensionTypes, searchSynonyms]);
+
+  // Unified search parser: ONLY matches part types registered in "Susunan Ukuran Part, Elektrik & Parameter Kustom"
   const handleQuickQueryChange = (val: string) => {
     setQuickQuery(val);
     const trimmed = val.trim();
@@ -220,14 +288,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       setInputs({});
       return;
     }
-    const lower = trimmed.toLowerCase();
-    const compact = lower.replace(/[\s\-_]+/g, '');
-    const matchedType = dimensionTypes.find((dt) =>
-      dt.keywords.some((kw) => {
-        const k = kw.trim().toLowerCase();
-        return k && (lower.includes(k) || compact.includes(k.replace(/[\s\-_]+/g, '')));
-      }),
-    );
+    const matchedType = findMatchedPartType(trimmed);
     const tuples = extractDimensionTuples(trimmed);
 
     if (matchedType) {
@@ -253,16 +314,35 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       }
     } else {
       setMatchedTypeId(null);
-      if (tuples.length > 0) {
-        const nums = tuples[0].split('x');
-        setInputs({
-          ID: nums[0] || '',
-          OD: nums[1] || '',
-          W: nums[2] || '',
-        });
-      }
+      setInputs({});
     }
   };
+
+  const handleSelectRegisteredType = (typeId: string) => {
+    if (!typeId) {
+      resetSearchAndParams();
+      return;
+    }
+    const target = dimensionTypes.find((dt) => dt.id === typeId);
+    if (!target) return;
+    setMatchedTypeId(target.id);
+    setQuickQuery(target.name);
+    setInputs({});
+  };
+
+  const partialTypeSuggestions = useMemo(() => {
+    const trimmed = quickQuery.trim();
+    if (!trimmed || activeType) return [];
+    const lower = normalizeDashes(trimmed).toLowerCase();
+    const compact = lower.replace(/[\s\-_]+/g, '');
+    return dimensionTypes.filter((dt) =>
+      getTypeSearchTerms(dt).some(
+        (term) =>
+          term.includes(lower) ||
+          (compact.length > 0 && term.replace(/[\s\-_]+/g, '').includes(compact)),
+      ),
+    );
+  }, [quickQuery, activeType, dimensionTypes, searchSynonyms]);
 
   const updateActiveType = (patch: Partial<PartDimensionType>) => {
     if (!activeType) return;
@@ -398,7 +478,9 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   }, [isElectricalOrGeneric, activeType, effectiveOrder, inputs, autoTargetKey]);
 
   const areParamsComplete =
-    missingParamKeys.length === 0 && (isElectricalOrGeneric || !(activeType && computed.error));
+    !!activeType &&
+    missingParamKeys.length === 0 &&
+    (isElectricalOrGeneric || !computed.error);
 
   const missingParamLabels = useMemo(() => {
     return missingParamKeys.map((k) => {
@@ -733,10 +815,13 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     const name = newName.trim();
     if (!name) return;
     const id = `dim_${Date.now()}`;
-    const kwList = newKeywords
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
+    const kwList = buildKeywordsWithPartName(
+      name,
+      newKeywords
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    );
     const isElec = newCategory === 'electrical';
     const params: DimParamDef[] = isElec
       ? [
@@ -759,7 +844,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       name,
       category: newCategory,
       template: isElec ? 'electrical' : newTemplate,
-      keywords: kwList.length > 0 ? kwList : [name.toLowerCase()],
+      keywords: kwList,
       params,
       dimensionOrder: isElec ? [] : newTemplate === 'torus' ? ['CS', 'ID'] : ['ID', 'OD', 'W'],
       autoCalcMode: isElec ? 'none' : newAutoMode,
@@ -923,8 +1008,54 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
-            {activeType ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[11px]">
+            <select
+              value={activeType?.id || ''}
+              onChange={(e) => handleSelectRegisteredType(e.target.value)}
+              aria-label="Pilih jenis part terdaftar"
+              className="h-9 max-w-[190px] rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            >
+              <option value="">Pilih Part Terdaftar...</option>
+              <optgroup label="Mekanis">
+                {dimensionTypes
+                  .filter(
+                    (d) =>
+                      d.category !== 'electrical' &&
+                      d.category !== 'other' &&
+                      d.template !== 'electrical' &&
+                      d.template !== 'generic',
+                  )
+                  .map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+              </optgroup>
+              {dimensionTypes.some(
+                (d) =>
+                  d.category === 'electrical' ||
+                  d.category === 'other' ||
+                  d.template === 'electrical' ||
+                  d.template === 'generic',
+              ) && (
+                <optgroup label="Elektrik / Kustom">
+                  {dimensionTypes
+                    .filter(
+                      (d) =>
+                        d.category === 'electrical' ||
+                        d.category === 'other' ||
+                        d.template === 'electrical' ||
+                        d.template === 'generic',
+                    )
+                    .map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+            </select>
+            {activeType && (
               <>
                 <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
                   {isElectricalOrGeneric && <Zap className="h-3 w-3 text-amber-500" />}
@@ -959,10 +1090,6 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   <SlidersHorizontal className="h-3.5 w-3.5" />
                 </IconBtn>
               </>
-            ) : (
-              <span className="text-slate-400 dark:text-slate-500">
-                Ketik nama part terdaftar (mekanis/elektrik)
-              </span>
             )}
             <IconBtn
               size="sm"
@@ -999,7 +1126,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
           </div>
         )}
 
-        {activeType || quickQuery.trim() ? (
+        {activeType ? (
           <>
             <div
               className={`mt-2.5 grid grid-cols-1 gap-2.5 ${
@@ -1190,7 +1317,33 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
           </>
         ) : (
           <div className="mt-2.5 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-            Ketik nama part pada kolom di atas untuk menampilkan parameter ukuran dan hasil pencarian.
+            {quickQuery.trim() ? (
+              partialTypeSuggestions.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span>Saran part terdaftar:</span>
+                  {partialTypeSuggestions.map((dt) => (
+                    <button
+                      key={dt.id}
+                      type="button"
+                      onClick={() => handleSelectRegisteredType(dt.id)}
+                      className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60 cursor-pointer"
+                    >
+                      {dt.name}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span>
+                  Kata kunci <strong className="font-mono">"{quickQuery.trim()}"</strong> belum terdaftar di{' '}
+                  <strong>Susunan Ukuran Part, Elektrik & Parameter Kustom</strong>. Pilih dari dropdown{' '}
+                  <strong>Pilih Part Terdaftar</strong> atau klik tombol <strong>+</strong> untuk mendaftarkannya.
+                </span>
+              )
+            ) : (
+              <span>
+                Ketik nama part terdaftar atau pilih dari dropdown <strong>Pilih Part Terdaftar</strong> untuk menampilkan field parameter.
+              </span>
+            )}
           </div>
         )}
 
@@ -1746,52 +1899,92 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
           </button>
         </div>
 
+        {savedRefs.length > 0 && (
+          <div className="relative mb-3">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={refArchiveFilter}
+              onChange={(e) => setRefArchiveFilter(e.target.value)}
+              placeholder="Filter arsip offline (cth: 6204, HK2020, 51104, needle, thrust, 20x47)..."
+              className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-8 text-xs dark:border-slate-700 dark:bg-slate-950"
+            />
+            {refArchiveFilter && (
+              <button
+                type="button"
+                onClick={() => setRefArchiveFilter('')}
+                aria-label="Hapus filter arsip"
+                className="absolute right-2 top-2 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
         {savedRefs.length === 0 ? (
           <p className="py-4 text-center text-xs italic text-slate-500 dark:text-slate-400">
             Belum ada referensi dimensi tersimpan offline. Cari referensi online di atas atau simpan ukuran aktif secara manual.
           </p>
-        ) : (
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-3">
-            {savedRefs.map((r) => (
-              <div
-                key={r.id}
-                className="flex flex-col justify-between gap-2 rounded-md border border-slate-200 p-3 text-xs dark:border-slate-800"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => applySavedRef(r)}
-                      className="text-left font-semibold text-slate-900 hover:text-blue-700 dark:text-slate-100 dark:hover:text-blue-300 cursor-pointer"
-                    >
-                      {r.referenceTitle}
-                    </button>
-                    <IconBtn size="sm" tone="danger" tooltip="Hapus arsip" onClick={() => onDeleteRef(r.id)}>
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </IconBtn>
+        ) : (() => {
+          const rf = refArchiveFilter.trim().toLowerCase();
+          const filteredArchiveRefs = rf
+            ? savedRefs.filter((r) =>
+                `${r.referenceTitle} ${r.partTypeName} ${r.queryKey} ${r.notes || ''}`
+                  .toLowerCase()
+                  .includes(rf),
+              )
+            : savedRefs;
+          if (filteredArchiveRefs.length === 0) {
+            return (
+              <p className="py-4 text-center text-xs italic text-slate-500 dark:text-slate-400">
+                Tidak ada arsip offline yang cocok dengan "{refArchiveFilter}".
+              </p>
+            );
+          }
+          return (
+            <div className="grid max-h-[380px] grid-cols-1 gap-2 overflow-y-auto pr-1 md:grid-cols-2 lg:grid-cols-3">
+              {filteredArchiveRefs.map((r) => (
+                <div
+                  key={r.id}
+                  className="flex flex-col justify-between gap-2 rounded-md border border-slate-200 p-3 text-xs dark:border-slate-800"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => applySavedRef(r)}
+                        className="text-left font-semibold text-slate-900 hover:text-blue-700 dark:text-slate-100 dark:hover:text-blue-300 cursor-pointer"
+                      >
+                        {r.referenceTitle}
+                      </button>
+                      <IconBtn size="sm" tone="danger" tooltip="Hapus arsip" onClick={() => onDeleteRef(r.id)}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </IconBtn>
+                    </div>
+                    <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                      {r.partTypeName} · {r.orderSnapshot.join('×')} = {r.queryKey.replace(/x/g, '×')} mm
+                    </div>
+                    {r.notes && <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">{r.notes}</p>}
                   </div>
-                  <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                    {r.partTypeName} · {r.orderSnapshot.join('×')} = {r.queryKey.replace(/x/g, '×')} mm
+                  <div className="flex items-center justify-between text-[10px] text-slate-400">
+                    <span>{r.source === 'online-auto' ? 'Dari referensi online' : 'Simpan manual'} · {formatTimestampId(r.savedAt)}</span>
+                    {r.referenceUrl && (
+                      <a
+                        href={r.referenceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-0.5 text-blue-600 hover:underline dark:text-blue-400"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
                   </div>
-                  {r.notes && <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">{r.notes}</p>}
                 </div>
-                <div className="flex items-center justify-between text-[10px] text-slate-400">
-                  <span>{r.source === 'online-auto' ? 'Dari referensi online' : 'Simpan manual'} · {formatTimestampId(r.savedAt)}</span>
-                  {r.referenceUrl && (
-                    <a
-                      href={r.referenceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-0.5 text-blue-600 hover:underline dark:text-blue-400"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Add New Part Type Modal (#11, #5) */}

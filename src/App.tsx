@@ -14,6 +14,7 @@ import {
   Unlock,
   WifiOff,
 } from 'lucide-react';
+import { STANDARD_BEARING_REFS } from './constants/bearingCatalog';
 import {
   DEFAULT_AUTO_BACKUP,
   DEFAULT_DIMENSION_TYPES,
@@ -64,6 +65,7 @@ import {
   replaceFullDataset,
   saveBackupSnapshot,
   upsertDimensionRef,
+  upsertDimensionRefs,
   upsertMachine,
   upsertPart,
   upsertPartOverride,
@@ -115,6 +117,7 @@ const VIEW_LABELS: Record<AppView, string> = {
 
 const SETTINGS_KEY = 'gp_settings_v1';
 const SETTINGS_VERSION_KEY = 'gp_settings_version';
+const BEARING_CATALOG_SEEDED_KEY = 'gp_bearing_catalog_seeded_v1';
 
 function loadSavedSettings(): AppSettings {
   try {
@@ -153,6 +156,17 @@ function loadSavedSettings(): AppSettings {
       if (starterElec.length > 0) {
         migratedDimTypes = [...migratedDimTypes, ...starterElec];
       }
+    }
+
+    // One-time v5 enrichment of bearing keywords (needle bearing, thrust bearing, etc.)
+    if (savedVer < 5) {
+      const extraBearingKws = ['needle bearing', 'thrust bearing', 'roller bearing', 'tapered bearing'];
+      migratedDimTypes = migratedDimTypes.map((dt) => {
+        if (dt.id !== 'bearing') return dt;
+        const existing = new Set(dt.keywords.map((k) => k.trim().toLowerCase()));
+        const additions = extraBearingKws.filter((k) => !existing.has(k));
+        return additions.length > 0 ? { ...dt, keywords: [...dt.keywords, ...additions] } : dt;
+      });
     }
 
     const nextSettings: AppSettings = {
@@ -575,9 +589,24 @@ export default function App() {
             );
           }
 
+          let finalRefs = storedRefs;
+          try {
+            if (localStorage.getItem(BEARING_CATALOG_SEEDED_KEY) !== '1') {
+              const existingIds = new Set(storedRefs.map((r) => r.id));
+              const missingBearingRefs = STANDARD_BEARING_REFS.filter((r) => !existingIds.has(r.id));
+              if (missingBearingRefs.length > 0) {
+                await upsertDimensionRefs(missingBearingRefs);
+                finalRefs = [...storedRefs, ...missingBearingRefs];
+              }
+              localStorage.setItem(BEARING_CATALOG_SEEDED_KEY, '1');
+            }
+          } catch {
+            // keep existing storedRefs if localStorage/IDB seed fails
+          }
+
           setParts(migratedParts);
           setMachines(migratedMachines);
-          setDimensionRefs(storedRefs);
+          setDimensionRefs(finalRefs);
           if (storedMeta) setMeta(storedMeta);
           setLoading(false);
           return;
@@ -585,10 +614,15 @@ export default function App() {
       }
 
       const seed = await loadSeedFromCsv();
-      await replaceFullDataset(seed.parts, seed.machines, [], seed.meta, []);
+      await replaceFullDataset(seed.parts, seed.machines, STANDARD_BEARING_REFS, seed.meta, []);
+      try {
+        localStorage.setItem(BEARING_CATALOG_SEEDED_KEY, '1');
+      } catch {
+        // ignore
+      }
       setParts(seed.parts);
       setMachines(seed.machines);
-      setDimensionRefs([]);
+      setDimensionRefs(STANDARD_BEARING_REFS);
       setPartOverrides([]);
       setMeta(seed.meta);
     } catch (e) {
@@ -676,10 +710,11 @@ export default function App() {
   const handleUpdateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => {
       const next: AppSettings = { ...prev, ...patch };
-      if (patch.searchSynonyms && !patch.dimensionTypes) {
+      const effectiveSynonyms = patch.searchSynonyms ?? prev.searchSynonyms ?? [];
+      if (patch.searchSynonyms || patch.dimensionTypes) {
         next.dimensionTypes = syncDimensionKeywordsWithSynonyms(
-          prev.dimensionTypes,
-          patch.searchSynonyms,
+          next.dimensionTypes,
+          effectiveSynonyms,
         );
       }
       return next;
@@ -991,6 +1026,28 @@ export default function App() {
     setDimensionRefs([]);
     notify('Semua arsip dimensi dihapus.');
     logActivity('crud', 'Hapus Semua Arsip Dimensi', 'Seluruh referensi dimensi dibersihkan');
+  };
+
+  const handleLoadBearingCatalog = async () => {
+    const existingIds = new Set(dimensionRefs.map((r) => r.id));
+    const missing = STANDARD_BEARING_REFS.filter((r) => !existingIds.has(r.id));
+    if (missing.length === 0) {
+      notify('Seluruh katalog standar bearing sudah tersimpan di arsip.');
+      return;
+    }
+    await upsertDimensionRefs(missing);
+    setDimensionRefs((prev) => [...prev, ...missing]);
+    try {
+      localStorage.setItem(BEARING_CATALOG_SEEDED_KEY, '1');
+    } catch {
+      // ignore
+    }
+    notify(`${missing.length} arsip dimensi bearing standar ditambahkan.`);
+    logActivity(
+      'crud',
+      'Muat Katalog Bearing',
+      `Menambahkan ${missing.length} referensi dimensi bearing standar (Ball, Needle, Thrust, Tapered, Roller)`,
+    );
   };
 
   // Import & Sync commits (with auto-backup before import if enabled, #5)
@@ -1526,6 +1583,7 @@ export default function App() {
             onSaveRef={handleSaveDimRef}
             onDeleteRef={handleDeleteDimRef}
             onClearRefs={handleClearDimRefs}
+            onLoadBearingCatalog={handleLoadBearingCatalog}
             onClearActivityLogs={async () => {
               await clearActivityLogs();
               setActivityLogs([]);
