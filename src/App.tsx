@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_AUTO_BACKUP,
+  DEFAULT_DIMENSION_TYPES,
+  DEFAULT_SEARCH_SYNONYMS,
   DEFAULT_SETTINGS,
   EMPTY_COLUMN_FILTERS,
   SEED_VERSION,
@@ -113,18 +115,35 @@ function loadSavedSettings(): AppSettings {
     const needsV2Migration = savedVer < SETTINGS_VERSION;
 
     // Migrate v1 dimension types to include autoCalcMode & autoParamKey (Lip Seal/Oil Seal/Bearing -> 'none')
-    const migratedDimTypes =
+    let migratedDimTypes =
       Array.isArray(parsed.dimensionTypes) && parsed.dimensionTypes.length > 0
         ? parsed.dimensionTypes.map((dt) => {
-            if (dt.autoCalcMode !== undefined) return dt;
             const isOring = dt.id === 'oring' || dt.template === 'torus';
+            const category =
+              dt.category ||
+              (dt.template === 'electrical' || dt.template === 'generic'
+                ? 'electrical'
+                : 'mechanical');
+            if (dt.autoCalcMode !== undefined) return { ...dt, category };
             return {
               ...dt,
+              category,
               autoCalcMode: (isOring ? 'torus' : 'none') as 'none' | 'torus',
               autoParamKey: isOring ? 'OD' : null,
             };
           })
         : DEFAULT_SETTINGS.dimensionTypes;
+
+    // One-time v3 seed of starter electrical component types without overwriting user customizations
+    if (savedVer < 3) {
+      const existingIds = new Set(migratedDimTypes.map((d) => d.id));
+      const starterElec = DEFAULT_DIMENSION_TYPES.filter(
+        (d) => d.category === 'electrical' && !existingIds.has(d.id),
+      );
+      if (starterElec.length > 0) {
+        migratedDimTypes = [...migratedDimTypes, ...starterElec];
+      }
+    }
 
     const nextSettings: AppSettings = {
       ...DEFAULT_SETTINGS,
@@ -138,6 +157,9 @@ function loadSavedSettings(): AppSettings {
         ? parsed.warehouseLayout
         : DEFAULT_SETTINGS.warehouseLayout,
       dimensionTypes: migratedDimTypes,
+      searchSynonyms: Array.isArray(parsed.searchSynonyms)
+        ? parsed.searchSynonyms
+        : DEFAULT_SEARCH_SYNONYMS,
       autoBackup: {
         ...DEFAULT_AUTO_BACKUP,
         ...(parsed.autoBackup || {}),
@@ -197,6 +219,10 @@ export default function App() {
     matchedTypeId: null,
     inputs: {},
     showNearby: false,
+    inStockOnly: false,
+    includeHashtags: true,
+    includeNotes: true,
+    schematicScale: 'auto',
   });
 
   // Universal Back Stack preserving source filters/state + scroll position (#6, #17)
@@ -596,8 +622,17 @@ export default function App() {
         sortField,
         sortDir,
         settings.dimensionTypes,
+        settings.searchSynonyms,
       ),
-    [validParts, machineMap, deferredSearchOptions, sortField, sortDir, settings.dimensionTypes],
+    [
+      validParts,
+      machineMap,
+      deferredSearchOptions,
+      sortField,
+      sortDir,
+      settings.dimensionTypes,
+      settings.searchSynonyms,
+    ],
   );
 
   const handleChangeSearchOptions = useCallback((patch: Partial<SearchOptions>) => {
@@ -1300,6 +1335,7 @@ export default function App() {
         ) : view === 'dimensions' ? (
           <DimensionFinderView
             dimensionTypes={settings.dimensionTypes}
+            searchSynonyms={settings.searchSynonyms}
             savedRefs={dimensionRefs}
             parts={validParts}
             machineMap={machineMap}
@@ -1317,18 +1353,23 @@ export default function App() {
               handleUpdateSettings({ dimensionTypes: next });
               logActivity('settings', 'Update Tipe Dimensi', `${next.length} tipe part terdaftar`);
             }}
-            onSearchInStock={(partTypeId, tupleQuery) => {
+            onSearchInStock={(partTypeId, tupleQuery, opts) => {
               pushNavSnapshot();
+              const useSmart = !!opts?.isSmart;
               setSearchOptions((prev) => ({
                 ...prev,
-                engineMode: 'defined',
+                engineMode: useSmart ? 'smart' : 'defined',
+                matchMode: useSmart ? 'and' : prev.matchMode,
+                inStockOnly: opts?.inStockOnly ?? prev.inStockOnly,
+                includeHashtags: opts?.includeHashtags ?? prev.includeHashtags,
+                includeNotes: opts?.includeNotes ?? prev.includeNotes,
                 activePartTypeId: partTypeId,
-                query: tupleQuery.replace(/x/g, ' x '),
+                query: useSmart ? tupleQuery : tupleQuery.replace(/x/g, ' x '),
                 columnFilters: { ...EMPTY_COLUMN_FILTERS },
               }));
               setPage(1);
               setView('stock');
-              logActivity('navigation', 'Cari Dimensi ke Stok', `Ukuran: ${tupleQuery}`);
+              logActivity('navigation', 'Cari Dimensi ke Stok', `Ukuran/Spek: ${tupleQuery}`);
             }}
             onCheckLocation={(part) => {
               pushNavSnapshot();

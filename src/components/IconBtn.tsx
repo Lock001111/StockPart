@@ -45,7 +45,6 @@ export const IconBtn: React.FC<IconBtnProps> = ({
   return (
     <button
       type="button"
-      title={tooltip}
       aria-label={tooltip}
       className={`group relative inline-flex shrink-0 items-center justify-center rounded-md border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40 disabled:pointer-events-none cursor-pointer ${sizeClass} ${toneClass} ${className}`}
       {...props}

@@ -3,37 +3,60 @@ import {
   BookmarkCheck,
   ExternalLink,
   Globe,
+  Hash,
   MapPin,
+  PackageCheck,
   Plus,
+  Ruler,
   Save,
   Search,
   SlidersHorizontal,
+  StickyNote,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import { EMPTY_COLUMN_FILTERS, formatSaldoId, formatTimestampId } from '../constants/defaults';
-import { extractDisplayPartCode } from '../lib/codeParser';
+import { extractDisplayPartCode, normalizeDashes } from '../lib/codeParser';
 import { extractDimensionTuples, filterAndSortParts } from '../lib/searchEngine';
 import type {
   DimParamDef,
+  DimParamInputType,
   DimTemplate,
   Machine,
   PartDimensionType,
   SavedDimensionRef,
+  SearchSynonymGroup,
   SparePart,
 } from '../types';
 import { IconBtn } from './IconBtn';
 import { Part3DViewer } from './Part3DViewer';
+
+export type SchematicScale = 'auto' | '1:5' | '1:2' | '1:1' | '2:1' | '4:1';
+
+const SCALE_OPTIONS: { value: SchematicScale; label: string; mult: number | null }[] = [
+  { value: 'auto', label: 'Auto', mult: null },
+  { value: '1:5', label: '1:5', mult: 0.2 },
+  { value: '1:2', label: '1:2', mult: 0.5 },
+  { value: '1:1', label: '1:1', mult: 1 },
+  { value: '2:1', label: '2:1', mult: 2 },
+  { value: '4:1', label: '4:1', mult: 4 },
+];
 
 export interface DimensionViewState {
   quickQuery: string;
   matchedTypeId: string | null;
   inputs: Record<string, string>;
   showNearby: boolean;
+  inStockOnly?: boolean;
+  includeHashtags?: boolean;
+  includeNotes?: boolean;
+  schematicScale?: SchematicScale;
 }
 
 interface DimensionFinderViewProps {
   dimensionTypes: PartDimensionType[];
+  searchSynonyms?: SearchSynonymGroup[];
   savedRefs: SavedDimensionRef[];
   parts: SparePart[];
   machineMap: Map<string, Machine>;
@@ -44,7 +67,7 @@ interface DimensionFinderViewProps {
   onSaveRef: (ref: SavedDimensionRef) => void;
   onDeleteRef: (id: string) => void;
   onUpdateDimensionTypes: (next: PartDimensionType[]) => void;
-  onSearchInStock: (partTypeId: string, query: string) => void;
+  onSearchInStock: (partTypeId: string, query: string, opts?: { inStockOnly?: boolean; includeHashtags?: boolean; includeNotes?: boolean; isSmart?: boolean }) => void;
   onCheckLocation?: (part: SparePart) => void;
   onOverlayChange?: (id: string, closer: (() => void) | null) => void;
   initialScrollTop?: number;
@@ -53,6 +76,7 @@ interface DimensionFinderViewProps {
 
 export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   dimensionTypes,
+  searchSynonyms,
   savedRefs,
   parts,
   machineMap,
@@ -78,16 +102,50 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     () => (matchedTypeId ? dimensionTypes.find((d) => d.id === matchedTypeId) || null : null),
     [dimensionTypes, matchedTypeId],
   );
+  const isElectricalOrGeneric = useMemo(
+    () =>
+      !!activeType &&
+      (activeType.category === 'electrical' ||
+        activeType.category === 'other' ||
+        activeType.template === 'electrical' ||
+        activeType.template === 'generic'),
+    [activeType],
+  );
   // Unified smart dimension search input (#10, #19)
   const [quickQuery, setQuickQuery] = useState(persistedState?.quickQuery ?? '');
   const lastEscRef = useRef<number>(0);
   const [inputs, setInputs] = useState<Record<string, string>>(persistedState?.inputs ?? {});
   const [showNearby, setShowNearby] = useState<boolean>(persistedState?.showNearby ?? false);
+  const [inStockOnly, setInStockOnly] = useState<boolean>(persistedState?.inStockOnly ?? false);
+  const [includeHashtags, setIncludeHashtags] = useState<boolean>(persistedState?.includeHashtags ?? true);
+  const [includeNotes, setIncludeNotes] = useState<boolean>(persistedState?.includeNotes ?? true);
+  const [schematicScale, setSchematicScale] = useState<SchematicScale>(
+    persistedState?.schematicScale ?? 'auto',
+  );
 
   // Sync Dimensi state upward so switching main menu tabs does not reset it
   useEffect(() => {
-    onStateChange?.({ quickQuery, matchedTypeId, inputs, showNearby });
-  }, [quickQuery, matchedTypeId, inputs, showNearby, onStateChange]);
+    onStateChange?.({
+      quickQuery,
+      matchedTypeId,
+      inputs,
+      showNearby,
+      inStockOnly,
+      includeHashtags,
+      includeNotes,
+      schematicScale,
+    });
+  }, [
+    quickQuery,
+    matchedTypeId,
+    inputs,
+    showNearby,
+    inStockOnly,
+    includeHashtags,
+    includeNotes,
+    schematicScale,
+    onStateChange,
+  ]);
 
   // Restore scroll position when returning via Back button (#6)
   useEffect(() => {
@@ -100,19 +158,23 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   const [refNotes, setRefNotes] = useState('');
   const [toastMsg, setToastMsg] = useState('');
 
-  // Add Part modal (#11)
+  // Add Part modal (#11, #5)
   const [showAddPart, setShowAddPart] = useState(false);
   const [newName, setNewName] = useState('');
+  const [newCategory, setNewCategory] = useState<'mechanical' | 'electrical'>('mechanical');
   const [newTemplate, setNewTemplate] = useState<DimTemplate>('lip_seal');
   const [newKeywords, setNewKeywords] = useState('');
   const [newAutoMode, setNewAutoMode] = useState<'none' | 'torus'>('none');
 
-  // Customize active part's parameters modal (#11)
+  // Customize active part's parameters modal (#11, #5)
   const [showParamEditor, setShowParamEditor] = useState(false);
   const [newParamLabel, setNewParamLabel] = useState('');
   const [newParamShort, setNewParamShort] = useState('');
   const [newParamUnit, setNewParamUnit] = useState('mm');
   const [newParamRole, setNewParamRole] = useState<DimParamDef['role']>('width');
+  const [newParamInputType, setNewParamInputType] = useState<DimParamInputType>('number');
+  const [newParamOptions, setNewParamOptions] = useState('');
+  const [newParamRequired, setNewParamRequired] = useState(true);
 
   // Register modals with LIFO ESC / mobile Back stack (#13)
   useEffect(() => {
@@ -160,8 +222,13 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     const tuples = extractDimensionTuples(trimmed);
 
     if (matchedType) {
+      const matchedIsElec =
+        matchedType.category === 'electrical' ||
+        matchedType.category === 'other' ||
+        matchedType.template === 'electrical' ||
+        matchedType.template === 'generic';
       setMatchedTypeId(matchedType.id);
-      if (tuples.length > 0) {
+      if (!matchedIsElec && tuples.length > 0) {
         const nums = tuples[0].split('x');
         const nextInputs: Record<string, string> = {};
         matchedType.params.forEach((p) => {
@@ -296,18 +363,33 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     return Number.isFinite(n) && n > 0 ? n : null;
   };
 
-  // Determine which required parameters in effectiveOrder are still empty/invalid
+  // Determine which required parameters are still empty/invalid
   const autoTargetKey =
-    activeType && activeType.autoCalcMode === 'torus' ? activeType.autoParamKey || null : null;
+    !isElectricalOrGeneric && activeType && activeType.autoCalcMode === 'torus'
+      ? activeType.autoParamKey || null
+      : null;
 
   const missingParamKeys = useMemo(() => {
+    if (isElectricalOrGeneric && activeType) {
+      const requiredParams = activeType.params.filter((p) => p.required !== false);
+      const checkList = requiredParams.length > 0 ? requiredParams : activeType.params.slice(0, 1);
+      return checkList
+        .filter((p) => {
+          const raw = (inputs[p.key] || '').trim();
+          if (!raw) return true;
+          if ((p.inputType || 'number') === 'number') return parsePositive(raw) === null;
+          return false;
+        })
+        .map((p) => p.key);
+    }
     return effectiveOrder.filter((key) => {
       if (autoTargetKey && key === autoTargetKey) return false;
       return parsePositive(inputs[key]) === null;
     });
-  }, [effectiveOrder, inputs, autoTargetKey]);
+  }, [isElectricalOrGeneric, activeType, effectiveOrder, inputs, autoTargetKey]);
 
-  const areParamsComplete = missingParamKeys.length === 0 && !(activeType && computed.error);
+  const areParamsComplete =
+    missingParamKeys.length === 0 && (isElectricalOrGeneric || !(activeType && computed.error));
 
   const missingParamLabels = useMemo(() => {
     return missingParamKeys.map((k) => {
@@ -316,8 +398,20 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     });
   }, [missingParamKeys, displayedParams]);
 
+  const filledSpecPairs = useMemo(() => {
+    if (!activeType) return [];
+    return activeType.params
+      .map((p) => ({ param: p, raw: (inputs[p.key] || '').trim() }))
+      .filter((x) => x.raw.length > 0);
+  }, [activeType, inputs]);
+
   const queryTuple = useMemo(() => {
     if (!areParamsComplete) return '';
+    if (isElectricalOrGeneric && activeType) {
+      return filledSpecPairs
+        .map(({ param, raw }) => (param.unit && !raw.toLowerCase().includes(param.unit.toLowerCase()) ? `${raw}${param.unit}` : raw))
+        .join(' ');
+    }
     if (activeType) {
       return activeType.dimensionOrder
         .map((k) => {
@@ -327,16 +421,69 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         .join('x');
     }
     return effectiveOrder.map((k) => parsePositive(inputs[k]) ?? 0).join('x');
-  }, [areParamsComplete, activeType, autoTargetKey, computed.values, effectiveOrder, inputs]);
+  }, [areParamsComplete, isElectricalOrGeneric, activeType, filledSpecPairs, autoTargetKey, computed.values, effectiveOrder, inputs]);
 
   // Search results ONLY appear when all required parameters are complete and valid
   const effectiveMatchQuery = useMemo(() => {
     if (!areParamsComplete || !queryTuple) return '';
+    if (isElectricalOrGeneric && activeType) {
+      return `${activeType.name} ${queryTuple}`.trim();
+    }
     return queryTuple.replace(/x/g, ' x ');
-  }, [areParamsComplete, queryTuple]);
+  }, [areParamsComplete, isElectricalOrGeneric, activeType, queryTuple]);
 
   const liveMatches = useMemo(() => {
     if (!areParamsComplete || !effectiveMatchQuery) return [];
+    if (isElectricalOrGeneric && activeType) {
+      const kwList = Array.from(
+        new Set([
+          ...activeType.keywords.map((k) => normalizeDashes(k).trim().toLowerCase()).filter((k) => k.length >= 2),
+          normalizeDashes(activeType.name).trim().toLowerCase(),
+        ]),
+      );
+      // Include enabled user synonyms that share any keyword with this type
+      if (searchSynonyms) {
+        for (const grp of searchSynonyms) {
+          if (!grp.enabled) continue;
+          const terms = grp.terms.map((t) => normalizeDashes(t).trim().toLowerCase()).filter((t) => t.length >= 2);
+          if (terms.some((t) => kwList.includes(t))) {
+            terms.forEach((t) => {
+              if (!kwList.includes(t)) kwList.push(t);
+            });
+          }
+        }
+      }
+      return parts.filter((p) => {
+        if (inStockOnly && !(p.saldo !== null && p.saldo > 0)) return false;
+        const machine = machineMap.get(p.machineCode);
+        const pieces = [p.namaBarang, p.kode, p.kategori];
+        if (includeHashtags) pieces.push(...p.hashtags, ...(machine?.hashtags || []));
+        if (includeNotes) pieces.push(...p.notes.map((n) => n.text));
+        const blob = normalizeDashes(pieces.join(' ')).toLowerCase();
+        const blobCompact = blob.replace(/[\s\-_]+/g, '');
+        // Must match the component type keyword (or synonym)
+        const kwOk = kwList.some(
+          (kw) => blob.includes(kw) || blobCompact.includes(kw.replace(/[\s\-_]+/g, '')),
+        );
+        if (!kwOk) return false;
+        // Every filled spec parameter must match inside the enabled fields
+        return filledSpecPairs.every(({ param, raw }) => {
+          const valNorm = normalizeDashes(raw).toLowerCase();
+          const valCompact = valNorm.replace(/[\s\-_]+/g, '');
+          if ((param.inputType || 'number') === 'number') {
+            const num = valNorm.replace(',', '.');
+            const unit = (param.unit || '').trim().toLowerCase();
+            const escNum = num.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const numRe = unit
+              ? new RegExp(`(^|[^0-9.,])${escNum}\\s*${unit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])|(^|[^0-9.,])${escNum}(?![0-9.,])`, 'i')
+              : new RegExp(`(^|[^0-9.,])${escNum}(?![0-9.,])`, 'i');
+            return numRe.test(blob);
+          }
+          return blob.includes(valNorm) || (valCompact.length >= 2 && blobCompact.includes(valCompact));
+        });
+      });
+    }
+
     return filterAndSortParts(
       parts,
       machineMap,
@@ -344,20 +491,35 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         query: effectiveMatchQuery,
         engineMode: 'defined',
         matchMode: 'and',
-        includeHashtags: true,
-        includeNotes: true,
+        inStockOnly,
+        includeHashtags,
+        includeNotes,
         activePartTypeId: activeType?.id || dimensionTypes[0]?.id || '',
         columnFilters: { ...EMPTY_COLUMN_FILTERS },
       },
       'kode',
       'asc',
       dimensionTypes,
+      searchSynonyms,
     );
-  }, [areParamsComplete, effectiveMatchQuery, activeType, parts, machineMap, dimensionTypes]);
+  }, [
+    areParamsComplete,
+    effectiveMatchQuery,
+    isElectricalOrGeneric,
+    activeType,
+    filledSpecPairs,
+    parts,
+    machineMap,
+    inStockOnly,
+    includeHashtags,
+    includeNotes,
+    dimensionTypes,
+    searchSynonyms,
+  ]);
 
-  // Closest/approximate size recommendations (enabled via checkbox toggle)
+  // Closest/approximate size recommendations (mechanical only, enabled via checkbox toggle)
   const nearbyMatches = useMemo(() => {
-    if (!showNearby || !areParamsComplete || effectiveOrder.length === 0) return [];
+    if (isElectricalOrGeneric || !showNearby || !areParamsComplete || effectiveOrder.length === 0) return [];
     const targetNums = effectiveOrder.map((k) => {
       if (autoTargetKey && k === autoTargetKey) return computed.values[k] ?? 0;
       return parsePositive(inputs[k]) ?? 0;
@@ -392,8 +554,15 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
-      if (exactIds.has(p.id) || !p.namaBarang) continue;
-      const tuples = extractDimensionTuples(p.namaBarang);
+      if (exactIds.has(p.id)) continue;
+      if (inStockOnly && !(p.saldo !== null && p.saldo > 0)) continue;
+      const machine = machineMap.get(p.machineCode);
+      const sourcePieces = [p.namaBarang];
+      if (includeHashtags) sourcePieces.push(...p.hashtags, ...(machine?.hashtags || []));
+      if (includeNotes) sourcePieces.push(...p.notes.map((n) => n.text));
+      const sourceText = sourcePieces.join(' ').trim();
+      if (!sourceText) continue;
+      const tuples = extractDimensionTuples(sourceText);
       if (tuples.length === 0) continue;
 
       let bestScore = Infinity;
@@ -413,7 +582,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       }
       if (!bestNums) continue;
 
-      const lowerName = p.namaBarang.toLowerCase();
+      const lowerName = sourceText.toLowerCase();
       const compactName = lowerName.replace(/[\s\-_]+/g, '');
       const sameType =
         kwList.length > 0 &&
@@ -435,6 +604,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
     return candidates.slice(0, 10);
   }, [
+    isElectricalOrGeneric,
     showNearby,
     areParamsComplete,
     effectiveOrder,
@@ -445,6 +615,10 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     activeType,
     displayedParams,
     parts,
+    machineMap,
+    inStockOnly,
+    includeHashtags,
+    includeNotes,
   ]);
 
   const saveCurrentOffline = (source: 'manual' | 'online-auto') => {
@@ -507,32 +681,39 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
-    const params: DimParamDef[] =
-      newTemplate === 'torus'
+    const isElec = newCategory === 'electrical';
+    const params: DimParamDef[] = isElec
+      ? [
+          { key: 'SPEC1', label: 'Spesifikasi Utama', shortLabel: 'Utama', unit: '', role: 'spec', inputType: 'text', placeholder: 'cth: 2.2 kW / 16A / NPN', required: true },
+          { key: 'BRAND', label: 'Merk', shortLabel: 'Merk', unit: '', role: 'spec', inputType: 'text', placeholder: 'cth: Schneider, Omron', required: false },
+        ]
+      : newTemplate === 'torus'
         ? [
-            { key: 'CS', label: 'Tebal Karet (CS)', shortLabel: 'CS', unit: 'mm', role: 'cs' },
-            { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id' },
-            { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od' },
+            { key: 'CS', label: 'Tebal Karet (CS)', shortLabel: 'CS', unit: 'mm', role: 'cs', inputType: 'number', required: true },
+            { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id', inputType: 'number', required: true },
+            { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od', inputType: 'number', required: true },
           ]
         : [
-            { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id' },
-            { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od' },
-            { key: 'W', label: 'Tebal / Lebar (T)', shortLabel: 'T', unit: 'mm', role: 'width' },
+            { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id', inputType: 'number', required: true },
+            { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od', inputType: 'number', required: true },
+            { key: 'W', label: 'Tebal / Lebar (T)', shortLabel: 'T', unit: 'mm', role: 'width', inputType: 'number', required: true },
           ];
     const created: PartDimensionType = {
       id,
       name,
-      template: newTemplate,
+      category: newCategory,
+      template: isElec ? 'electrical' : newTemplate,
       keywords: kwList.length > 0 ? kwList : [name.toLowerCase()],
       params,
-      dimensionOrder: newTemplate === 'torus' ? ['CS', 'ID'] : ['ID', 'OD', 'W'],
-      autoCalcMode: newAutoMode,
-      autoParamKey: newAutoMode === 'torus' ? (newTemplate === 'torus' ? 'OD' : 'OD') : null,
-      sampleValues: newTemplate === 'torus' ? { CS: 3, ID: 20, OD: 26 } : { ID: 30, OD: 50, W: 10 },
+      dimensionOrder: isElec ? [] : newTemplate === 'torus' ? ['CS', 'ID'] : ['ID', 'OD', 'W'],
+      autoCalcMode: isElec ? 'none' : newAutoMode,
+      autoParamKey: !isElec && newAutoMode === 'torus' ? 'OD' : null,
+      sampleValues: isElec ? {} : newTemplate === 'torus' ? { CS: 3, ID: 20, OD: 26 } : { ID: 30, OD: 50, W: 10 },
     };
     onUpdateDimensionTypes([...dimensionTypes, created]);
     setMatchedTypeId(id);
     setQuickQuery(name);
+    setInputs({});
     setNewName('');
     setNewKeywords('');
     setNewAutoMode('none');
@@ -544,27 +725,41 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     e.preventDefault();
     if (!activeType) return;
     const label = newParamLabel.trim();
-    const shortLabel = (newParamShort.trim() || label.slice(0, 3)).toUpperCase();
+    const shortLabel = (newParamShort.trim() || label.slice(0, 4)).toUpperCase();
     if (!label) return;
     const key = shortLabel.replace(/[^A-Z0-9_]/gi, '') || `P${Date.now()}`;
     const uniqueKey = activeType.params.some((p) => p.key === key) ? `${key}_${activeType.params.length + 1}` : key;
+    const opts =
+      newParamInputType === 'select'
+        ? newParamOptions
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
     const nextParams: DimParamDef[] = [
       ...activeType.params,
       {
         key: uniqueKey,
         label,
         shortLabel,
-        unit: newParamUnit.trim() || 'mm',
-        role: newParamRole,
+        unit: newParamUnit.trim(),
+        role: isElectricalOrGeneric ? 'spec' : newParamRole,
+        inputType: newParamInputType,
+        options: opts,
+        required: newParamRequired,
       },
     ];
     updateActiveType({
       params: nextParams,
-      sampleValues: { ...activeType.sampleValues, [uniqueKey]: 10 },
+      sampleValues: isElectricalOrGeneric
+        ? activeType.sampleValues
+        : { ...activeType.sampleValues, [uniqueKey]: 10 },
     });
     setNewParamLabel('');
     setNewParamShort('');
-    setNewParamUnit('mm');
+    setNewParamUnit(isElectricalOrGeneric ? '' : 'mm');
+    setNewParamOptions('');
+    setNewParamRequired(true);
   };
 
   const handleRemoveParam = (paramKey: string) => {
@@ -574,7 +769,11 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     const nextAutoKey = activeType.autoParamKey === paramKey ? null : activeType.autoParamKey;
     updateActiveType({
       params: nextParams,
-      dimensionOrder: nextOrder.length > 0 ? nextOrder : [nextParams[0].key],
+      dimensionOrder: isElectricalOrGeneric
+        ? nextOrder
+        : nextOrder.length > 0
+          ? nextOrder
+          : [nextParams[0].key],
       autoParamKey: nextAutoKey,
       autoCalcMode: nextAutoKey ? activeType.autoCalcMode : 'none',
     });
@@ -591,6 +790,40 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     activeType && activeType.autoCalcMode === 'torus' && activeType.autoParamKey
       ? activeType.autoParamKey
       : '__none__';
+
+  const activeScaleObj = SCALE_OPTIONS.find((s) => s.value === schematicScale) || SCALE_OPTIONS[0];
+  // 2D SVG scaling math: 96 DPI ≈ 3.78 px/mm × scale multiplier
+  const svgMetrics = useMemo(() => {
+    const od = Math.max(computed.od, 1);
+    const id = Math.max(0, Math.min(computed.id, od - 0.5));
+    const widthOrCs = Math.max(
+      0.5,
+      activeType?.template === 'torus' ? computed.cs : computed.width,
+    );
+    const pxPerMm =
+      activeScaleObj.mult !== null ? 3.78 * activeScaleObj.mult : 116 / Math.max(od, widthOrCs * 2.2, 10);
+    const rOut = Math.max(8, Math.min(92, (od / 2) * pxPerMm));
+    const rIn = Math.max(3, Math.min(rOut - 2, (id / 2) * pxPerMm));
+    const crossW = Math.max(6, Math.min(72, widthOrCs * pxPerMm));
+    const crossH = Math.max(4, Math.min(60, (rOut - rIn)));
+    const isClamped = (od / 2) * pxPerMm > 92;
+
+    // Pick a clean round mm scale bar length whose visual width sits between ~28 and ~92 px
+    const niceSteps = [0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500];
+    let barMm = 10;
+    for (const step of niceSteps) {
+      const px = step * pxPerMm;
+      if (px >= 28 && px <= 92) {
+        barMm = step;
+        break;
+      }
+      if (px > 92) break;
+      barMm = step;
+    }
+    const barPx = Math.max(16, Math.min(100, barMm * pxPerMm));
+
+    return { rOut, rIn, crossW, crossH, pxPerMm, barMm, barPx, isClamped };
+  }, [computed.od, computed.id, computed.cs, computed.width, activeType?.template, activeScaleObj.mult]);
 
   return (
     <div
@@ -619,7 +852,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   }
                 }
               }}
-              placeholder="Ketik part & ukuran (cth: o-ring 2x15, lip seal 40 x 50 x 25, bearing 6204) — ESC 2× hapus"
+              placeholder="Ketik part & ukuran/spek (cth: o-ring 2x15, lip seal 40x50x25, inverter, mcb, sensor) — ESC 2× hapus"
               className="h-9 w-full rounded-md border border-blue-300 bg-blue-50/40 pl-9 pr-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-blue-900 dark:bg-blue-950/30 dark:text-slate-100"
             />
             {(quickQuery || Object.values(inputs).some((v) => v.trim() !== '')) && (
@@ -637,27 +870,30 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
           <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
             {activeType ? (
               <>
-                <span className="text-slate-500 dark:text-slate-400">
+                <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                  {isElectricalOrGeneric && <Zap className="h-3 w-3 text-amber-500" />}
                   Terdeteksi:{' '}
                   <strong className="text-blue-700 dark:text-blue-300">{activeType.name}</strong>
                 </span>
-                <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300">
-                  <select
-                    value={autoSelectVal}
-                    onChange={(e) => handleChangeAutoParam(e.target.value)}
-                    aria-label="Pilih parameter otomatis"
-                    className="h-8 rounded border border-slate-300 bg-slate-50 px-1.5 text-[11px] font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-                  >
-                    <option value="__none__">Manual</option>
-                    {activeType.params
-                      .filter((p) => p.role === 'id' || p.role === 'od' || p.role === 'cs')
-                      .map((p) => (
-                        <option key={p.key} value={p.key}>
-                          Auto {p.shortLabel}
-                        </option>
-                      ))}
-                  </select>
-                </label>
+                {!isElectricalOrGeneric && (
+                  <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300">
+                    <select
+                      value={autoSelectVal}
+                      onChange={(e) => handleChangeAutoParam(e.target.value)}
+                      aria-label="Pilih parameter otomatis"
+                      className="h-8 rounded border border-slate-300 bg-slate-50 px-1.5 text-[11px] font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                    >
+                      <option value="__none__">Manual</option>
+                      {activeType.params
+                        .filter((p) => p.role === 'id' || p.role === 'od' || p.role === 'cs')
+                        .map((p) => (
+                          <option key={p.key} value={p.key}>
+                            Auto {p.shortLabel}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                )}
                 <IconBtn
                   size="sm"
                   tooltip="Atur parameter kustom part ini"
@@ -668,7 +904,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               </>
             ) : (
               <span className="text-slate-400 dark:text-slate-500">
-                Ketik nama part terdaftar untuk tampilkan skematik
+                Ketik nama part terdaftar (mekanis/elektrik)
               </span>
             )}
             <IconBtn
@@ -684,10 +920,18 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
         {activeType && (
           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-            Susunan Defined Search:{' '}
-            <strong className="font-mono text-slate-800 dark:text-slate-100">
-              {activeType.dimensionOrder.join(' × ')}
-            </strong>
+            {isElectricalOrGeneric ? (
+              <>
+                Mode: <strong className="text-amber-700 dark:text-amber-300">Spesifikasi Elektrik / Umum</strong>
+              </>
+            ) : (
+              <>
+                Susunan Defined Search:{' '}
+                <strong className="font-mono text-slate-800 dark:text-slate-100">
+                  {activeType.dimensionOrder.join(' × ')}
+                </strong>
+              </>
+            )}
             {activeType.keywords.length > 0 && (
               <>
                 {' '}· Alias:{' '}
@@ -697,55 +941,88 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
           </div>
         )}
 
-        <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        <div
+          className={`mt-2.5 grid grid-cols-1 gap-2.5 ${
+            displayedParams.length >= 4 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'
+          }`}
+        >
           {displayedParams.map((p) => {
             const rawVal = inputs[p.key] ?? '';
-            const calcVal = activeType ? computed.values[p.key] : undefined;
+            const calcVal = activeType && !isElectricalOrGeneric ? computed.values[p.key] : undefined;
             const isAutoTarget =
-              !!activeType && activeType.autoCalcMode === 'torus' && activeType.autoParamKey === p.key;
+              !isElectricalOrGeneric &&
+              !!activeType &&
+              activeType.autoCalcMode === 'torus' &&
+              activeType.autoParamKey === p.key;
+            const inputType = p.inputType || 'number';
+            const isOptional = isElectricalOrGeneric && p.required === false;
+
             return (
               <label key={p.key} className="block">
                 <span className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-300">
                   <span>{p.label}</span>
-                  {isAutoTarget && (
+                  {isAutoTarget ? (
                     <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
                       Otomatis
                     </span>
-                  )}
+                  ) : isOptional ? (
+                    <span className="text-[10px] font-normal text-slate-400">Opsional</span>
+                  ) : null}
                 </span>
                 <div className="relative">
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={
-                      isAutoTarget
-                        ? areParamsComplete
-                          ? String(calcVal ?? '')
-                          : ''
-                        : rawVal
-                    }
-                    readOnly={isAutoTarget}
-                    onChange={(e) => {
-                      if (isAutoTarget) return;
-                      setInputs((prev) => ({ ...prev, [p.key]: e.target.value }));
-                    }}
-                    placeholder={isAutoTarget ? 'Otomatis' : ''}
-                    className={`h-8 w-full rounded-md border px-2.5 pr-9 font-mono text-xs focus:border-blue-600 focus:outline-none ${
-                      isAutoTarget
-                        ? 'border-blue-300 bg-blue-50/70 text-blue-900 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200'
-                        : 'border-slate-300 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
-                    }`}
-                  />
-                  <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400">
-                    {p.unit}
-                  </span>
+                  {inputType === 'select' ? (
+                    <select
+                      value={rawVal}
+                      onChange={(e) => setInputs((prev) => ({ ...prev, [p.key]: e.target.value }))}
+                      className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      <option value="">-- {isOptional ? 'Semua' : 'Pilih'} --</option>
+                      {(p.options || []).map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <>
+                      <input
+                        type="text"
+                        inputMode={inputType === 'number' ? 'decimal' : 'text'}
+                        value={
+                          isAutoTarget
+                            ? areParamsComplete
+                              ? String(calcVal ?? '')
+                              : ''
+                            : rawVal
+                        }
+                        readOnly={isAutoTarget}
+                        onChange={(e) => {
+                          if (isAutoTarget) return;
+                          setInputs((prev) => ({ ...prev, [p.key]: e.target.value }));
+                        }}
+                        placeholder={isAutoTarget ? 'Otomatis' : p.placeholder || ''}
+                        className={`h-8 w-full rounded-md border px-2.5 text-xs focus:border-blue-600 focus:outline-none ${
+                          p.unit ? 'pr-9' : ''
+                        } ${inputType === 'number' ? 'font-mono' : ''} ${
+                          isAutoTarget
+                            ? 'border-blue-300 bg-blue-50/70 text-blue-900 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200'
+                            : 'border-slate-300 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
+                        }`}
+                      />
+                      {p.unit && (
+                        <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400">
+                          {p.unit}
+                        </span>
+                      )}
+                    </>
+                  )}
                 </div>
               </label>
             );
           })}
         </div>
 
-        {activeType && computed.error && (
+        {!isElectricalOrGeneric && activeType && computed.error && (
           <p className="mt-1.5 text-[11px] font-medium text-red-600 dark:text-red-400">
             {computed.error}
           </p>
@@ -758,6 +1035,15 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                 Lengkapi parameter:{' '}
                 <strong className="font-mono">{missingParamLabels.join(', ')}</strong> untuk menampilkan hasil pencarian.
               </span>
+            ) : isElectricalOrGeneric && activeType ? (
+              <>
+                Spesifikasi aktif:{' '}
+                <strong className="font-mono text-slate-900 dark:text-slate-100">
+                  {filledSpecPairs
+                    .map(({ param, raw }) => `${param.shortLabel}: ${raw}${param.unit ? ` ${param.unit}` : ''}`)
+                    .join(' · ')}
+                </strong>
+              </>
             ) : activeType ? (
               <>
                 Hasil terukur:{' '}
@@ -776,37 +1062,44 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <label
-              className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
-                showNearby
-                  ? 'border-amber-500 bg-amber-50 text-amber-800 dark:border-amber-600 dark:bg-amber-950/50 dark:text-amber-200'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
-              }`}
-              title="Tampilkan daftar part dengan ukuran mendekati parameter yang diisi"
-            >
-              <input
-                type="checkbox"
-                checked={showNearby}
-                onChange={(e) => setShowNearby(e.target.checked)}
-                className="h-3.5 w-3.5 accent-amber-600"
-              />
-              <span>Rekomendasi ukuran terdekat</span>
-            </label>
+            {!isElectricalOrGeneric && (
+              <label
+                className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+                  showNearby
+                    ? 'border-amber-500 bg-amber-50 text-amber-800 dark:border-amber-600 dark:bg-amber-950/50 dark:text-amber-200'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={showNearby}
+                  onChange={(e) => setShowNearby(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-amber-600"
+                />
+                <span>Rekomendasi ukuran terdekat</span>
+              </label>
+            )}
             <button
               type="button"
               disabled={!areParamsComplete || !queryTuple}
               onClick={() =>
                 onSearchInStock(
                   activeType?.id || dimensionTypes[0]?.id || '',
-                  queryTuple,
+                  isElectricalOrGeneric ? effectiveMatchQuery : queryTuple,
+                  {
+                    inStockOnly,
+                    includeHashtags,
+                    includeNotes,
+                    isSmart: isElectricalOrGeneric,
+                  },
                 )
               }
               className="inline-flex h-8 items-center gap-1.5 rounded-md bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
             >
               <Search className="h-3.5 w-3.5" />
-              Cari Stok{queryTuple ? ` (${queryTuple.replace(/x/g, '×')})` : ''}
+              Cari Stok{queryTuple ? ` (${isElectricalOrGeneric ? queryTuple : queryTuple.replace(/x/g, '×')})` : ''}
             </button>
-            {activeType && (
+            {activeType && !isElectricalOrGeneric && (
               <>
                 <button
                   type="button"
@@ -842,7 +1135,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         )}
       </div>
 
-      {/* Automatic Live Matching Spareparts Panel (#18) */}
+      {/* Automatic Live Matching Spareparts Panel (#18, #3) */}
       {effectiveMatchQuery && (
         <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -850,21 +1143,69 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               Part Cocok Otomatis — <span className="font-mono text-blue-700 dark:text-blue-300">{effectiveMatchQuery}</span>{' '}
               <span className="font-mono font-normal text-slate-500">({liveMatches.length} ditemukan)</span>
             </div>
-            {liveMatches.length > 10 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* Filter buttons matching Stok view (#3) */}
               <button
                 type="button"
-                onClick={() =>
-                  onSearchInStock(
-                    activeType?.id || dimensionTypes[0]?.id || '',
-                    effectiveMatchQuery,
-                  )
-                }
-                className="inline-flex h-7 items-center gap-1 rounded bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 cursor-pointer"
+                onClick={() => setInStockOnly((v) => !v)}
+                aria-pressed={inStockOnly}
+                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                  inStockOnly
+                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
               >
-                <ExternalLink className="h-3 w-3" />
-                Lihat semua ({liveMatches.length}) di Stok
+                <PackageCheck className="h-3.5 w-3.5" />
+                Ada Saldo
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => setIncludeHashtags((v) => !v)}
+                aria-pressed={includeHashtags}
+                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                  includeHashtags
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Hash className="h-3.5 w-3.5" />
+                Hashtag
+              </button>
+              <button
+                type="button"
+                onClick={() => setIncludeNotes((v) => !v)}
+                aria-pressed={includeNotes}
+                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                  includeNotes
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <StickyNote className="h-3.5 w-3.5" />
+                Catatan
+              </button>
+              {liveMatches.length > 10 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSearchInStock(
+                      activeType?.id || dimensionTypes[0]?.id || '',
+                      effectiveMatchQuery,
+                      {
+                        inStockOnly,
+                        includeHashtags,
+                        includeNotes,
+                        isSmart: isElectricalOrGeneric,
+                      },
+                    )
+                  }
+                  className="inline-flex h-7 items-center gap-1 rounded bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 cursor-pointer"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  Lihat semua ({liveMatches.length})
+                </button>
+              )}
+            </div>
           </div>
           {liveMatches.length === 0 ? (
             <p className="py-2 text-xs italic text-slate-500 dark:text-slate-400">
@@ -996,95 +1337,184 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         </div>
       )}
 
-      {/* 2D SVG + 3D Offline Three.js Split — ONLY shown when user typed a registered part (#10) */}
-      {activeType && (
-        <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
-          <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-            <div className="mb-1.5 flex items-center justify-between text-xs">
-              <span className="font-display font-semibold text-slate-800 dark:text-slate-100">
-                Skematik Teknis 2D ({activeType.name})
-              </span>
-              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">Offline SVG</span>
+      {/* 2D SVG + 3D Offline Three.js Split (Mechanical) OR Spec Summary Card (Electrical/Generic) */}
+      {activeType && isElectricalOrGeneric && (
+        <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Zap className="h-4 w-4 text-amber-500" />
+              <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Ringkasan Spesifikasi ({activeType.name})
+              </h3>
             </div>
-            <svg
-              viewBox="0 0 360 220"
-              className="h-56 w-full rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950 sm:h-60"
-              role="img"
-              aria-label={`Diagram 2D ${activeType.name}`}
-            >
-              <defs>
-                <pattern id="cadGrid" width="20" height="20" patternUnits="userSpaceOnUse">
-                  <path d="M 20 0 L 0 0 0 20" fill="none" stroke="currentColor" className="text-slate-200 dark:text-slate-800" strokeWidth="0.7" />
-                </pattern>
-              </defs>
-              <rect width="360" height="220" fill="url(#cadGrid)" />
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              Elektrik / Umum
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+            {activeType.params.map((p) => {
+              const raw = (inputs[p.key] || '').trim();
+              return (
+                <div
+                  key={p.key}
+                  className="rounded-md border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+                    <span>{p.label}</span>
+                    <span>{p.required === false ? 'Opsional' : 'Wajib'}</span>
+                  </div>
+                  <div className="mt-1 font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {raw ? `${raw}${p.unit ? ` ${p.unit}` : ''}` : '-'}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {activeType.notes && (
+            <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+              {activeType.notes}
+            </p>
+          )}
+        </div>
+      )}
 
-              <g transform="translate(105, 110)">
-                <circle r="66" fill="#2563EB" fillOpacity="0.14" stroke="#2563EB" strokeWidth="2" />
-                <circle
-                  r={Math.max(20, Math.min(52, (computed.id / Math.max(computed.od, 1)) * 66))}
-                  fill={isDark ? '#020617' : '#F8FAFC'}
-                  stroke="#0F172A"
-                  className="dark:stroke-slate-200"
-                  strokeWidth="1.8"
-                />
-                <line x1="-78" y1="0" x2="78" y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
-                <line x1="0" y1="-78" x2="0" y2="78" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
-                <line x1="-66" y1="-82" x2="66" y2="-82" stroke="#1D4ED8" strokeWidth="1.2" />
-                <line x1="-66" y1="-66" x2="-66" y2="-88" stroke="#1D4ED8" strokeWidth="0.8" />
-                <line x1="66" y1="-66" x2="66" y2="-88" stroke="#1D4ED8" strokeWidth="0.8" />
-                <text x="0" y="-87" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[11px] font-semibold">
-                  OD {computed.od} mm
-                </text>
-                <text x="0" y="92" textAnchor="middle" className="fill-slate-800 dark:fill-slate-200 font-mono text-[11px] font-semibold">
-                  ID {computed.id} mm
-                </text>
-              </g>
-
-              <g transform="translate(272, 110)">
-                <line x1="-55" y1="0" x2="55" y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
-                {activeType.template === 'torus' ? (
-                  <>
-                    <circle cx="0" cy="-42" r="20" fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
-                    <circle cx="0" cy="42" r="20" fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
-                  </>
-                ) : (
-                  <>
-                    <rect x="-24" y="-62" width="48" height="32" rx="4" fill="#2563EB" fillOpacity="0.28" stroke="#2563EB" strokeWidth="2" />
-                    <rect x="-24" y="30" width="48" height="32" rx="4" fill="#2563EB" fillOpacity="0.28" stroke="#2563EB" strokeWidth="2" />
-                    {activeType.template === 'bearing' && (
-                      <>
-                        <circle cx="0" cy="-46" r="10" fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
-                        <circle cx="0" cy="46" r="10" fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
-                      </>
-                    )}
-                  </>
-                )}
-                <line x1="-24" y1="78" x2="24" y2="78" stroke="#1D4ED8" strokeWidth="1.2" />
-                <text x="0" y="92" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[11px] font-semibold">
-                  {activeType.template === 'torus' ? `CS ${computed.cs} mm` : `T/B ${computed.width} mm`}
-                </text>
-                <text x="0" y="-82" textAnchor="middle" className="fill-slate-600 dark:fill-slate-400 font-sans text-[10px]">
-                  Penampang Samping
-                </text>
-              </g>
-            </svg>
+      {activeType && !isElectricalOrGeneric && (
+        <div className="space-y-2">
+          {/* Scale selector bar for 2D & 3D schematics (#2) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+              <Ruler className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+              <span className="font-semibold">Skala Skema 2D & 3D</span>
+              {svgMetrics.isClamped && activeScaleObj.mult !== null && (
+                <span className="text-[10px] text-amber-700 dark:text-amber-400">
+                  (tampilan 2D dibatasi agar muat)
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {SCALE_OPTIONS.map((opt) => {
+                const active = schematicScale === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setSchematicScale(opt.value)}
+                    className={`h-7 rounded border px-2 font-mono text-[11px] font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-            <div className="mb-1.5 flex items-center justify-between text-xs">
-              <span className="font-display font-semibold text-slate-800 dark:text-slate-100">
-                Pratinjau 3D Interaktif ({activeType.name})
-              </span>
-              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">WebGL Offline</span>
+          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+            <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+              <div className="mb-1.5 flex items-center justify-between text-xs">
+                <span className="font-display font-semibold text-slate-800 dark:text-slate-100">
+                  Skematik Teknis 2D ({activeType.name})
+                </span>
+                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  Skala: {activeScaleObj.label} · SVG
+                </span>
+              </div>
+              <svg
+                viewBox="0 0 360 220"
+                className="h-56 w-full rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950 sm:h-60"
+                role="img"
+                aria-label={`Diagram 2D ${activeType.name} skala ${activeScaleObj.label}`}
+              >
+                <defs>
+                  <pattern id="cadGrid" width="20" height="20" patternUnits="userSpaceOnUse">
+                    <path d="M 20 0 L 0 0 0 20" fill="none" stroke="currentColor" className="text-slate-200 dark:text-slate-800" strokeWidth="0.7" />
+                  </pattern>
+                </defs>
+                <rect width="360" height="220" fill="url(#cadGrid)" />
+
+                <g transform="translate(115, 108)">
+                  <circle r={svgMetrics.rOut} fill="#2563EB" fillOpacity="0.14" stroke="#2563EB" strokeWidth="2" />
+                  <circle
+                    r={svgMetrics.rIn}
+                    fill={isDark ? '#020617' : '#F8FAFC'}
+                    stroke="#0F172A"
+                    className="dark:stroke-slate-200"
+                    strokeWidth="1.8"
+                  />
+                  <line x1={-svgMetrics.rOut - 10} y1="0" x2={svgMetrics.rOut + 10} y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+                  <line x1="0" y1={-svgMetrics.rOut - 10} x2="0" y2={svgMetrics.rOut + 10} stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+                  <line x1={-svgMetrics.rOut} y1={-svgMetrics.rOut - 12} x2={svgMetrics.rOut} y2={-svgMetrics.rOut - 12} stroke="#1D4ED8" strokeWidth="1.2" />
+                  <line x1={-svgMetrics.rOut} y1={-svgMetrics.rOut} x2={-svgMetrics.rOut} y2={-svgMetrics.rOut - 16} stroke="#1D4ED8" strokeWidth="0.8" />
+                  <line x1={svgMetrics.rOut} y1={-svgMetrics.rOut} x2={svgMetrics.rOut} y2={-svgMetrics.rOut - 16} stroke="#1D4ED8" strokeWidth="0.8" />
+                  <text x="0" y={Math.max(-96, -svgMetrics.rOut - 16)} textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                    OD {computed.od} mm
+                  </text>
+                  <text x="0" y={Math.min(96, svgMetrics.rOut + 18)} textAnchor="middle" className="fill-slate-800 dark:fill-slate-200 font-mono text-[10px] font-semibold">
+                    ID {computed.id} mm
+                  </text>
+                </g>
+
+                <g transform="translate(278, 108)">
+                  <line x1="-50" y1="0" x2="50" y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+                  {activeType.template === 'torus' ? (
+                    <>
+                      <circle cx="0" cy={-(svgMetrics.rIn + svgMetrics.crossH / 2)} r={Math.max(4, svgMetrics.crossH / 2)} fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
+                      <circle cx="0" cy={svgMetrics.rIn + svgMetrics.crossH / 2} r={Math.max(4, svgMetrics.crossH / 2)} fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
+                    </>
+                  ) : (
+                    <>
+                      <rect x={-svgMetrics.crossW / 2} y={-svgMetrics.rOut} width={svgMetrics.crossW} height={svgMetrics.crossH} rx="3" fill="#2563EB" fillOpacity="0.28" stroke="#2563EB" strokeWidth="2" />
+                      <rect x={-svgMetrics.crossW / 2} y={svgMetrics.rIn} width={svgMetrics.crossW} height={svgMetrics.crossH} rx="3" fill="#2563EB" fillOpacity="0.28" stroke="#2563EB" strokeWidth="2" />
+                      {activeType.template === 'bearing' && (
+                        <>
+                          <circle cx="0" cy={-(svgMetrics.rIn + svgMetrics.crossH / 2)} r={Math.max(3, Math.min(svgMetrics.crossW, svgMetrics.crossH) * 0.35)} fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
+                          <circle cx="0" cy={svgMetrics.rIn + svgMetrics.crossH / 2} r={Math.max(3, Math.min(svgMetrics.crossW, svgMetrics.crossH) * 0.35)} fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
+                        </>
+                      )}
+                    </>
+                  )}
+                  <text x="0" y={Math.min(96, svgMetrics.rOut + 18)} textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                    {activeType.template === 'torus' ? `CS ${computed.cs} mm` : `T/B ${computed.width} mm`}
+                  </text>
+                  <text x="0" y="-88" textAnchor="middle" className="fill-slate-600 dark:fill-slate-400 font-sans text-[10px]">
+                    Penampang Samping
+                  </text>
+                </g>
+
+                {/* Dynamic mm reference scale bar */}
+                <g transform="translate(14, 206)">
+                  <line x1="0" y1="0" x2={svgMetrics.barPx} y2="0" stroke="currentColor" className="text-slate-700 dark:text-slate-300" strokeWidth="2" />
+                  <line x1="0" y1="-4" x2="0" y2="4" stroke="currentColor" className="text-slate-700 dark:text-slate-300" strokeWidth="1.5" />
+                  <line x1={svgMetrics.barPx} y1="-4" x2={svgMetrics.barPx} y2="4" stroke="currentColor" className="text-slate-700 dark:text-slate-300" strokeWidth="1.5" />
+                  <text x={svgMetrics.barPx + 6} y="3" className="fill-slate-700 dark:fill-slate-300 font-mono text-[10px] font-semibold">
+                    {svgMetrics.barMm} mm
+                  </text>
+                </g>
+              </svg>
             </div>
-            <Part3DViewer
-              template={activeType.template}
-              idMm={computed.id}
-              odMm={computed.od}
-              widthMm={activeType.template === 'torus' ? computed.cs : computed.width}
-              isDark={isDark}
-            />
+
+            <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+              <div className="mb-1.5 flex items-center justify-between text-xs">
+                <span className="font-display font-semibold text-slate-800 dark:text-slate-100">
+                  Pratinjau 3D Interaktif ({activeType.name})
+                </span>
+                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  Skala: {activeScaleObj.label} · WebGL
+                </span>
+              </div>
+              <Part3DViewer
+                template={activeType.template}
+                idMm={computed.id}
+                odMm={computed.od}
+                widthMm={activeType.template === 'torus' ? computed.cs : computed.width}
+                isDark={isDark}
+                scaleValue={activeScaleObj.mult}
+                scaleLabel={activeScaleObj.label}
+              />
+            </div>
           </div>
         </div>
       )}
@@ -1172,7 +1602,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         )}
       </div>
 
-      {/* Add New Part Type Modal (#11) */}
+      {/* Add New Part Type Modal (#11, #5) */}
       {showAddPart && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
@@ -1191,28 +1621,50 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   required
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="cth: Mechanical Seal / V-Belt"
+                  placeholder="cth: Contactor / Relay / Mechanical Seal"
                   className="h-9 w-full rounded border border-slate-300 bg-white px-2.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </label>
               <label className="block">
-                <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Model 3D & Skematik</span>
+                <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Kategori</span>
                 <select
-                  value={newTemplate}
+                  value={newCategory}
                   onChange={(e) => {
-                    const tpl = e.target.value as DimTemplate;
-                    setNewTemplate(tpl);
-                    setNewAutoMode(tpl === 'torus' ? 'torus' : 'none');
+                    const cat = e.target.value as 'mechanical' | 'electrical';
+                    setNewCategory(cat);
+                    if (cat === 'electrical') {
+                      setNewTemplate('electrical');
+                      setNewAutoMode('none');
+                    } else {
+                      setNewTemplate('lip_seal');
+                    }
                   }}
                   className="h-9 w-full rounded border border-slate-300 bg-white px-2.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 >
-                  <option value="lip_seal">Lip Seal (tanpa parameter otomatis)</option>
-                  <option value="oil_seal">Oil Seal (tanpa parameter otomatis)</option>
-                  <option value="bearing">Bearing (tanpa parameter otomatis)</option>
-                  <option value="torus">O-Ring / Torus (rumus OD = ID + 2×CS)</option>
-                  <option value="custom">Cincin Kustom</option>
+                  <option value="mechanical">Mekanis (Skematik 2D/3D mm)</option>
+                  <option value="electrical">Elektrik / Umum (Parameter Spesifikasi)</option>
                 </select>
               </label>
+              {newCategory === 'mechanical' && (
+                <label className="block">
+                  <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Model 3D & Skematik</span>
+                  <select
+                    value={newTemplate}
+                    onChange={(e) => {
+                      const tpl = e.target.value as DimTemplate;
+                      setNewTemplate(tpl);
+                      setNewAutoMode(tpl === 'torus' ? 'torus' : 'none');
+                    }}
+                    className="h-9 w-full rounded border border-slate-300 bg-white px-2.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  >
+                    <option value="lip_seal">Lip Seal (tanpa parameter otomatis)</option>
+                    <option value="oil_seal">Oil Seal (tanpa parameter otomatis)</option>
+                    <option value="bearing">Bearing (tanpa parameter otomatis)</option>
+                    <option value="torus">O-Ring / Torus (rumus OD = ID + 2×CS)</option>
+                    <option value="custom">Cincin Kustom</option>
+                  </select>
+                </label>
+              )}
               <label className="block">
                 <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">
                   Alias Smart Search (pisahkan dengan koma)
@@ -1220,7 +1672,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                 <input
                   value={newKeywords}
                   onChange={(e) => setNewKeywords(e.target.value)}
-                  placeholder="cth: mech seal, mechanical seal, m-seal"
+                  placeholder="cth: contactor, kontaktor, relay"
                   className="h-9 w-full rounded border border-slate-300 bg-white px-2.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </label>
@@ -1244,17 +1696,17 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         </div>
       )}
 
-      {/* Custom Parameter Editor Modal for Active Part (#11) */}
+      {/* Custom Parameter Editor Modal for Active Part (#11, #5) */}
       {showParamEditor && activeType && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
-          <div className="flex max-h-[85vh] w-full max-w-xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+          <div className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
               <div>
                 <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Parameter Kustom — {activeType.name}
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Tambah, ubah label, satuan, atau hapus parameter sesuai kebutuhan part ini.
+                  Tambah, ubah label, tipe input (Angka/Teks/Dropdown), satuan, status Wajib/Opsional, atau hapus parameter.
                 </p>
               </div>
               <IconBtn size="sm" tooltip="Tutup" onClick={() => setShowParamEditor(false)}>
@@ -1265,89 +1717,146 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               {activeType.params.map((p) => (
                 <div
                   key={p.key}
-                  className="grid grid-cols-12 items-center gap-2 rounded border border-slate-200 p-2 dark:border-slate-800"
+                  className="space-y-1.5 rounded border border-slate-200 p-2 dark:border-slate-800"
                 >
-                  <input
-                    value={p.label}
-                    onChange={(e) => handleRenameParam(p.key, { label: e.target.value })}
-                    className="col-span-5 h-8 rounded border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-950"
-                    placeholder="Label parameter"
-                  />
-                  <input
-                    value={p.shortLabel}
-                    onChange={(e) => handleRenameParam(p.key, { shortLabel: e.target.value })}
-                    className="col-span-2 h-8 rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
-                    placeholder="Singkat"
-                  />
-                  <input
-                    value={p.unit}
-                    onChange={(e) => handleRenameParam(p.key, { unit: e.target.value })}
-                    className="col-span-2 h-8 rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
-                    placeholder="mm"
-                  />
-                  <select
-                    value={p.role}
-                    onChange={(e) =>
-                      handleRenameParam(p.key, { role: e.target.value as DimParamDef['role'] })
-                    }
-                    className="col-span-2 h-8 rounded border border-slate-300 bg-white px-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
-                  >
-                    <option value="id">ID</option>
-                    <option value="od">OD</option>
-                    <option value="cs">CS</option>
-                    <option value="width">Lebar/T</option>
-                  </select>
-                  <div className="col-span-1 flex justify-end">
-                    <IconBtn
-                      size="sm"
-                      tone="danger"
-                      tooltip="Hapus parameter"
-                      disabled={activeType.params.length <= 1}
-                      onClick={() => handleRemoveParam(p.key)}
+                  <div className="grid grid-cols-12 items-center gap-1.5">
+                    <input
+                      value={p.label}
+                      onChange={(e) => handleRenameParam(p.key, { label: e.target.value })}
+                      className="col-span-4 h-8 rounded border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-950"
+                      placeholder="Label parameter"
+                    />
+                    <input
+                      value={p.shortLabel}
+                      onChange={(e) => handleRenameParam(p.key, { shortLabel: e.target.value })}
+                      className="col-span-2 h-8 rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
+                      placeholder="Singkat"
+                    />
+                    <input
+                      value={p.unit}
+                      onChange={(e) => handleRenameParam(p.key, { unit: e.target.value })}
+                      className="col-span-1 h-8 rounded border border-slate-300 bg-white px-1.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                      placeholder="Sat."
+                    />
+                    <select
+                      value={p.inputType || 'number'}
+                      onChange={(e) =>
+                        handleRenameParam(p.key, { inputType: e.target.value as DimParamInputType })
+                      }
+                      className="col-span-2 h-8 rounded border border-slate-300 bg-white px-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </IconBtn>
+                      <option value="number">Angka</option>
+                      <option value="text">Teks</option>
+                      <option value="select">Dropdown</option>
+                    </select>
+                    <label className="col-span-2 flex items-center justify-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={p.required !== false}
+                        onChange={(e) => handleRenameParam(p.key, { required: e.target.checked })}
+                      />
+                      <span>Wajib</span>
+                    </label>
+                    <div className="col-span-1 flex justify-end">
+                      <IconBtn
+                        size="sm"
+                        tone="danger"
+                        tooltip="Hapus parameter"
+                        disabled={activeType.params.length <= 1}
+                        onClick={() => handleRemoveParam(p.key)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </IconBtn>
+                    </div>
                   </div>
+                  {(p.inputType || 'number') === 'select' && (
+                    <input
+                      value={(p.options || []).join(', ')}
+                      onChange={(e) =>
+                        handleRenameParam(p.key, {
+                          options: e.target.value
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                      placeholder="Opsi dropdown (pisahkan koma, cth: NPN, PNP, Relay)"
+                      className="h-7 w-full rounded border border-slate-300 bg-slate-50 px-2 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  )}
                 </div>
               ))}
 
               <form
                 onSubmit={handleAddParam}
-                className="grid grid-cols-12 items-center gap-2 border-t border-slate-200 pt-3 dark:border-slate-800"
+                className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800"
               >
-                <input
-                  value={newParamLabel}
-                  onChange={(e) => setNewParamLabel(e.target.value)}
-                  placeholder="Parameter baru (cth: Sudut Bibir)"
-                  className="col-span-5 h-8 rounded border border-slate-300 bg-slate-50 px-2 dark:border-slate-700 dark:bg-slate-950"
-                />
-                <input
-                  value={newParamShort}
-                  onChange={(e) => setNewParamShort(e.target.value)}
-                  placeholder="Kode"
-                  className="col-span-2 h-8 rounded border border-slate-300 bg-slate-50 px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
-                />
-                <input
-                  value={newParamUnit}
-                  onChange={(e) => setNewParamUnit(e.target.value)}
-                  placeholder="mm"
-                  className="col-span-2 h-8 rounded border border-slate-300 bg-slate-50 px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
-                />
-                <select
-                  value={newParamRole}
-                  onChange={(e) => setNewParamRole(e.target.value as DimParamDef['role'])}
-                  className="col-span-2 h-8 rounded border border-slate-300 bg-slate-50 px-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
-                >
-                  <option value="width">Lebar/T</option>
-                  <option value="id">ID</option>
-                  <option value="od">OD</option>
-                  <option value="cs">CS</option>
-                </select>
-                <div className="col-span-1 flex justify-end">
-                  <IconBtn type="submit" size="sm" tone="primary" tooltip="Tambah parameter">
-                    <Plus className="h-4 w-4" />
-                  </IconBtn>
+                <div className="grid grid-cols-12 items-center gap-1.5">
+                  <input
+                    value={newParamLabel}
+                    onChange={(e) => setNewParamLabel(e.target.value)}
+                    placeholder="Parameter baru (cth: Merk / Arus)"
+                    className="col-span-4 h-8 rounded border border-slate-300 bg-slate-50 px-2 dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={newParamShort}
+                    onChange={(e) => setNewParamShort(e.target.value)}
+                    placeholder="Kode"
+                    className="col-span-2 h-8 rounded border border-slate-300 bg-slate-50 px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={newParamUnit}
+                    onChange={(e) => setNewParamUnit(e.target.value)}
+                    placeholder="Sat."
+                    className="col-span-1 h-8 rounded border border-slate-300 bg-slate-50 px-1.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <select
+                    value={newParamInputType}
+                    onChange={(e) => setNewParamInputType(e.target.value as DimParamInputType)}
+                    className="col-span-2 h-8 rounded border border-slate-300 bg-slate-50 px-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    <option value="number">Angka</option>
+                    <option value="text">Teks</option>
+                    <option value="select">Dropdown</option>
+                  </select>
+                  <label className="col-span-2 flex items-center justify-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={newParamRequired}
+                      onChange={(e) => setNewParamRequired(e.target.checked)}
+                    />
+                    <span>Wajib</span>
+                  </label>
+                  <div className="col-span-1 flex justify-end">
+                    <IconBtn type="submit" size="sm" tone="primary" tooltip="Tambah parameter">
+                      <Plus className="h-4 w-4" />
+                    </IconBtn>
+                  </div>
                 </div>
+                {!isElectricalOrGeneric && (
+                  <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                    <span>Peran dimensi mekanis:</span>
+                    <select
+                      value={newParamRole}
+                      onChange={(e) => setNewParamRole(e.target.value as DimParamDef['role'])}
+                      className="h-7 rounded border border-slate-300 bg-slate-50 px-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                    >
+                      <option value="width">Lebar/T</option>
+                      <option value="id">ID</option>
+                      <option value="od">OD</option>
+                      <option value="cs">CS</option>
+                      <option value="spec">Spek Umum</option>
+                    </select>
+                  </div>
+                )}
+                {newParamInputType === 'select' && (
+                  <input
+                    value={newParamOptions}
+                    onChange={(e) => setNewParamOptions(e.target.value)}
+                    placeholder="Opsi dropdown (pisahkan koma, cth: 1P, 2P, 3P, 4P)"
+                    className="h-8 w-full rounded border border-slate-300 bg-slate-50 px-2 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                  />
+                )}
               </form>
             </div>
           </div>

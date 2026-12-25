@@ -10,6 +10,9 @@ interface Part3DViewerProps {
   odMm: number;
   widthMm: number;
   isDark: boolean;
+  /** Physical-relative scale multiplier (null/undefined = Auto Fit, 1 = 1:1, 0.5 = 1:2, 2 = 2:1, etc.) */
+  scaleValue?: number | null;
+  scaleLabel?: string;
 }
 
 const isSoftwareGl = (() => {
@@ -26,13 +29,23 @@ const isSoftwareGl = (() => {
   }
 })();
 
-function buildPartGroup(template: DimTemplate, idMm: number, odMm: number, widthMm: number): THREE.Group {
+function buildPartGroup(
+  template: DimTemplate,
+  idMm: number,
+  odMm: number,
+  widthMm: number,
+  scaleValue?: number | null,
+): THREE.Group {
   const group = new THREE.Group();
   const safeOd = Math.max(odMm, idMm + 2, 6);
   const safeId = Math.max(1, Math.min(idMm, safeOd - 1.5));
   const safeW = Math.max(1, widthMm);
 
-  const scale = 3.2 / Math.max(safeOd, safeW * 1.4);
+  // Auto fit normalizes OD to ~3.2 scene units. Fixed scale uses 1 scene unit = 25 mm reference × scaleValue.
+  const scale =
+    scaleValue && scaleValue > 0
+      ? (scaleValue / 25)
+      : 3.2 / Math.max(safeOd, safeW * 1.4);
   const rIn = (safeId / 2) * scale;
   const rOut = (safeOd / 2) * scale;
   const h = safeW * scale;
@@ -220,10 +233,20 @@ function buildPartGroup(template: DimTemplate, idMm: number, odMm: number, width
   return group;
 }
 
-export const Part3DViewer: React.FC<Part3DViewerProps> = ({ template, idMm, odMm, widthMm, isDark }) => {
+export const Part3DViewer: React.FC<Part3DViewerProps> = ({
+  template,
+  idMm,
+  odMm,
+  widthMm,
+  isDark,
+  scaleValue = null,
+  scaleLabel = 'Auto',
+}) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const stateRef = useRef<{
     scene?: THREE.Scene;
+    camera?: THREE.PerspectiveCamera;
+    controls?: OrbitControls;
     partGroup?: THREE.Group;
     requestRender?: () => void;
     bgColor?: THREE.Color;
@@ -301,8 +324,8 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({ template, idMm, odMm
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
     controls.target.set(0, 0.35, 0);
-    controls.minDistance = 2;
-    controls.maxDistance = 12;
+    controls.minDistance = 0.8;
+    controls.maxDistance = 30;
     controls.update();
 
     let frameId = 0;
@@ -357,10 +380,10 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({ template, idMm, odMm
 
     controls.addEventListener('change', requestRender);
 
-    const initialGroup = buildPartGroup(template, idMm, odMm, widthMm);
+    const initialGroup = buildPartGroup(template, idMm, odMm, widthMm, scaleValue);
     scene.add(initialGroup);
 
-    stateRef.current = { scene, partGroup: initialGroup, requestRender };
+    stateRef.current = { scene, camera, controls, partGroup: initialGroup, requestRender };
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -400,9 +423,9 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({ template, idMm, odMm
     };
   }, [isDark]);
 
-  // Update 3D geometry live when dimensions or part type change
+  // Update 3D geometry live when dimensions, part type, or scale ratio change
   useEffect(() => {
-    const { scene, partGroup, requestRender } = stateRef.current;
+    const { scene, camera, controls, partGroup, requestRender } = stateRef.current;
     if (!scene || !requestRender) return;
     if (partGroup) {
       scene.remove(partGroup);
@@ -415,15 +438,24 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({ template, idMm, odMm
         }
       });
     }
-    const nextGroup = buildPartGroup(template, idMm, odMm, widthMm);
+    const nextGroup = buildPartGroup(template, idMm, odMm, widthMm, scaleValue);
     scene.add(nextGroup);
     stateRef.current.partGroup = nextGroup;
+    // Reset camera framing when user picks Auto Fit so it cleanly fills the viewport
+    if (!scaleValue && camera && controls) {
+      camera.position.set(3.2, 2.5, 4.1);
+      controls.target.set(0, 0.35, 0);
+      controls.update();
+    }
     requestRender();
-  }, [template, idMm, odMm, widthMm]);
+  }, [template, idMm, odMm, widthMm, scaleValue]);
 
   return (
     <div className="relative h-64 w-full overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 sm:h-72">
       <div ref={mountRef} className="h-full w-full" />
+      <div className="pointer-events-none absolute left-2 top-2 rounded bg-slate-900/75 px-2 py-0.5 font-mono text-[10px] font-medium text-white">
+        Skala: {scaleLabel} · OD {odMm} mm
+      </div>
       <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-slate-900/75 px-2 py-0.5 text-[10px] font-medium text-white">
         Seret untuk putar · Scroll/pinch untuk zoom (3D Offline)
       </div>

@@ -34,9 +34,11 @@ import type {
   BackupSnapshot,
   ColorRule,
   DimParamDef,
+  DimParamInputType,
   DimTemplate,
   PartDimensionType,
   PartOverride,
+  SearchSynonymGroup,
   SmartMatchMode,
   SyncBundle,
   ThemeMode,
@@ -205,8 +207,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newColorName, setNewColorName] = useState('');
   const [newColorHex, setNewColorHex] = useState('#0D9488');
   const [newTypeName, setNewTypeName] = useState('');
+  const [newTypeCategory, setNewTypeCategory] = useState<'mechanical' | 'electrical'>('mechanical');
   const [newTypeTemplate, setNewTypeTemplate] = useState<DimTemplate>('lip_seal');
   const [newTypeKeywords, setNewTypeKeywords] = useState('');
+  const [newSynLabel, setNewSynLabel] = useState('');
+  const [newSynTerms, setNewSynTerms] = useState('');
   const [resetConfirm, setResetConfirm] = useState(false);
 
   // Backup / restore state
@@ -221,8 +226,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Per-part parameter addition drafts
   const [paramDraft, setParamDraft] = useState<
-    Record<string, { label: string; short: string; unit: string; role: DimParamDef['role'] }>
+    Record<
+      string,
+      {
+        label: string;
+        short: string;
+        unit: string;
+        role: DimParamDef['role'];
+        inputType: DimParamInputType;
+        options: string;
+        required: boolean;
+      }
+    >
   >({});
+
+  const searchSynonyms = settings.searchSynonyms || [];
+
+  const updateSynonymGroup = (id: string, patch: Partial<SearchSynonymGroup>) => {
+    onUpdateSettings({
+      searchSynonyms: searchSynonyms.map((g) => (g.id === id ? { ...g, ...patch } : g)),
+    });
+  };
+
+  const addSynonymGroup = () => {
+    const terms = Array.from(
+      new Set(
+        newSynTerms
+          .split(',')
+          .map((t) => t.trim().toLowerCase())
+          .filter((t) => t.length >= 2),
+      ),
+    );
+    if (terms.length < 2) return;
+    const next: SearchSynonymGroup = {
+      id: `syn_${Date.now()}`,
+      label: newSynLabel.trim() || terms[0],
+      terms,
+      enabled: true,
+    };
+    onUpdateSettings({ searchSynonyms: [...searchSynonyms, next] });
+    setNewSynLabel('');
+    setNewSynTerms('');
+  };
+
+  const deleteSynonymGroup = (id: string) => {
+    onUpdateSettings({
+      searchSynonyms: searchSynonyms.filter((g) => g.id !== id),
+    });
+  };
 
   const updateAutoBackup = (patch: Partial<AutoBackupSettings>) => {
     onUpdateSettings({
@@ -296,9 +347,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const addParamToType = (typeId: string) => {
     const draft = paramDraft[typeId];
     if (!draft || !draft.label.trim()) return;
-    const shortLabel = (draft.short.trim() || draft.label.slice(0, 3)).toUpperCase();
+    const shortLabel = (draft.short.trim() || draft.label.slice(0, 4)).toUpperCase();
     const keyBase = shortLabel.replace(/[^A-Z0-9_]/gi, '') || `P${Date.now()}`;
+    const opts =
+      draft.inputType === 'select'
+        ? draft.options
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
     updateDimType(typeId, (dt) => {
+      const isElec =
+        dt.category === 'electrical' ||
+        dt.category === 'other' ||
+        dt.template === 'electrical' ||
+        dt.template === 'generic';
       const uniqueKey = dt.params.some((p) => p.key === keyBase)
         ? `${keyBase}_${dt.params.length + 1}`
         : keyBase;
@@ -310,29 +373,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             key: uniqueKey,
             label: draft.label.trim(),
             shortLabel,
-            unit: draft.unit.trim() || 'mm',
-            role: draft.role,
+            unit: draft.unit.trim(),
+            role: isElec ? 'spec' : draft.role,
+            inputType: draft.inputType,
+            options: opts,
+            required: draft.required,
           },
         ],
-        sampleValues: { ...dt.sampleValues, [uniqueKey]: 10 },
+        sampleValues: isElec ? dt.sampleValues : { ...dt.sampleValues, [uniqueKey]: 10 },
       };
     });
     setParamDraft((prev) => ({
       ...prev,
-      [typeId]: { label: '', short: '', unit: 'mm', role: 'width' },
+      [typeId]: {
+        label: '',
+        short: '',
+        unit: '',
+        role: 'spec',
+        inputType: 'number',
+        options: '',
+        required: true,
+      },
     }));
   };
 
   const removeParamFromType = (typeId: string, paramKey: string) => {
     updateDimType(typeId, (dt) => {
       if (dt.params.length <= 1) return dt;
+      const isElec =
+        dt.category === 'electrical' ||
+        dt.category === 'other' ||
+        dt.template === 'electrical' ||
+        dt.template === 'generic';
       const nextParams = dt.params.filter((p) => p.key !== paramKey);
       const nextOrder = dt.dimensionOrder.filter((k) => k !== paramKey);
       const nextAutoKey = dt.autoParamKey === paramKey ? null : dt.autoParamKey;
       return {
         ...dt,
         params: nextParams,
-        dimensionOrder: nextOrder.length > 0 ? nextOrder : [nextParams[0].key],
+        dimensionOrder: isElec
+          ? nextOrder
+          : nextOrder.length > 0
+            ? nextOrder
+            : [nextParams[0].key],
         autoParamKey: nextAutoKey,
         autoCalcMode: nextAutoKey ? dt.autoCalcMode : 'none',
       };
@@ -347,27 +430,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
+    const isElec = newTypeCategory === 'electrical';
     const newType: PartDimensionType = {
       id,
       name,
-      template: newTypeTemplate,
+      category: newTypeCategory,
+      template: isElec ? 'electrical' : newTypeTemplate,
       keywords: kwList.length > 0 ? kwList : [name.toLowerCase()],
-      params:
-        newTypeTemplate === 'torus'
+      params: isElec
+        ? [
+            { key: 'SPEC1', label: 'Spesifikasi Utama', shortLabel: 'Utama', unit: '', role: 'spec', inputType: 'text', placeholder: 'cth: 2.2 kW / 16A / NPN', required: true },
+            { key: 'BRAND', label: 'Merk', shortLabel: 'Merk', unit: '', role: 'spec', inputType: 'text', placeholder: 'cth: Schneider, Omron', required: false },
+          ]
+        : newTypeTemplate === 'torus'
           ? [
-              { key: 'CS', label: 'Tebal (CS)', shortLabel: 'CS', unit: 'mm', role: 'cs' },
-              { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id' },
-              { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od' },
+              { key: 'CS', label: 'Tebal (CS)', shortLabel: 'CS', unit: 'mm', role: 'cs', inputType: 'number', required: true },
+              { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id', inputType: 'number', required: true },
+              { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od', inputType: 'number', required: true },
             ]
           : [
-              { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id' },
-              { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od' },
-              { key: 'W', label: 'Tebal / Lebar (T)', shortLabel: 'T', unit: 'mm', role: 'width' },
+              { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id', inputType: 'number', required: true },
+              { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od', inputType: 'number', required: true },
+              { key: 'W', label: 'Tebal / Lebar (T)', shortLabel: 'T', unit: 'mm', role: 'width', inputType: 'number', required: true },
             ],
-      dimensionOrder: newTypeTemplate === 'torus' ? ['CS', 'ID'] : ['ID', 'OD', 'W'],
-      autoCalcMode: newTypeTemplate === 'torus' ? 'torus' : 'none',
-      autoParamKey: newTypeTemplate === 'torus' ? 'OD' : null,
-      sampleValues: newTypeTemplate === 'torus' ? { CS: 3, ID: 20, OD: 26 } : { ID: 30, OD: 50, W: 10 },
+      dimensionOrder: isElec ? [] : newTypeTemplate === 'torus' ? ['CS', 'ID'] : ['ID', 'OD', 'W'],
+      autoCalcMode: isElec ? 'none' : newTypeTemplate === 'torus' ? 'torus' : 'none',
+      autoParamKey: !isElec && newTypeTemplate === 'torus' ? 'OD' : null,
+      sampleValues: isElec ? {} : newTypeTemplate === 'torus' ? { CS: 3, ID: 20, OD: 26 } : { ID: 30, OD: 50, W: 10 },
     };
     onUpdateSettings({ dimensionTypes: [...settings.dimensionTypes, newType] });
     setNewTypeName('');
@@ -730,24 +819,132 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </section>
 
+              {/* Search Synonym / Word Equivalence Settings (#1) */}
+              <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+                <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Penyamaan Nama / Sinonim Pencarian
+                </h2>
+                <p className="mt-1 text-slate-500 dark:text-slate-400">
+                  Aktifkan grup kata agar mencari <strong>1 kata</strong> (mis. <code className="font-mono">oring</code>) ikut menampilkan kata yang disamakan (mis. <code className="font-mono">o-ring</code>, <code className="font-mono">o ring</code>) baik pada mode <strong>OR</strong> maupun <strong>AND</strong>.
+                </p>
+
+                <div className="mt-3 space-y-2">
+                  {searchSynonyms.length === 0 ? (
+                    <p className="py-2 text-[11px] italic text-slate-500 dark:text-slate-400">
+                      Belum ada daftar penyamaan nama. Tambahkan di bawah ini.
+                    </p>
+                  ) : (
+                    searchSynonyms.map((grp) => (
+                      <div
+                        key={grp.id}
+                        className={`flex flex-wrap items-center gap-2 rounded-md border p-2.5 transition-colors ${
+                          grp.enabled
+                            ? 'border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-950/60'
+                            : 'border-slate-200/70 bg-slate-100/60 opacity-70 dark:border-slate-800/60 dark:bg-slate-900/40'
+                        }`}
+                      >
+                        <label
+                          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5"
+                          title={grp.enabled ? 'Aktif — klik untuk nonaktifkan' : 'Nonaktif — klik untuk aktifkan'}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={grp.enabled}
+                            onChange={(e) => updateSynonymGroup(grp.id, { enabled: e.target.checked })}
+                            className="h-4 w-4 accent-blue-600"
+                          />
+                        </label>
+                        <input
+                          type="text"
+                          value={grp.label || ''}
+                          onChange={(e) => updateSynonymGroup(grp.id, { label: e.target.value })}
+                          placeholder="Label"
+                          className="h-8 w-32 shrink-0 rounded border border-slate-300 bg-white px-2 font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                        <input
+                          type="text"
+                          value={grp.terms.join(', ')}
+                          onChange={(e) => {
+                            const nextTerms = e.target.value
+                              .split(',')
+                              .map((t) => t.trim().toLowerCase())
+                              .filter(Boolean);
+                            updateSynonymGroup(grp.id, { terms: nextTerms });
+                          }}
+                          placeholder="Pisahkan dengan koma (cth: oring, o-ring, o ring)"
+                          className="h-8 min-w-[180px] flex-1 rounded border border-slate-300 bg-white px-2.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                        <IconBtn
+                          size="sm"
+                          tone="danger"
+                          tooltip="Hapus grup sinonim"
+                          onClick={() => deleteSynonymGroup(grp.id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </IconBtn>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+                  <input
+                    type="text"
+                    value={newSynLabel}
+                    onChange={(e) => setNewSynLabel(e.target.value)}
+                    placeholder="Label grup (opsional)"
+                    className="h-9 w-40 rounded border border-slate-300 bg-white px-2.5 dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    type="text"
+                    value={newSynTerms}
+                    onChange={(e) => setNewSynTerms(e.target.value)}
+                    placeholder="Kata persamaan (cth: contactor, kontaktor)"
+                    className="h-9 min-w-[220px] flex-1 rounded border border-slate-300 bg-white px-3 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <button
+                    type="button"
+                    onClick={addSynonymGroup}
+                    disabled={
+                      newSynTerms
+                        .split(',')
+                        .map((t) => t.trim())
+                        .filter((t) => t.length >= 2).length < 2
+                    }
+                    className="inline-flex h-9 items-center gap-1.5 rounded bg-blue-600 px-3.5 font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Tambah Persamaan
+                  </button>
+                </div>
+              </section>
+
               <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <div className="mb-3">
                 <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Susunan Ukuran Part, Alias Smart Search & Parameter Otomatis
+                  Susunan Ukuran Part, Elektrik & Parameter Kustom
                 </h2>
                 <p className="mt-1 text-slate-500 dark:text-slate-400">
-                  Klik tombol <strong>Edit</strong> pada part untuk mengatur urutan <em>Defined Search</em>, alias <em>Smart Search</em>, parameter kustom, dan perhitungan otomatis.
+                  Klik <strong>Edit</strong> pada komponen mekanis (O-Ring, Seal, Bearing) maupun elektrik (Inverter, MCB, Sensor, dll.) untuk mengatur parameter Angka/Teks/Dropdown, status Wajib/Opsional, alias, dan auto-hitung.
                 </p>
               </div>
 
               <div className="space-y-2">
                 {settings.dimensionTypes.map((dt) => {
                   const isOpen = expandedDimId === dt.id;
+                  const isElec =
+                    dt.category === 'electrical' ||
+                    dt.category === 'other' ||
+                    dt.template === 'electrical' ||
+                    dt.template === 'generic';
                   const pDraft = paramDraft[dt.id] || {
                     label: '',
                     short: '',
-                    unit: 'mm',
-                    role: 'width' as DimParamDef['role'],
+                    unit: isElec ? '' : 'mm',
+                    role: (isElec ? 'spec' : 'width') as DimParamDef['role'],
+                    inputType: 'number' as DimParamInputType,
+                    options: '',
+                    required: true,
                   };
                   const autoVal =
                     dt.autoCalcMode === 'torus' && dt.autoParamKey ? dt.autoParamKey : '__none__';
@@ -763,15 +960,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <span className="font-semibold text-slate-900 dark:text-slate-100">
                             {dt.name}
                           </span>
-                          <span className="font-mono text-[11px] text-blue-700 dark:text-blue-300">
-                            {dt.dimensionOrder.join(' × ')}
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              isElec
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                : 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                            }`}
+                          >
+                            {isElec ? 'Elektrik / Umum' : 'Mekanis'}
                           </span>
+                          {!isElec && dt.dimensionOrder.length > 0 ? (
+                            <span className="font-mono text-[11px] text-blue-700 dark:text-blue-300">
+                              {dt.dimensionOrder.join(' × ')}
+                            </span>
+                          ) : (
+                            <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                              {dt.params.length} parameter
+                            </span>
+                          )}
                           <span className="text-[11px] text-slate-500 dark:text-slate-400">
                             {dt.keywords.length} alias
                           </span>
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                            · Otomatis: {autoVal === '__none__' ? 'Tidak ada' : autoVal}
-                          </span>
+                          {!isElec && (
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              · Otomatis: {autoVal === '__none__' ? 'Tidak ada' : autoVal}
+                            </span>
+                          )}
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
                           <button
@@ -812,90 +1026,92 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       {/* Expanded inline editor */}
                       {isOpen && (
                         <div className="space-y-3 border-t border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-[11px] font-medium text-slate-500">
-                                Urutan Defined:
-                              </span>
-                              {dt.dimensionOrder.map((k, idx) => {
-                                const p = dt.params.find((x) => x.key === k);
-                                return (
-                                  <div
-                                    key={k}
-                                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2 py-1 dark:border-slate-700 dark:bg-slate-800"
-                                  >
-                                    <span className="font-mono text-[11px] font-semibold">
-                                      {idx + 1}. {p?.shortLabel || k}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      disabled={idx === 0}
-                                      onClick={() => moveDimensionOrder(dt.id, idx, -1)}
-                                      title="Geser ke depan"
-                                      className="rounded p-0.5 hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-slate-700 cursor-pointer"
+                          {!isElec && (
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-[11px] font-medium text-slate-500">
+                                  Urutan Defined:
+                                </span>
+                                {dt.dimensionOrder.map((k, idx) => {
+                                  const p = dt.params.find((x) => x.key === k);
+                                  return (
+                                    <div
+                                      key={k}
+                                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2 py-1 dark:border-slate-700 dark:bg-slate-800"
                                     >
-                                      <ArrowUp className="h-3 w-3 -rotate-90" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={idx === dt.dimensionOrder.length - 1}
-                                      onClick={() => moveDimensionOrder(dt.id, idx, 1)}
-                                      title="Geser ke belakang"
-                                      className="rounded p-0.5 hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-slate-700 cursor-pointer"
+                                      <span className="font-mono text-[11px] font-semibold">
+                                        {idx + 1}. {p?.shortLabel || k}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={idx === 0}
+                                        onClick={() => moveDimensionOrder(dt.id, idx, -1)}
+                                        title="Geser ke depan"
+                                        className="rounded p-0.5 hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-slate-700 cursor-pointer"
+                                      >
+                                        <ArrowUp className="h-3 w-3 -rotate-90" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={idx === dt.dimensionOrder.length - 1}
+                                        onClick={() => moveDimensionOrder(dt.id, idx, 1)}
+                                        title="Geser ke belakang"
+                                        className="rounded p-0.5 hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-slate-700 cursor-pointer"
+                                      >
+                                        <ArrowDown className="h-3 w-3 -rotate-90" />
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                                <span className="text-slate-300">|</span>
+                                {dt.params.map((p) => {
+                                  const active = dt.dimensionOrder.includes(p.key);
+                                  return (
+                                    <label
+                                      key={p.key}
+                                      className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300"
                                     >
-                                      <ArrowDown className="h-3 w-3 -rotate-90" />
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                              <span className="text-slate-300">|</span>
-                              {dt.params.map((p) => {
-                                const active = dt.dimensionOrder.includes(p.key);
-                                return (
-                                  <label
-                                    key={p.key}
-                                    className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300"
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={active}
-                                      onChange={() => toggleParamInOrder(dt.id, p.key)}
-                                    />
-                                    <span>{p.shortLabel}</span>
-                                  </label>
-                                );
-                              })}
-                            </div>
+                                      <input
+                                        type="checkbox"
+                                        checked={active}
+                                        onChange={() => toggleParamInOrder(dt.id, p.key)}
+                                      />
+                                      <span>{p.shortLabel}</span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
 
-                            <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
-                              <span>Auto-hitung:</span>
-                              <select
-                                value={autoVal}
-                                onChange={(e) => {
-                                  const v = e.target.value;
-                                  updateDimType(dt.id, (cur) => ({
-                                    ...cur,
-                                    autoCalcMode: v === '__none__' ? 'none' : 'torus',
-                                    autoParamKey: v === '__none__' ? null : v,
-                                  }));
-                                }}
-                                className="h-7 rounded border border-slate-300 bg-white px-2 text-[11px] text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-                              >
-                                <option value="__none__">Tidak ada</option>
-                                {dt.params
-                                  .filter((p) => p.role === 'id' || p.role === 'od' || p.role === 'cs')
-                                  .map((p) => (
-                                    <option key={p.key} value={p.key}>
-                                      {p.shortLabel}
-                                    </option>
-                                  ))}
-                              </select>
-                            </label>
-                          </div>
+                              <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                                <span>Auto-hitung:</span>
+                                <select
+                                  value={autoVal}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    updateDimType(dt.id, (cur) => ({
+                                      ...cur,
+                                      autoCalcMode: v === '__none__' ? 'none' : 'torus',
+                                      autoParamKey: v === '__none__' ? null : v,
+                                    }));
+                                  }}
+                                  className="h-7 rounded border border-slate-300 bg-white px-2 text-[11px] text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                                >
+                                  <option value="__none__">Tidak ada</option>
+                                  {dt.params
+                                    .filter((p) => p.role === 'id' || p.role === 'od' || p.role === 'cs')
+                                    .map((p) => (
+                                      <option key={p.key} value={p.key}>
+                                        {p.shortLabel}
+                                      </option>
+                                    ))}
+                                </select>
+                              </label>
+                            </div>
+                          )}
 
                           <label className="block">
                             <span className="mb-1 block text-[11px] font-medium text-slate-500">
-                              Alias / Kata Kunci Smart Search (pisahkan dengan koma)
+                              Alias / Kata Kunci Deteksi di Menu Dimensi (pisahkan dengan koma)
                             </span>
                             <input
                               value={dt.keywords.join(', ')}
@@ -906,12 +1122,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   .filter(Boolean);
                                 updateDimType(dt.id, (cur) => ({ ...cur, keywords: nextKws }));
                               }}
-                              placeholder="cth: o-ring, oring, o ring"
+                              placeholder="cth: inverter, vfd, vsd"
                               className="h-8 w-full rounded border border-slate-300 bg-slate-50 px-2.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                             />
                           </label>
 
-                          <div className="space-y-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                          <div className="space-y-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
                             <div className="flex flex-wrap gap-1.5">
                               {dt.params.map((p) => (
                                 <div
@@ -920,7 +1136,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 >
                                   <span className="font-semibold">{p.label}</span>
                                   <span className="font-mono text-slate-400">
-                                    ({p.shortLabel}, {p.unit})
+                                    ({p.shortLabel}
+                                    {p.unit ? `, ${p.unit}` : ''}
+                                    {` · ${p.inputType || 'number'}`}
+                                    {p.required === false ? ' · opsional' : ''})
                                   </span>
                                   {dt.params.length > 1 && (
                                     <button
@@ -935,66 +1154,114 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 </div>
                               ))}
                             </div>
-                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                              <input
-                                value={pDraft.label}
-                                onChange={(e) =>
-                                  setParamDraft((prev) => ({
-                                    ...prev,
-                                    [dt.id]: { ...pDraft, label: e.target.value },
-                                  }))
-                                }
-                                placeholder="Label parameter baru"
-                                className="h-7 min-w-[140px] flex-1 rounded border border-slate-300 bg-white px-2 text-[11px] dark:border-slate-700 dark:bg-slate-950"
-                              />
-                              <input
-                                value={pDraft.short}
-                                onChange={(e) =>
-                                  setParamDraft((prev) => ({
-                                    ...prev,
-                                    [dt.id]: { ...pDraft, short: e.target.value },
-                                  }))
-                                }
-                                placeholder="Kode"
-                                className="h-7 w-16 rounded border border-slate-300 bg-white px-2 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
-                              />
-                              <input
-                                value={pDraft.unit}
-                                onChange={(e) =>
-                                  setParamDraft((prev) => ({
-                                    ...prev,
-                                    [dt.id]: { ...pDraft, unit: e.target.value },
-                                  }))
-                                }
-                                placeholder="mm"
-                                className="h-7 w-12 rounded border border-slate-300 bg-white px-2 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
-                              />
-                              <select
-                                value={pDraft.role}
-                                onChange={(e) =>
-                                  setParamDraft((prev) => ({
-                                    ...prev,
-                                    [dt.id]: {
-                                      ...pDraft,
-                                      role: e.target.value as DimParamDef['role'],
-                                    },
-                                  }))
-                                }
-                                className="h-7 rounded border border-slate-300 bg-white px-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-950"
-                              >
-                                <option value="width">Lebar/T</option>
-                                <option value="id">ID</option>
-                                <option value="od">OD</option>
-                                <option value="cs">CS</option>
-                              </select>
-                              <button
-                                type="button"
-                                onClick={() => addParamToType(dt.id)}
-                                className="inline-flex h-7 items-center gap-1 rounded bg-slate-800 px-2.5 text-[11px] font-medium text-white dark:bg-slate-200 dark:text-slate-900 cursor-pointer"
-                              >
-                                <Plus className="h-3 w-3" />
-                                Param
-                              </button>
+                            <div className="space-y-1.5 pt-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <input
+                                  value={pDraft.label}
+                                  onChange={(e) =>
+                                    setParamDraft((prev) => ({
+                                      ...prev,
+                                      [dt.id]: { ...pDraft, label: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="Label parameter baru"
+                                  className="h-7 min-w-[140px] flex-1 rounded border border-slate-300 bg-white px-2 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                                />
+                                <input
+                                  value={pDraft.short}
+                                  onChange={(e) =>
+                                    setParamDraft((prev) => ({
+                                      ...prev,
+                                      [dt.id]: { ...pDraft, short: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="Kode"
+                                  className="h-7 w-16 rounded border border-slate-300 bg-white px-2 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                                />
+                                <input
+                                  value={pDraft.unit}
+                                  onChange={(e) =>
+                                    setParamDraft((prev) => ({
+                                      ...prev,
+                                      [dt.id]: { ...pDraft, unit: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="Sat."
+                                  className="h-7 w-14 rounded border border-slate-300 bg-white px-2 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                                />
+                                <select
+                                  value={pDraft.inputType}
+                                  onChange={(e) =>
+                                    setParamDraft((prev) => ({
+                                      ...prev,
+                                      [dt.id]: {
+                                        ...pDraft,
+                                        inputType: e.target.value as DimParamInputType,
+                                      },
+                                    }))
+                                  }
+                                  className="h-7 rounded border border-slate-300 bg-white px-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                                >
+                                  <option value="number">Angka</option>
+                                  <option value="text">Teks</option>
+                                  <option value="select">Dropdown</option>
+                                </select>
+                                {!isElec && (
+                                  <select
+                                    value={pDraft.role}
+                                    onChange={(e) =>
+                                      setParamDraft((prev) => ({
+                                        ...prev,
+                                        [dt.id]: {
+                                          ...pDraft,
+                                          role: e.target.value as DimParamDef['role'],
+                                        },
+                                      }))
+                                    }
+                                    className="h-7 rounded border border-slate-300 bg-white px-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                                  >
+                                    <option value="width">Lebar/T</option>
+                                    <option value="id">ID</option>
+                                    <option value="od">OD</option>
+                                    <option value="cs">CS</option>
+                                    <option value="spec">Spek</option>
+                                  </select>
+                                )}
+                                <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                                  <input
+                                    type="checkbox"
+                                    checked={pDraft.required}
+                                    onChange={(e) =>
+                                      setParamDraft((prev) => ({
+                                        ...prev,
+                                        [dt.id]: { ...pDraft, required: e.target.checked },
+                                      }))
+                                    }
+                                  />
+                                  <span>Wajib</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => addParamToType(dt.id)}
+                                  className="inline-flex h-7 items-center gap-1 rounded bg-slate-800 px-2.5 text-[11px] font-medium text-white dark:bg-slate-200 dark:text-slate-900 cursor-pointer"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  Param
+                                </button>
+                              </div>
+                              {pDraft.inputType === 'select' && (
+                                <input
+                                  value={pDraft.options}
+                                  onChange={(e) =>
+                                    setParamDraft((prev) => ({
+                                      ...prev,
+                                      [dt.id]: { ...pDraft, options: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="Opsi dropdown dipisah koma (cth: 1P, 2P, 3P, 4P)"
+                                  className="h-7 w-full rounded border border-slate-300 bg-white px-2 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                                />
+                              )}
                             </div>
                           </div>
                         </div>
@@ -1009,27 +1276,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="text"
                   value={newTypeName}
                   onChange={(e) => setNewTypeName(e.target.value)}
-                  placeholder="Daftarkan tipe part baru (cth: V-Belt, Mechanical Seal)"
+                  placeholder="Daftarkan tipe part baru (cth: Contactor, Relay, V-Belt)"
                   className="h-9 min-w-[200px] flex-1 rounded border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"
                 />
                 <input
                   type="text"
                   value={newTypeKeywords}
                   onChange={(e) => setNewTypeKeywords(e.target.value)}
-                  placeholder="Alias (cth: v-belt, vbelt)"
+                  placeholder="Alias (cth: contactor, kontaktor)"
                   className="h-9 w-44 rounded border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"
                 />
                 <select
-                  value={newTypeTemplate}
-                  onChange={(e) => setNewTypeTemplate(e.target.value as DimTemplate)}
+                  value={newTypeCategory}
+                  onChange={(e) => {
+                    const cat = e.target.value as 'mechanical' | 'electrical';
+                    setNewTypeCategory(cat);
+                    setNewTypeTemplate(cat === 'electrical' ? 'electrical' : 'lip_seal');
+                  }}
                   className="h-9 rounded border border-slate-300 bg-white px-2.5 dark:border-slate-700 dark:bg-slate-950"
                 >
-                  <option value="lip_seal">Model 3D Lip Seal</option>
-                  <option value="oil_seal">Model 3D Oil Seal</option>
-                  <option value="torus">Model 3D O-Ring</option>
-                  <option value="bearing">Model 3D Bearing</option>
-                  <option value="custom">Model 3D Cincin Kustom</option>
+                  <option value="mechanical">Mekanis (2D/3D)</option>
+                  <option value="electrical">Elektrik / Umum</option>
                 </select>
+                {newTypeCategory === 'mechanical' && (
+                  <select
+                    value={newTypeTemplate}
+                    onChange={(e) => setNewTypeTemplate(e.target.value as DimTemplate)}
+                    className="h-9 rounded border border-slate-300 bg-white px-2.5 dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    <option value="lip_seal">Model 3D Lip Seal</option>
+                    <option value="oil_seal">Model 3D Oil Seal</option>
+                    <option value="torus">Model 3D O-Ring</option>
+                    <option value="bearing">Model 3D Bearing</option>
+                    <option value="custom">Model 3D Cincin Kustom</option>
+                  </select>
+                )}
                 <button
                   type="button"
                   onClick={addDimensionType}

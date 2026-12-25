@@ -2,6 +2,7 @@ import type {
   Machine,
   PartDimensionType,
   SearchOptions,
+  SearchSynonymGroup,
   SortDir,
   SortField,
   SparePart,
@@ -94,56 +95,108 @@ function compactKey(s: string): string {
 }
 
 /**
- * Build alias matchers so spelling variants ("oring", "o-ring", "o ring") match each other
- * without collapsing distinct words (like "oil seal" -> "seal") in strict AND searches.
+ * Build alias matchers so:
+ * 1) User-configured enabled SearchSynonymGroups match bidirectionally across ALL terms in the same group
+ *    (e.g., searching "oring" also matches "o-ring" and "o ring", and searching "laher" also matches "bearing").
+ * 2) Dimension type keywords sharing the same compactKey (spelling variants) also match each other.
+ * Distinct ungrouped words stay strict in AND mode.
  */
-function buildAliasGroupLookup(dimensionTypes?: PartDimensionType[]): {
+function buildAliasGroupLookup(
+  dimensionTypes?: PartDimensionType[],
+  searchSynonyms?: SearchSynonymGroup[],
+): {
   byCompact: Map<string, string[]>;
-  phrases: { phrase: string; compact: string; aliases: string[] }[];
+  phrases: { phrase: string; compact: string; aliases: string[]; fromSynonymGroup: boolean }[];
 } {
   const byCompact = new Map<string, string[]>();
-  const phrases: { phrase: string; compact: string; aliases: string[] }[] = [];
-  if (!dimensionTypes) return { byCompact, phrases };
+  const phrases: { phrase: string; compact: string; aliases: string[]; fromSynonymGroup: boolean }[] = [];
 
-  for (const dt of dimensionTypes) {
-    const cleanAliases = Array.from(
-      new Set(
-        dt.keywords
-          .map((k) => normalizeDashes(k).trim().toLowerCase())
-          .filter((k) => k.length >= 2),
-      ),
-    );
-    if (cleanAliases.length < 2) continue;
-    // Bucket ONLY spelling equivalents sharing the same compactKey (e.g. "o-ring", "oring", "o ring")
-    const buckets = new Map<string, string[]>();
-    for (const al of cleanAliases) {
-      const ck = compactKey(al);
+  const mergeVariants = (keys: string[], allVariants: string[]) => {
+    for (const ck of keys) {
       if (ck.length < 2) continue;
-      const list = buckets.get(ck) || [];
-      if (!list.includes(al)) list.push(al);
-      buckets.set(ck, list);
-    }
-
-    for (const [ck, variants] of buckets.entries()) {
       const existing = byCompact.get(ck) || [];
-      for (const v of variants) {
+      for (const v of allVariants) {
         if (!existing.includes(v)) existing.push(v);
       }
       if (existing.length > 0) {
         byCompact.set(ck, existing);
       }
-      for (const v of variants) {
-        if ((v.includes(' ') || v.includes('-')) && variants.length >= 2) {
-          phrases.push({ phrase: v, compact: ck, aliases: existing });
+    }
+  };
+
+  // 1. Enabled user synonym groups (bidirectional across every term in the group)
+  if (searchSynonyms && searchSynonyms.length > 0) {
+    for (const grp of searchSynonyms) {
+      if (!grp.enabled) continue;
+      const cleanTerms = Array.from(
+        new Set(
+          grp.terms
+            .map((t) => normalizeDashes(t).trim().toLowerCase())
+            .filter((t) => t.length >= 2),
+        ),
+      );
+      if (cleanTerms.length < 2) continue;
+      const compacts = Array.from(
+        new Set(cleanTerms.map((t) => compactKey(t)).filter((c) => c.length >= 2)),
+      );
+      const allVariants = Array.from(new Set([...cleanTerms, ...compacts]));
+      mergeVariants(compacts, allVariants);
+      for (const term of cleanTerms) {
+        if (term.includes(' ') || term.includes('-')) {
+          phrases.push({
+            phrase: term,
+            compact: compactKey(term),
+            aliases: allVariants,
+            fromSynonymGroup: true,
+          });
         }
       }
     }
   }
+
+  // 2. Fallback spelling-variant buckets from dimensionTypes (only same compactKey so AND mode stays strict)
+  if (dimensionTypes) {
+    for (const dt of dimensionTypes) {
+      const cleanAliases = Array.from(
+        new Set(
+          dt.keywords
+            .map((k) => normalizeDashes(k).trim().toLowerCase())
+            .filter((k) => k.length >= 2),
+        ),
+      );
+      if (cleanAliases.length < 2) continue;
+      const buckets = new Map<string, string[]>();
+      for (const al of cleanAliases) {
+        const ck = compactKey(al);
+        if (ck.length < 2) continue;
+        const list = buckets.get(ck) || [];
+        if (!list.includes(al)) list.push(al);
+        buckets.set(ck, list);
+      }
+
+      for (const [ck, variants] of buckets.entries()) {
+        if (variants.length < 2) continue;
+        mergeVariants([ck], Array.from(new Set([...variants, ck])));
+        const merged = byCompact.get(ck) || variants;
+        for (const v of variants) {
+          if (v.includes(' ') || v.includes('-')) {
+            phrases.push({
+              phrase: v,
+              compact: ck,
+              aliases: merged,
+              fromSynonymGroup: false,
+            });
+          }
+        }
+      }
+    }
+  }
+
   phrases.sort((a, b) => b.phrase.length - a.phrase.length);
   return { byCompact, phrases };
 }
 
-/** Expand Smart Search query into token groups (each group matches if ANY spelling variant hits) */
+/** Expand Smart Search query into token groups (each group matches if ANY synonym/variant hits) */
 function tokenizeSmartQueryWithAliases(
   qNorm: string,
   qCanonical: string,
@@ -153,10 +206,9 @@ function tokenizeSmartQueryWithAliases(
   let working = qCanonical;
   const groups: { variants: string[] }[] = [];
 
-  // 1. Extract spelling-equivalent multi-word phrases (e.g. "o ring", "o-ring" -> ['o-ring','oring','o ring'])
-  // In strict AND mode, only collapse phrases that have multiple spelling variants (same compact key).
+  // 1. Extract multi-word synonym/spelling phrases first (e.g. "o ring", "o-ring", "lip seal")
   for (const item of lookup.phrases) {
-    if (matchMode === 'and' && item.aliases.length < 2) continue;
+    if (matchMode === 'and' && !item.fromSynonymGroup && item.aliases.length < 2) continue;
     const escaped = item.phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`(^|\\s)#?${escaped}(?=\\s|$)`, 'gi');
     if (re.test(working)) {
@@ -197,6 +249,7 @@ export function filterAndSortParts(
   sortField: SortField,
   sortDir: SortDir,
   dimensionTypes?: PartDimensionType[],
+  searchSynonyms?: SearchSynonymGroup[],
 ): SparePart[] {
   const { query, engineMode, matchMode, includeHashtags, includeNotes, columnFilters } = options;
   const trimmedQ = query.trim();
@@ -244,7 +297,7 @@ export function filterAndSortParts(
           .split(/\s+/)
           .filter(Boolean)
       : [];
-  const aliasLookup = buildAliasGroupLookup(dimensionTypes);
+  const aliasLookup = buildAliasGroupLookup(dimensionTypes, searchSynonyms);
   const smartTokenGroups =
     engineMode === 'smart' && hasGlobalQ
       ? tokenizeSmartQueryWithAliases(qNorm, qCanonical, matchMode, aliasLookup)
@@ -336,7 +389,14 @@ export function filterAndSortParts(
       if (engineMode === 'defined') {
         // STRICT ORDER: dimension tuple positions MUST match identically!
         if (qDimTuples.length > 0) {
-          const partTuples = extractDimensionTuples(`${part.namaBarang} ${part.kode} ${part.kategori}`);
+          const dimPieces = [part.namaBarang, part.kode, part.kategori];
+          if (includeHashtags) {
+            dimPieces.push(...part.hashtags, ...(machine?.hashtags || []));
+          }
+          if (includeNotes) {
+            dimPieces.push(...part.notes.map((n) => n.text));
+          }
+          const partTuples = extractDimensionTuples(dimPieces.join(' '));
           const allDimsExact = qDimTuples.every((qt) => partTuples.includes(qt));
           if (!allDimsExact) continue;
         }

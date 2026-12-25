@@ -89,6 +89,17 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   const machineMap = useMemo(() => new Map(machines.map((m) => [m.code, m])), [machines]);
   const previewRows = useMemo(() => exportParts.slice(0, 12), [exportParts]);
 
+  const detectedColorStats = useMemo(() => {
+    if (!diffSummary) return [];
+    const counts = new Map<string, number>();
+    for (const p of diffSummary.mergedParts) {
+      counts.set(p.colorKey, (counts.get(p.colorKey) || 0) + 1);
+    }
+    return colorRules
+      .map((cr) => ({ rule: cr, count: counts.get(cr.key) || 0 }))
+      .filter((x) => x.count > 0);
+  }, [diffSummary, colorRules]);
+
   if (!open) return null;
 
   const handleExportExcel = async () => {
@@ -612,6 +623,31 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       </div>
                     </button>
                   </div>
+
+                  {/* Detected font color counts breakdown so users can verify source colors before applying */}
+                  {detectedColorStats.length > 0 && (
+                    <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded border border-slate-200 bg-white px-3 py-2 text-[11px] dark:border-slate-800 dark:bg-slate-900">
+                      <span className="font-semibold text-slate-600 dark:text-slate-300">
+                        Warna terdeteksi:
+                      </span>
+                      {detectedColorStats.map(({ rule, count }) => (
+                        <span
+                          key={rule.key}
+                          className="inline-flex items-center gap-1.5 font-medium"
+                          style={{ color: rule.textLight }}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-sm border border-black/15"
+                            style={{ backgroundColor: rule.swatchHex }}
+                          />
+                          <span>{rule.name}</span>
+                          <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                            {count.toLocaleString('id-ID')}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Previously Adjusted Invalid Codes Confirmation Panel (#3) */}
                   {(diffSummary.overrideMatches?.length || 0) > 0 && (

@@ -75,25 +75,51 @@ export interface WarehouseLayout {
   zones: WarehouseZone[];
 }
 
-export type DimTemplate = 'torus' | 'lip_seal' | 'oil_seal' | 'bearing' | 'custom';
+export type DimTemplate =
+  | 'torus'
+  | 'lip_seal'
+  | 'oil_seal'
+  | 'bearing'
+  | 'custom'
+  | 'electrical'
+  | 'generic';
+
+export type DimParamInputType = 'number' | 'text' | 'select';
 
 export interface DimParamDef {
-  key: string; // e.g. 'ID', 'OD', 'CS', 'W'
-  label: string; // e.g. 'Diameter Dalam (ID)'
-  shortLabel: string; // e.g. 'ID'
-  unit: string; // 'mm'
-  role: 'id' | 'od' | 'cs' | 'width';
+  key: string; // e.g. 'ID', 'OD', 'CS', 'W', 'KW', 'VIN', 'BRAND'
+  label: string; // e.g. 'Diameter Dalam (ID)', 'Daya (kW)'
+  shortLabel: string; // e.g. 'ID', 'kW'
+  unit: string; // 'mm', 'kW', 'V', 'A', ''
+  role: 'id' | 'od' | 'cs' | 'width' | 'spec';
+  /** Input control type for extensible mechanical/electrical specs (defaults to 'number') */
+  inputType?: DimParamInputType;
+  /** Dropdown options when inputType === 'select' */
+  options?: string[];
+  /** Optional input placeholder hint */
+  placeholder?: string;
+  /** Whether the parameter is required to unlock search results (defaults to true) */
+  required?: boolean;
+}
+
+export interface SearchSynonymGroup {
+  id: string;
+  label?: string;
+  terms: string[];
+  enabled: boolean;
 }
 
 export interface PartDimensionType {
   id: string;
   name: string;
+  /** Component family category so electrical/generic parts use spec cards instead of 2D/3D ring schematics */
+  category?: 'mechanical' | 'electrical' | 'other';
   template: DimTemplate;
   keywords: string[];
   params: DimParamDef[];
   /** Exact sequence used by Defined Search & displayed labels, e.g. ['ID', 'OD', 'W'] */
   dimensionOrder: string[];
-  /** Optional automatic calculation mode (default 'none' for Lip Seal, Oil Seal, Bearing) */
+  /** Optional automatic calculation mode (default 'none' for Lip Seal, Oil Seal, Bearing, Electrical) */
   autoCalcMode: 'none' | 'torus';
   /** Which parameter key is automatically calculated when autoCalcMode !== 'none' (e.g. 'OD', 'ID', 'CS'), or null */
   autoParamKey?: string | null;
@@ -224,6 +250,7 @@ export interface AppSettings {
   colorRules: ColorRule[];
   warehouseLayout: WarehouseLayout;
   dimensionTypes: PartDimensionType[];
+  searchSynonyms?: SearchSynonymGroup[];
   defaultPageSize: number;
   defaultMatchMode?: SmartMatchMode;
   showColumnFilters: boolean;
