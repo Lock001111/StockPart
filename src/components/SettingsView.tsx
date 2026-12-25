@@ -29,6 +29,7 @@ import { STANDARD_BEARING_REFS } from '../constants/bearingCatalog';
 import {
   buildKeywordsWithPartName,
   DEFAULT_COLOR_RULES,
+  extractSynonymGroupTokens,
   formatTimestampId,
   isLightSwatch,
   normalizeHex6,
@@ -171,6 +172,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
 
   // Offline dimension reference archive manager state
+  const [refTypeFilter, setRefTypeFilter] = useState<string>('');
+  const [refSort, setRefSort] = useState<'title-asc' | 'title-desc' | 'id-asc' | 'newest'>('title-asc');
   const [refSearch, setRefSearch] = useState('');
   const [confirmClearRefs, setConfirmClearRefs] = useState(false);
   const [editingRefId, setEditingRefId] = useState<string | null>(null);
@@ -259,6 +262,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newTypeKeywords, setNewTypeKeywords] = useState('');
   const [newSynLabel, setNewSynLabel] = useState('');
   const [newSynTerms, setNewSynTerms] = useState('');
+  const [synTermsDraftById, setSynTermsDraftById] = useState<Record<string, string>>({});
   const [resetConfirm, setResetConfirm] = useState(false);
 
   // Backup / restore state
@@ -291,7 +295,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const updateSynonymGroup = (id: string, patch: Partial<SearchSynonymGroup>) => {
     const nextSynonyms = searchSynonyms.map((g) => (g.id === id ? { ...g, ...patch } : g));
-    const nextDimTypes = syncDimensionKeywordsWithSynonyms(settings.dimensionTypes, nextSynonyms);
+    const nextDimTypes = syncDimensionKeywordsWithSynonyms(
+      settings.dimensionTypes,
+      nextSynonyms,
+      searchSynonyms,
+    );
     onUpdateSettings({
       searchSynonyms: nextSynonyms,
       dimensionTypes: nextDimTypes,
@@ -315,7 +323,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       enabled: true,
     };
     const nextSynonyms = [...searchSynonyms, next];
-    const nextDimTypes = syncDimensionKeywordsWithSynonyms(settings.dimensionTypes, nextSynonyms);
+    const nextDimTypes = syncDimensionKeywordsWithSynonyms(
+      settings.dimensionTypes,
+      nextSynonyms,
+      searchSynonyms,
+    );
     onUpdateSettings({
       searchSynonyms: nextSynonyms,
       dimensionTypes: nextDimTypes,
@@ -325,8 +337,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const deleteSynonymGroup = (id: string) => {
+    const nextSynonyms = searchSynonyms.filter((g) => g.id !== id);
+    const nextDimTypes = syncDimensionKeywordsWithSynonyms(
+      settings.dimensionTypes,
+      nextSynonyms,
+      searchSynonyms,
+    );
     onUpdateSettings({
-      searchSynonyms: searchSynonyms.filter((g) => g.id !== id),
+      searchSynonyms: nextSynonyms,
+      dimensionTypes: nextDimTypes,
     });
   };
 
@@ -1061,13 +1080,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         />
                         <input
                           type="text"
-                          value={grp.terms.join(', ')}
+                          value={synTermsDraftById[grp.id] ?? grp.terms.join(', ')}
                           onChange={(e) => {
-                            const nextTerms = e.target.value
-                              .split(',')
-                              .map((t) => t.trim().toLowerCase())
-                              .filter(Boolean);
+                            const rawVal = e.target.value;
+                            setSynTermsDraftById((prev) => ({ ...prev, [grp.id]: rawVal }));
+                            const nextTerms = Array.from(
+                              new Set(
+                                rawVal
+                                  .split(',')
+                                  .map((t) => t.trim().toLowerCase())
+                                  .filter((t) => t.length >= 2),
+                              ),
+                            );
                             updateSynonymGroup(grp.id, { terms: nextTerms });
+                          }}
+                          onBlur={() => {
+                            setSynTermsDraftById((prev) => {
+                              const next = { ...prev };
+                              delete next[grp.id];
+                              return next;
+                            });
                           }}
                           placeholder="Pisahkan dengan koma (cth: oring, o-ring, o ring)"
                           className="h-8 min-w-[180px] flex-1 rounded border border-slate-300 bg-white px-2.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
@@ -1307,23 +1339,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             </div>
                           )}
 
-                          <label className="block">
-                            <span className="mb-1 block text-[11px] font-medium text-slate-500">
-                              Alias / Kata Kunci Deteksi di Menu Dimensi (pisahkan dengan koma)
-                            </span>
-                            <input
-                              value={dt.keywords.join(', ')}
-                              onChange={(e) => {
-                                const nextKws = e.target.value
-                                  .split(',')
-                                  .map((s) => s.trim().toLowerCase())
-                                  .filter(Boolean);
-                                updateDimType(dt.id, (cur) => ({ ...cur, keywords: nextKws }));
-                              }}
-                              placeholder="cth: inverter, vfd, vsd"
-                              className="h-8 w-full rounded border border-slate-300 bg-slate-50 px-2.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                            />
-                          </label>
+                          {(() => {
+                            const nameNorm = dt.name.trim().toLowerCase();
+                            const dtSet = new Set(dt.keywords.map((k) => k.trim().toLowerCase()).filter(Boolean));
+                            const matchedGroups = searchSynonyms.filter((g) => {
+                              if (g.enabled === false) return false;
+                              const tokens = extractSynonymGroupTokens(g);
+                              return tokens.some(
+                                (t) =>
+                                  dtSet.has(t) ||
+                                  (nameNorm.length >= 2 && (nameNorm === t || nameNorm.includes(t))),
+                              );
+                            });
+                            const resolvedAliases = Array.from(
+                              new Set([
+                                nameNorm,
+                                ...dt.keywords.map((k) => k.trim().toLowerCase()).filter(Boolean),
+                                ...matchedGroups.flatMap((g) => extractSynonymGroupTokens(g)),
+                              ].filter(Boolean)),
+                            );
+                            return (
+                              <label className="block">
+                                <span className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-slate-500">
+                                  <span>
+                                    Alias / Kata Kunci Deteksi (Read-only — merujuk ke Penyamaan Nama / Sinonim Pencarian)
+                                  </span>
+                                  {matchedGroups.length > 0 && (
+                                    <span className="font-mono text-[10px] text-blue-700 dark:text-blue-300">
+                                      Grup: {matchedGroups.map((g) => g.label || g.terms[0]).join(', ')}
+                                    </span>
+                                  )}
+                                </span>
+                                <input
+                                  type="text"
+                                  readOnly
+                                  aria-readonly="true"
+                                  value={resolvedAliases.join(', ')}
+                                  className="h-8 w-full cursor-default rounded border border-slate-200 bg-slate-100 px-2.5 font-mono text-[11px] text-slate-700 focus:outline-none dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300"
+                                />
+                                <span className="mt-1 block text-[10px] text-slate-400 dark:text-slate-500">
+                                  Otomatis mengikuti judul & daftar alias pada bagian <strong>Penyamaan Nama / Sinonim Pencarian</strong> di atas.
+                                </span>
+                              </label>
+                            );
+                          })()}
 
                           <div className="space-y-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
                             <div className="flex flex-wrap gap-1.5">
@@ -1525,15 +1584,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* TAB: ARSIP REFERENSI DIMENSI OFFLINE */}
           {activeTab === 'refs' && (() => {
             const q = refSearch.trim().toLowerCase();
-            const filteredRefs = savedRefs.filter((r) => {
-              if (!q) return true;
-              const vals = Object.entries(r.values || {})
-                .map(([k, v]) => `${k} ${v}`)
-                .join(' ');
-              return `${r.referenceTitle} ${r.partTypeName} ${r.queryKey} ${r.notes || ''} ${r.source} ${vals}`
-                .toLowerCase()
-                .includes(q);
-            });
+            const countsByType = new Map<string, { id: string; name: string; count: number }>();
+            for (const dt of settings.dimensionTypes) {
+              countsByType.set(dt.id, { id: dt.id, name: dt.name, count: 0 });
+            }
+            for (const r of savedRefs) {
+              const cur = countsByType.get(r.partTypeId);
+              if (cur) {
+                cur.count += 1;
+              } else {
+                countsByType.set(r.partTypeId, {
+                  id: r.partTypeId,
+                  name: r.partTypeName || r.partTypeId,
+                  count: 1,
+                });
+              }
+            }
+            const typeOptions = Array.from(countsByType.values());
+            const hasSelection = refTypeFilter !== '' || q.length > 0;
+            const filteredRefs = !hasSelection
+              ? []
+              : savedRefs
+                  .filter((r) => {
+                    if (refTypeFilter && refTypeFilter !== '__all__' && r.partTypeId !== refTypeFilter) {
+                      return false;
+                    }
+                    if (!q) return true;
+                    const vals = Object.entries(r.values || {})
+                      .map(([k, v]) => `${k} ${v}`)
+                      .join(' ');
+                    return `${r.referenceTitle} ${r.partTypeName} ${r.queryKey} ${r.notes || ''} ${r.source} ${vals}`
+                      .toLowerCase()
+                      .includes(q);
+                  })
+                  .sort((a, b) => {
+                    if (refSort === 'title-desc') {
+                      return b.referenceTitle.localeCompare(a.referenceTitle, 'id', { numeric: true });
+                    }
+                    if (refSort === 'id-asc') {
+                      const aId = a.values?.ID ?? a.values?.CS ?? Number.MAX_SAFE_INTEGER;
+                      const bId = b.values?.ID ?? b.values?.CS ?? Number.MAX_SAFE_INTEGER;
+                      if (aId !== bId) return aId - bId;
+                      return a.referenceTitle.localeCompare(b.referenceTitle, 'id', { numeric: true });
+                    }
+                    if (refSort === 'newest') {
+                      return (b.savedAt || '').localeCompare(a.savedAt || '');
+                    }
+                    return a.referenceTitle.localeCompare(b.referenceTitle, 'id', { numeric: true });
+                  });
             const parseValuesDraft = (raw: string): Record<string, number> => {
               const out: Record<string, number> = {};
               raw
@@ -1706,35 +1804,88 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     />
                   </div>
 
-                  {/* Search bar */}
-                  <div className="relative mt-4">
-                    <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
-                    <input
-                      type="text"
-                      value={refSearch}
-                      onChange={(e) => setRefSearch(e.target.value)}
-                      placeholder="Cari arsip berdasarkan judul, tipe part, ukuran, atau catatan..."
-                      className="h-8 w-full rounded-md border border-slate-300 bg-white pl-8 pr-8 text-xs dark:border-slate-700 dark:bg-slate-950"
-                    />
-                    {refSearch && (
-                      <button
-                        type="button"
-                        onClick={() => setRefSearch('')}
-                        className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                        aria-label="Hapus pencarian arsip"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    )}
+                  {/* Filter by Tipe Part + Sort + Search bar */}
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    <select
+                      value={refTypeFilter}
+                      onChange={(e) => setRefTypeFilter(e.target.value)}
+                      aria-label="Filter arsip berdasarkan tipe part"
+                      className="h-8 min-w-[210px] rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      <option value="">-- Pilih Tipe Part untuk Ditampilkan --</option>
+                      {typeOptions.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.name} ({opt.count})
+                        </option>
+                      ))}
+                      <option value="__all__">Tampilkan Semua ({savedRefs.length})</option>
+                    </select>
+
+                    <select
+                      value={refSort}
+                      onChange={(e) =>
+                        setRefSort(e.target.value as 'title-asc' | 'title-desc' | 'id-asc' | 'newest')
+                      }
+                      aria-label="Urutkan arsip dimensi"
+                      className="h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      <option value="title-asc">Urut: Judul A–Z</option>
+                      <option value="title-desc">Urut: Judul Z–A</option>
+                      <option value="id-asc">Urut: Ukuran ID Kecil–Besar</option>
+                      <option value="newest">Urut: Terbaru Disimpan</option>
+                    </select>
+
+                    <div className="relative min-w-[200px] flex-1">
+                      <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
+                      <input
+                        type="text"
+                        value={refSearch}
+                        onChange={(e) => setRefSearch(e.target.value)}
+                        placeholder="Cari arsip berdasarkan judul, kode, ukuran, atau catatan..."
+                        className="h-8 w-full rounded-md border border-slate-300 bg-white pl-8 pr-8 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      />
+                      {refSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setRefSearch('')}
+                          className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          aria-label="Hapus pencarian arsip"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {/* List */}
                   <div className="mt-3 divide-y divide-slate-200 rounded-md border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
-                    {filteredRefs.length === 0 ? (
+                    {!hasSelection ? (
+                      <div className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
+                        <p>
+                          Pilih <strong>Tipe Part</strong> pada dropdown di atas atau ketik kata kunci pencarian untuk melihat daftar arsip dimensi.
+                        </p>
+                        {typeOptions.some((o) => o.count > 0) && (
+                          <div className="mt-3 flex flex-wrap justify-center gap-1.5">
+                            {typeOptions
+                              .filter((o) => o.count > 0)
+                              .map((o) => (
+                                <button
+                                  key={o.id}
+                                  type="button"
+                                  onClick={() => setRefTypeFilter(o.id)}
+                                  className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 cursor-pointer"
+                                >
+                                  {o.name} ({o.count})
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : filteredRefs.length === 0 ? (
                       <div className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
                         {savedRefs.length === 0
                           ? 'Belum ada referensi dimensi yang tersimpan offline. Cari referensi online di menu Dimensi saat terhubung internet atau tambahkan manual di atas.'
-                          : 'Tidak ada arsip referensi yang cocok dengan pencarian.'}
+                          : 'Tidak ada arsip referensi yang cocok dengan filter/pencarian.'}
                       </div>
                     ) : (
                       filteredRefs.map((ref) => {

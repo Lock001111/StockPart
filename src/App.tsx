@@ -169,6 +169,10 @@ function loadSavedSettings(): AppSettings {
       });
     }
 
+    const resolvedSynonyms = Array.isArray(parsed.searchSynonyms)
+      ? parsed.searchSynonyms
+      : DEFAULT_SEARCH_SYNONYMS;
+
     const nextSettings: AppSettings = {
       ...DEFAULT_SETTINGS,
       ...parsed,
@@ -180,10 +184,8 @@ function loadSavedSettings(): AppSettings {
       warehouseLayout: parsed.warehouseLayout?.zones?.length
         ? parsed.warehouseLayout
         : DEFAULT_SETTINGS.warehouseLayout,
-      dimensionTypes: migratedDimTypes,
-      searchSynonyms: Array.isArray(parsed.searchSynonyms)
-        ? parsed.searchSynonyms
-        : DEFAULT_SEARCH_SYNONYMS,
+      dimensionTypes: syncDimensionKeywordsWithSynonyms(migratedDimTypes, resolvedSynonyms),
+      searchSynonyms: resolvedSynonyms,
       autoBackup: {
         ...DEFAULT_AUTO_BACKUP,
         ...(parsed.autoBackup || {}),
@@ -715,6 +717,7 @@ export default function App() {
         next.dimensionTypes = syncDimensionKeywordsWithSynonyms(
           next.dimensionTypes,
           effectiveSynonyms,
+          patch.searchSynonyms ? prev.searchSynonyms : undefined,
         );
       }
       return next;

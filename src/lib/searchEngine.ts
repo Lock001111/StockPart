@@ -7,6 +7,7 @@ import type {
   SortField,
   SparePart,
 } from '../types';
+import { extractSynonymGroupTokens } from '../constants/defaults';
 import { extractDisplayPartCode, normalizeDashes, parseRackLocation } from './codeParser';
 
 /**
@@ -130,7 +131,7 @@ function buildAliasGroupLookup(
       if (!grp.enabled) continue;
       const cleanTerms = Array.from(
         new Set(
-          grp.terms
+          extractSynonymGroupTokens(grp)
             .map((t) => normalizeDashes(t).trim().toLowerCase())
             .filter((t) => t.length >= 2),
         ),

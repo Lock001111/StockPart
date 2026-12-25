@@ -694,56 +694,104 @@ export function buildPageSizeOptions(total: number): number[] {
   return opts.length > 0 ? opts : [25];
 }
 
+/** Extract normalized searchable tokens from a synonym group's title (label) and terms */
+export function extractSynonymGroupTokens(g: SearchSynonymGroup): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string) => {
+    const clean = raw.trim().toLowerCase();
+    if (clean.length < 2 || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+  if (g.label) {
+    const labelRaw = g.label.trim().toLowerCase();
+    labelRaw.split(/[\/,]+/).forEach(push);
+    if (!labelRaw.includes('/') && !labelRaw.includes(',')) push(labelRaw);
+  }
+  for (const t of g.terms || []) {
+    push(t);
+  }
+  return out;
+}
+
 /**
- * Sync enabled search synonym terms into matching dimension type keywords/aliases.
- * Any dimension type whose existing keywords or normalized name overlaps with a synonym
- * group automatically inherits all missing terms from that group.
+ * Sync enabled search synonym groups (both judul/label and alias terms) into matching dimension type keywords.
+ * When prevSynonyms is provided, stale terms removed from an edited/disabled synonym group are also cleaned up.
  */
 export function syncDimensionKeywordsWithSynonyms(
   dimensionTypes: PartDimensionType[],
   synonyms: SearchSynonymGroup[],
+  prevSynonyms?: SearchSynonymGroup[],
 ): PartDimensionType[] {
   const activeGroups = (synonyms || [])
     .filter((g) => g.enabled !== false)
-    .map((g) =>
-      Array.from(
-        new Set(
-          (g.terms || [])
-            .map((t) => t.trim().toLowerCase())
-            .filter((t) => t.length >= 2),
-        ),
-      ),
-    )
-    .filter((terms) => terms.length >= 2);
+    .map((g) => extractSynonymGroupTokens(g))
+    .filter((tokens) => tokens.length >= 1);
 
-  if (activeGroups.length === 0) return dimensionTypes;
+  const prevGroups = (prevSynonyms || [])
+    .map((g) => extractSynonymGroupTokens(g))
+    .filter((tokens) => tokens.length >= 1);
+
+  if (activeGroups.length === 0 && prevGroups.length === 0) return dimensionTypes;
 
   let changedAny = false;
   const next = dimensionTypes.map((dt) => {
-    const existingSet = new Set(dt.keywords.map((k) => k.trim().toLowerCase()).filter(Boolean));
     const nameNorm = dt.name.trim().toLowerCase();
-    const additions: string[] = [];
+    const initialList = dt.keywords.map((k) => k.trim().toLowerCase()).filter(Boolean);
+    const existingSet = new Set(initialList);
 
-    for (const terms of activeGroups) {
-      const overlaps = terms.some(
+    const doesOverlap = (tokens: string[]) =>
+      tokens.some(
         (term) =>
           existingSet.has(term) ||
           (nameNorm.length >= 2 && (nameNorm === term || nameNorm.includes(term))),
       );
-      if (!overlaps) continue;
-      for (const term of terms) {
-        if (!existingSet.has(term)) {
-          existingSet.add(term);
-          additions.push(term);
+
+    // Build active additions from matching enabled groups
+    const activeMatchedTokens = new Set<string>();
+    for (const tokens of activeGroups) {
+      if (doesOverlap(tokens)) {
+        tokens.forEach((t) => activeMatchedTokens.add(t));
+      }
+    }
+
+    // Identify stale tokens that belonged to previously matched synonym groups but are no longer active
+    const staleTokens = new Set<string>();
+    for (const tokens of prevGroups) {
+      if (doesOverlap(tokens)) {
+        for (const t of tokens) {
+          if (!activeMatchedTokens.has(t) && t !== nameNorm) {
+            staleTokens.add(t);
+          }
         }
       }
     }
 
-    if (additions.length === 0) return dt;
+    const finalList: string[] = [];
+    const seen = new Set<string>();
+    const addUnique = (k: string) => {
+      if (!k || seen.has(k)) return;
+      seen.add(k);
+      finalList.push(k);
+    };
+
+    for (const k of initialList) {
+      if (!staleTokens.has(k)) addUnique(k);
+    }
+    for (const t of activeMatchedTokens) {
+      addUnique(t);
+    }
+
+    const isSame =
+      finalList.length === dt.keywords.length &&
+      finalList.every((val, idx) => val === dt.keywords[idx]);
+
+    if (isSame) return dt;
     changedAny = true;
     return {
       ...dt,
-      keywords: [...dt.keywords, ...additions],
+      keywords: finalList,
     };
   });
 

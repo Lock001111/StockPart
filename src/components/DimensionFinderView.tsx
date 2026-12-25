@@ -16,7 +16,13 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { buildKeywordsWithPartName, EMPTY_COLUMN_FILTERS, formatSaldoId, formatTimestampId } from '../constants/defaults';
+import {
+  buildKeywordsWithPartName,
+  EMPTY_COLUMN_FILTERS,
+  extractSynonymGroupTokens,
+  formatSaldoId,
+  formatTimestampId,
+} from '../constants/defaults';
 import { extractDisplayPartCode, normalizeDashes } from '../lib/codeParser';
 import { extractDimensionTuples, filterAndSortParts } from '../lib/searchEngine';
 import type {
@@ -223,7 +229,9 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     if (searchSynonyms) {
       for (const grp of searchSynonyms) {
         if (!grp.enabled) continue;
-        const terms = grp.terms.map((t) => normalizeDashes(t).trim().toLowerCase()).filter(Boolean);
+        const terms = extractSynonymGroupTokens(grp)
+          .map((t) => normalizeDashes(t).trim().toLowerCase())
+          .filter(Boolean);
         if (terms.some((t) => base.has(t))) {
           terms.forEach(addTerm);
         }
@@ -797,17 +805,50 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   };
 
   const applySavedRef = (r: SavedDimensionRef) => {
-    setMatchedTypeId(r.partTypeId);
-    setQuickQuery(r.partTypeName);
+    const targetType =
+      dimensionTypes.find((d) => d.id === r.partTypeId) ||
+      findMatchedPartType(r.partTypeName) ||
+      dimensionTypes.find((d) => d.name.toLowerCase() === r.partTypeName.toLowerCase()) ||
+      null;
+
     const next: Record<string, string> = {};
-    Object.entries(r.values).forEach(([k, v]) => {
-      next[k] = String(v);
-    });
+    if (r.values) {
+      Object.entries(r.values).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+          next[k] = String(v);
+        }
+      });
+    }
+
+    // Fallback: parse r.queryKey (e.g. "20x47x14") into orderSnapshot / targetType.dimensionOrder
+    const orderKeys =
+      r.orderSnapshot && r.orderSnapshot.length > 0
+        ? r.orderSnapshot
+        : targetType?.dimensionOrder || [];
+    if (orderKeys.length > 0 && r.queryKey) {
+      const nums = r.queryKey
+        .split(/\s*[x×*]\s*/i)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      orderKeys.forEach((paramKey, idx) => {
+        if (!next[paramKey] && nums[idx] !== undefined) {
+          next[paramKey] = nums[idx];
+        }
+      });
+    }
+
+    const typeName = targetType?.name || r.partTypeName;
+    const cleanTuple = r.queryKey ? r.queryKey.trim() : '';
+    const parsedSearchText = cleanTuple ? `${typeName} ${cleanTuple}` : typeName;
+
+    setMatchedTypeId(targetType?.id || r.partTypeId);
+    setQuickQuery(parsedSearchText);
     setInputs(next);
     setRefTitle(r.referenceTitle);
     setRefUrl(r.referenceUrl || '');
-    setRefNotes(r.notes);
-    flash(`Memuat arsip offline: ${r.referenceTitle}`);
+    setRefNotes(r.notes || '');
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    flash(`Fast Search aktif: ${r.referenceTitle}`);
   };
 
   const handleCreatePartType = (e: React.FormEvent) => {
@@ -1906,7 +1947,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               type="text"
               value={refArchiveFilter}
               onChange={(e) => setRefArchiveFilter(e.target.value)}
-              placeholder="Filter arsip offline (cth: 6204, HK2020, 51104, needle, thrust, 20x47)..."
+              placeholder="Ketik min. 3 karakter nama/kode/ukuran (cth: 6204, HK2020, 51104, needle, thrust, 20x47)..."
               className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-8 text-xs dark:border-slate-700 dark:bg-slate-950"
             />
             {refArchiveFilter && (
@@ -1928,13 +1969,29 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
           </p>
         ) : (() => {
           const rf = refArchiveFilter.trim().toLowerCase();
-          const filteredArchiveRefs = rf
-            ? savedRefs.filter((r) =>
-                `${r.referenceTitle} ${r.partTypeName} ${r.queryKey} ${r.notes || ''}`
-                  .toLowerCase()
-                  .includes(rf),
-              )
-            : savedRefs;
+          if (rf.length < 3) {
+            return (
+              <p className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                {rf.length === 0 ? (
+                  <>
+                    Ketik minimal <strong>3 karakter</strong> nama/kode part pada kolom pencarian arsip di atas untuk menampilkan daftar & fast search.
+                  </>
+                ) : (
+                  <>
+                    Ketik minimal <strong>3 karakter</strong> ({3 - rf.length} karakter lagi) untuk mencari arsip dimensi.
+                  </>
+                )}
+              </p>
+            );
+          }
+          const filteredArchiveRefs = savedRefs.filter((r) => {
+            const valsText = Object.entries(r.values || {})
+              .map(([k, v]) => `${k} ${v}`)
+              .join(' ');
+            return `${r.referenceTitle} ${r.partTypeName} ${r.queryKey} ${r.notes || ''} ${valsText}`
+              .toLowerCase()
+              .includes(rf);
+          });
           if (filteredArchiveRefs.length === 0) {
             return (
               <p className="py-4 text-center text-xs italic text-slate-500 dark:text-slate-400">
@@ -1943,45 +2000,61 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             );
           }
           return (
-            <div className="grid max-h-[380px] grid-cols-1 gap-2 overflow-y-auto pr-1 md:grid-cols-2 lg:grid-cols-3">
-              {filteredArchiveRefs.map((r) => (
-                <div
-                  key={r.id}
-                  className="flex flex-col justify-between gap-2 rounded-md border border-slate-200 p-3 text-xs dark:border-slate-800"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => applySavedRef(r)}
-                        className="text-left font-semibold text-slate-900 hover:text-blue-700 dark:text-slate-100 dark:hover:text-blue-300 cursor-pointer"
-                      >
-                        {r.referenceTitle}
-                      </button>
-                      <IconBtn size="sm" tone="danger" tooltip="Hapus arsip" onClick={() => onDeleteRef(r.id)}>
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </IconBtn>
+            <div className="space-y-2">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                Ditemukan <strong className="font-mono text-slate-800 dark:text-slate-200">{filteredArchiveRefs.length}</strong> arsip cocok — klik salah satu untuk mengisi parameter & cek stok otomatis.
+              </div>
+              <div className="grid max-h-[380px] grid-cols-1 gap-2 overflow-y-auto pr-1 md:grid-cols-2 lg:grid-cols-3">
+                {filteredArchiveRefs.map((r) => (
+                  <div
+                    key={r.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => applySavedRef(r)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        applySavedRef(r);
+                      }
+                    }}
+                    className="flex cursor-pointer flex-col justify-between gap-2 rounded-md border border-slate-200 p-3 text-left text-xs transition-colors hover:border-blue-400 hover:bg-blue-50/40 dark:border-slate-800 dark:hover:border-blue-700 dark:hover:bg-blue-950/30"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          {r.referenceTitle}
+                        </span>
+                        <span
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => e.stopPropagation()}
+                        >
+                          <IconBtn size="sm" tone="danger" tooltip="Hapus arsip" onClick={() => onDeleteRef(r.id)}>
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </IconBtn>
+                        </span>
+                      </div>
+                      <div className="mt-1 font-mono text-[11px] text-blue-700 dark:text-blue-300">
+                        {r.partTypeName} · {r.orderSnapshot.join('×')} = {r.queryKey.replace(/x/g, '×')} mm
+                      </div>
+                      {r.notes && <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">{r.notes}</p>}
                     </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                      {r.partTypeName} · {r.orderSnapshot.join('×')} = {r.queryKey.replace(/x/g, '×')} mm
+                    <div className="flex items-center justify-between text-[10px] text-slate-400">
+                      <span>{r.source === 'online-auto' ? 'Dari referensi online' : 'Arsip offline'} · Klik untuk Fast Search</span>
+                      {r.referenceUrl && (
+                        <a
+                          href={r.referenceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-0.5 text-blue-600 hover:underline dark:text-blue-400"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
                     </div>
-                    {r.notes && <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">{r.notes}</p>}
                   </div>
-                  <div className="flex items-center justify-between text-[10px] text-slate-400">
-                    <span>{r.source === 'online-auto' ? 'Dari referensi online' : 'Simpan manual'} · {formatTimestampId(r.savedAt)}</span>
-                    {r.referenceUrl && (
-                      <a
-                        href={r.referenceUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-0.5 text-blue-600 hover:underline dark:text-blue-400"
-                      >
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           );
         })()}
