@@ -40,11 +40,23 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   const [isAdding, setIsAdding] = useState(false);
   const lastEscRef = useRef<number>(0);
   const desktopScrollRef = useRef<HTMLDivElement | null>(null);
+  const mobileScrollRef = useRef<HTMLDivElement | null>(null);
+  const didRestoreScrollRef = useRef(false);
 
   useEffect(() => {
-    if (desktopScrollRef.current && initialScrollTop > 0) {
-      desktopScrollRef.current.scrollTop = initialScrollTop;
+    if (didRestoreScrollRef.current) return;
+    if (initialScrollTop > 0) {
+      const id = window.requestAnimationFrame(() => {
+        if (desktopScrollRef.current && desktopScrollRef.current.offsetParent !== null) {
+          desktopScrollRef.current.scrollTop = initialScrollTop;
+        } else if (mobileScrollRef.current) {
+          mobileScrollRef.current.scrollTop = initialScrollTop;
+        }
+      });
+      didRestoreScrollRef.current = true;
+      return () => window.cancelAnimationFrame(id);
     }
+    didRestoreScrollRef.current = true;
   }, [initialScrollTop]);
 
   useEffect(() => {
@@ -304,7 +316,11 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       </div>
 
       {/* Mobile card list */}
-      <div className="flex-1 space-y-1.5 overflow-y-auto pb-20 md:hidden">
+      <div
+        ref={mobileScrollRef}
+        onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
+        className="flex-1 space-y-1.5 overflow-y-auto pb-20 md:hidden"
+      >
         {filtered.map((m) => {
           const cnt = partCounts.get(m.code) || 0;
           return (

@@ -149,6 +149,7 @@ export const StockView: React.FC<StockViewProps> = ({
 
   // Floating sticky machine group state (#4)
   const scrollWrapRef = useRef<HTMLDivElement | null>(null);
+  const mobileScrollRef = useRef<HTMLDivElement | null>(null);
   const theadRef = useRef<HTMLTableSectionElement | null>(null);
   const groupRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
   const [theadHeight, setTheadHeight] = useState(72);
@@ -240,10 +241,12 @@ export const StockView: React.FC<StockViewProps> = ({
   const prevPageRef = useRef(safePage);
   useEffect(() => {
     if (didRestoreScrollRef.current) return;
-    if (initialScrollTop > 0 && scrollWrapRef.current) {
+    if (initialScrollTop > 0) {
       const id = window.requestAnimationFrame(() => {
-        if (scrollWrapRef.current) {
+        if (scrollWrapRef.current && scrollWrapRef.current.offsetParent !== null) {
           scrollWrapRef.current.scrollTop = initialScrollTop;
+        } else if (mobileScrollRef.current) {
+          mobileScrollRef.current.scrollTop = initialScrollTop;
         }
       });
       didRestoreScrollRef.current = true;
@@ -258,6 +261,9 @@ export const StockView: React.FC<StockViewProps> = ({
       prevPageRef.current = safePage;
       if (scrollWrapRef.current) {
         scrollWrapRef.current.scrollTop = 0;
+      }
+      if (mobileScrollRef.current) {
+        mobileScrollRef.current.scrollTop = 0;
       }
       onScrollTopChange?.(0);
     }
@@ -1271,7 +1277,11 @@ export const StockView: React.FC<StockViewProps> = ({
       </div>
 
       {/* MOBILE CARD VIEW */}
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pb-16 md:hidden">
+      <div
+        ref={mobileScrollRef}
+        onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
+        className="min-h-0 flex-1 space-y-2 overflow-y-auto pb-16 md:hidden"
+      >
         {!pinSearchToolbar && <div className="mb-2">{toolbarNode}</div>}
         {visibleEntries.length === 0 ? (
           <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">

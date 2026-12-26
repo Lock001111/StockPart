@@ -32,6 +32,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Undo2,
   Upload,
   Wrench,
   X,
@@ -54,7 +55,10 @@ import {
   extractDisplayPartCode,
   groupInvalidLocations,
   isValidLocationFormat,
+  isWhitespaceOnlyDiff,
   matchCustomLocationRule,
+  normalizeDashes,
+  stripAllSpacesLower,
   type SmartLocationGroup,
 } from '../lib/codeParser';
 import {
@@ -75,6 +79,7 @@ import type {
   DimParamDef,
   DimParamInputType,
   DimTemplate,
+  LocationSpaceUndoBatch,
   PartDimensionType,
   PartOverride,
   SavedDimensionRef,
@@ -134,6 +139,21 @@ interface SettingsViewProps {
   hasNonDefaultColors: boolean;
   requestedTab?: SettingTab | null;
   onClearRequestedTab?: () => void;
+  persistedActiveTab?: SettingTab;
+  onActiveTabChange?: (tab: SettingTab) => void;
+  persistedFormatSubTab?: 'code' | 'location' | 'insights';
+  onFormatSubTabChange?: (sub: 'code' | 'location' | 'insights') => void;
+  persistedLocationViewMode?: 'grouped' | 'list';
+  onLocationViewModeChange?: (mode: 'grouped' | 'list') => void;
+  initialScrollTop?: number;
+  onScrollTopChange?: (top: number) => void;
+  locationSpaceUndoHistory?: LocationSpaceUndoBatch[];
+  onBatchNormalizeLocationSpaces?: (
+    items: { part: SparePart; suggestedLokasi: string }[],
+    label: string,
+  ) => Promise<void> | void;
+  onRevertLocationSpaceBatch?: (batchId: string) => Promise<void> | void;
+  onDismissLocationSpaceUndo?: (batchId: string) => void;
   onBack?: () => void;
   backLabel?: string;
   pwaState: {
@@ -200,6 +220,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   hasNonDefaultColors,
   requestedTab = null,
   onClearRequestedTab,
+  persistedActiveTab,
+  onActiveTabChange,
+  persistedFormatSubTab,
+  onFormatSubTabChange,
+  persistedLocationViewMode,
+  onLocationViewModeChange,
+  initialScrollTop = 0,
+  onScrollTopChange,
+  locationSpaceUndoHistory = [],
+  onBatchNormalizeLocationSpaces,
+  onRevertLocationSpaceBatch,
+  onDismissLocationSpaceUndo,
   onBack,
   backLabel,
   pwaState,
@@ -224,7 +256,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onCheckLocation,
   onOverlayChange,
 }) => {
-  const [activeTab, setActiveTab] = useState<SettingTab>(requestedTab || 'dimensions');
+  const [localActiveTab, setLocalActiveTab] = useState<SettingTab>(
+    requestedTab || persistedActiveTab || 'dimensions',
+  );
+  const activeTab = persistedActiveTab !== undefined && !requestedTab ? persistedActiveTab : localActiveTab;
+  const setActiveTab = (tab: SettingTab) => {
+    setLocalActiveTab(tab);
+    onActiveTabChange?.(tab);
+  };
   const [expandedDimId, setExpandedDimId] = useState<string | null>(null);
   const [synSearch, setSynSearch] = useState('');
   const [synStatusFilter, setSynStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
@@ -236,14 +275,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showColorNotice, setShowColorNotice] = useState(false);
 
   // Format Kode & Lokasi state
-  const [formatSubTab, setFormatSubTab] = useState<'code' | 'location' | 'insights'>('code');
+  const [localFormatSubTab, setLocalFormatSubTab] = useState<'code' | 'location' | 'insights'>(
+    persistedFormatSubTab || 'code',
+  );
+  const formatSubTab = persistedFormatSubTab !== undefined ? persistedFormatSubTab : localFormatSubTab;
+  const setFormatSubTab = (sub: 'code' | 'location' | 'insights') => {
+    setLocalFormatSubTab(sub);
+    onFormatSubTabChange?.(sub);
+  };
   const [insightMode, setInsightMode] = useState<'categories' | 'meta' | 'similar' | 'store'>('categories');
   const [formatSearch, setFormatSearch] = useState('');
   const [includeEmptyLocations, setIncludeEmptyLocations] = useState(false);
   const [formatPage, setFormatPage] = useState(1);
   const [formatPageSize, setFormatPageSize] = useState<number>(settings.defaultPageSize || 25);
   const [batchFixingLocations, setBatchFixingLocations] = useState(false);
-  const [locationViewMode, setLocationViewMode] = useState<'grouped' | 'list'>('grouped');
+  const [fixingSpaceKey, setFixingSpaceKey] = useState<string | null>(null);
+  const [localLocationViewMode, setLocalLocationViewMode] = useState<'grouped' | 'list'>(
+    persistedLocationViewMode || 'grouped',
+  );
+  const locationViewMode =
+    persistedLocationViewMode !== undefined ? persistedLocationViewMode : localLocationViewMode;
+  const setLocationViewMode = (mode: 'grouped' | 'list') => {
+    setLocalLocationViewMode(mode);
+    onLocationViewModeChange?.(mode);
+  };
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
   const [ruleFormOpen, setRuleFormOpen] = useState(false);
@@ -279,21 +334,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const logScrollRef = useRef<HTMLDivElement | null>(null);
   const prevLogPageRef = useRef(logPage);
   const prevFormatPageRef = useRef(formatPage);
+  const didRestoreScrollRef = useRef(false);
+
+  useEffect(() => {
+    if (didRestoreScrollRef.current) return;
+    if (initialScrollTop > 0) {
+      const id = window.requestAnimationFrame(() => {
+        if (mainScrollRef.current) {
+          mainScrollRef.current.scrollTop = initialScrollTop;
+        }
+      });
+      didRestoreScrollRef.current = true;
+      return () => window.cancelAnimationFrame(id);
+    }
+    didRestoreScrollRef.current = true;
+  }, [initialScrollTop]);
 
   useEffect(() => {
     if (prevLogPageRef.current !== logPage) {
       prevLogPageRef.current = logPage;
       if (logScrollRef.current) logScrollRef.current.scrollTop = 0;
       if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
+      onScrollTopChange?.(0);
     }
-  }, [logPage]);
+  }, [logPage, onScrollTopChange]);
 
   useEffect(() => {
     if (prevFormatPageRef.current !== formatPage) {
       prevFormatPageRef.current = formatPage;
       if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
+      onScrollTopChange?.(0);
     }
-  }, [formatPage]);
+  }, [formatPage, onScrollTopChange]);
 
   useEffect(() => {
     if (requestedTab) {
@@ -378,6 +450,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     () => groupInvalidLocations(nonEmptyInvalidLocations),
     [nonEmptyInvalidLocations],
   );
+
+  // Detect whitespace-only location differences (both standard suggested fixes AND intra-group duplicates differing only in spaces)
+  const { groupSpaceFixesMap, allSpaceFixes } = useMemo(() => {
+    const suggestedByPartId = new Map<string, string>();
+    for (const x of nonEmptyInvalidLocations) {
+      if (x.suggested && isWhitespaceOnlyDiff(x.part.lokasi, x.suggested)) {
+        suggestedByPartId.set(x.part.id, x.suggested);
+      }
+    }
+
+    const byGroup = new Map<string, { part: SparePart; suggestedLokasi: string }[]>();
+    const allMap = new Map<string, { part: SparePart; suggestedLokasi: string }>();
+
+    for (const x of nonEmptyInvalidLocations) {
+      const sug = suggestedByPartId.get(x.part.id);
+      if (sug) {
+        allMap.set(x.part.id, { part: x.part, suggestedLokasi: sug });
+      }
+    }
+
+    for (const group of smartLocationGroups) {
+      const spaceBuckets = new Map<string, { text: string; count: number }[]>();
+      for (const v of group.variants) {
+        const key = stripAllSpacesLower(v.text);
+        const list = spaceBuckets.get(key) || [];
+        list.push(v);
+        spaceBuckets.set(key, list);
+      }
+
+      const canonicalByKey = new Map<string, string>();
+      for (const [key, variants] of spaceBuckets.entries()) {
+        if (variants.length < 2) continue;
+        // Prefer a valid-format variant, otherwise most frequent, tie-break single-spaced normalized form
+        const validOne = variants.find((v) => isValidLocationFormat(v.text, customLocationRules).valid);
+        if (validOne) {
+          canonicalByKey.set(key, validOne.text.trim());
+        } else {
+          const sorted = [...variants].sort((a, b) => b.count - a.count || a.text.length - b.text.length);
+          const singleSpaced = normalizeDashes(sorted[0].text).replace(/\s+/g, ' ').trim();
+          canonicalByKey.set(key, singleSpaced);
+        }
+      }
+
+      const fixesForGroup: { part: SparePart; suggestedLokasi: string }[] = [];
+      for (const part of group.parts) {
+        const curLoc = (part.lokasi || '').trim();
+        if (!curLoc) continue;
+        const stdSug = suggestedByPartId.get(part.id);
+        const key = stripAllSpacesLower(curLoc);
+        const target = stdSug || canonicalByKey.get(key);
+        if (target && target !== curLoc && isWhitespaceOnlyDiff(curLoc, target)) {
+          fixesForGroup.push({ part, suggestedLokasi: target });
+          if (!allMap.has(part.id)) {
+            allMap.set(part.id, { part, suggestedLokasi: target });
+          }
+        }
+      }
+      if (fixesForGroup.length > 0) {
+        byGroup.set(group.id, fixesForGroup);
+      }
+    }
+
+    return {
+      groupSpaceFixesMap: byGroup,
+      allSpaceFixes: Array.from(allMap.values()),
+    };
+  }, [nonEmptyInvalidLocations, smartLocationGroups, customLocationRules]);
 
   const selectedGroup = useMemo(
     () => (selectedGroupId ? smartLocationGroups.find((g) => g.id === selectedGroupId) || null : null),
@@ -1114,7 +1253,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </aside>
 
       {/* Main Content Area — fills remaining viewport width cleanly */}
-      <div ref={mainScrollRef} className="min-h-0 flex-1 overflow-y-auto pb-20 md:pb-4">
+      <div
+        ref={mainScrollRef}
+        onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
+        className="min-h-0 flex-1 overflow-y-auto pb-20 md:pb-4"
+      >
         <div className="space-y-4">
           {/* TAB 1: TAMPILAN & PWA */}
           {activeTab === 'appearance' && (
@@ -3668,7 +3811,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       )}
                     </div>
 
-                    {/* Smart Grouping vs Flat List toggle bar */}
+                    {/* Smart Grouping vs Flat List toggle bar + 1-click whitespace fix */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="inline-flex rounded-md border border-slate-300 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-950">
                         <button
@@ -3699,21 +3842,125 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </button>
                       </div>
 
-                      {selectedGroup && locationViewMode === 'list' && (
-                        <div className="flex items-center gap-2 rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] text-blue-800 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-200">
-                          <span>
-                            Menampilkan grup: <strong>{selectedGroup.label}</strong>
-                          </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {allSpaceFixes.length > 0 && onBatchNormalizeLocationSpaces && (
                           <button
                             type="button"
-                            onClick={() => setSelectedGroupId(null)}
-                            className="font-semibold underline underline-offset-2 hover:text-blue-950 dark:hover:text-white cursor-pointer"
+                            disabled={fixingSpaceKey !== null}
+                            onClick={async () => {
+                              setFixingSpaceKey('__all__');
+                              try {
+                                await onBatchNormalizeLocationSpaces(
+                                  allSpaceFixes,
+                                  'Semua perbedaan spasi lokasi',
+                                );
+                              } finally {
+                                setFixingSpaceKey(null);
+                              }
+                            }}
+                            title="Sesuaikan otomatis semua lokasi yang hanya berbeda pada spasi (tanpa membuat format kustom baru). Perubahan dicatat dan dapat dikembalikan."
+                            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-teal-600 bg-teal-600 px-2.5 text-[11px] font-semibold text-white hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
                           >
-                            Reset
+                            <Sparkles className="h-3.5 w-3.5" />
+                            {fixingSpaceKey === '__all__'
+                              ? 'Menyesuaikan...'
+                              : `Sesuaikan Spasi Semua (${allSpaceFixes.length.toLocaleString('id-ID')})`}
                           </button>
-                        </div>
-                      )}
+                        )}
+
+                        {selectedGroup && locationViewMode === 'list' && (
+                          <div className="flex items-center gap-2 rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] text-blue-800 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-200">
+                            <span>
+                              Menampilkan grup: <strong>{selectedGroup.label}</strong>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedGroupId(null)}
+                              className="font-semibold underline underline-offset-2 hover:text-blue-950 dark:hover:text-white cursor-pointer"
+                            >
+                              Reset
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
+
+                    {/* Change record & Undo banner for whitespace location normalization */}
+                    {locationSpaceUndoHistory.length > 0 && (
+                      <div className="space-y-1.5 rounded-md border border-teal-200 bg-teal-50/70 p-2.5 text-[11px] dark:border-teal-900/70 dark:bg-teal-950/30">
+                        <div className="flex items-center justify-between gap-2 font-semibold text-teal-900 dark:text-teal-200">
+                          <span>
+                            Catatan Perubahan Penyesuaian Spasi Lokasi ({locationSpaceUndoHistory.length})
+                          </span>
+                          <span className="text-[10px] font-normal text-teal-700 dark:text-teal-300">
+                            Dapat dikembalikan seperti semula
+                          </span>
+                        </div>
+                        {locationSpaceUndoHistory.map((batch) => (
+                          <div
+                            key={batch.id}
+                            className="flex flex-wrap items-start justify-between gap-2 rounded border border-teal-200/80 bg-white px-2.5 py-2 dark:border-teal-900/60 dark:bg-slate-900"
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-800 dark:text-slate-100">
+                                <span className="font-semibold">{batch.label}</span>
+                                <span className="rounded bg-teal-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
+                                  {batch.items.length.toLocaleString('id-ID')} item
+                                </span>
+                                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  {formatTimestampId(batch.timestamp)}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {batch.items.slice(0, 4).map((u) => (
+                                  <span
+                                    key={`${batch.id}-${u.partId}`}
+                                    className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
+                                  >
+                                    {extractDisplayPartCode(u.kode)}:{' '}
+                                    <span className="text-amber-700 line-through dark:text-amber-400">
+                                      {u.prevLokasi}
+                                    </span>{' '}
+                                    →{' '}
+                                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                      {u.nextLokasi}
+                                    </span>
+                                  </span>
+                                ))}
+                                {batch.items.length > 4 && (
+                                  <span className="px-1 py-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                                    +{batch.items.length - 4} item lainnya
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {onRevertLocationSpaceBatch && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRevertLocationSpaceBatch(batch.id)}
+                                  className="inline-flex h-7 items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900 cursor-pointer"
+                                >
+                                  <Undo2 className="h-3 w-3" />
+                                  Kembalikan
+                                </button>
+                              )}
+                              {onDismissLocationSpaceUndo && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDismissLocationSpaceUndo(batch.id)}
+                                  title="Tutup catatan perubahan ini"
+                                  aria-label="Tutup catatan perubahan"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:border-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -3949,6 +4196,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             </div>
 
                             <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800/80">
+                              {(() => {
+                                const groupSpaceFixes = groupSpaceFixesMap.get(group.id) || [];
+                                if (groupSpaceFixes.length === 0 || !onBatchNormalizeLocationSpaces) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={fixingSpaceKey !== null}
+                                    onClick={async () => {
+                                      setFixingSpaceKey(group.id);
+                                      try {
+                                        await onBatchNormalizeLocationSpaces(
+                                          groupSpaceFixes,
+                                          `Spasi lokasi: ${group.label}`,
+                                        );
+                                      } finally {
+                                        setFixingSpaceKey(null);
+                                      }
+                                    }}
+                                    title="Sesuaikan otomatis variasi penulisan yang hanya berbeda spasi di grup ini (perubahan dicatat & dapat di-undo)"
+                                    className="inline-flex h-7 items-center gap-1 rounded border border-teal-600 bg-teal-600 px-2 text-[11px] font-semibold text-white hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <Sparkles className="h-3 w-3" />
+                                    {fixingSpaceKey === group.id
+                                      ? 'Menyesuaikan...'
+                                      : `Sesuaikan Spasi (${groupSpaceFixes.length})`}
+                                  </button>
+                                );
+                              })()}
                               <button
                                 type="button"
                                 onClick={() => {

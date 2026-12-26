@@ -164,11 +164,20 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     onStateChange,
   ]);
 
-  // Restore scroll position when returning via Back button (#6)
+  // Restore scroll position once when returning via Back button or switching tabs
+  const didRestoreScrollRef = useRef(false);
   useEffect(() => {
-    if (scrollContainerRef.current && initialScrollTop > 0) {
-      scrollContainerRef.current.scrollTop = initialScrollTop;
+    if (didRestoreScrollRef.current) return;
+    if (initialScrollTop > 0 && scrollContainerRef.current) {
+      const id = window.requestAnimationFrame(() => {
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = initialScrollTop;
+        }
+      });
+      didRestoreScrollRef.current = true;
+      return () => window.cancelAnimationFrame(id);
     }
+    didRestoreScrollRef.current = true;
   }, [initialScrollTop]);
   const [refTitle, setRefTitle] = useState('');
   const [refUrl, setRefUrl] = useState('');
@@ -570,18 +579,30 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     return effectiveOrder.map((k) => parsePositive(inputs[k]) ?? 0).join('x');
   }, [areParamsComplete, isElectricalOrGeneric, activeType, filledSpecPairs, autoTargetKey, computed.values, effectiveOrder, inputs]);
 
-  // Build readable part-name + parameter search query (always includes searched part name/alias!)
+  // Build clean single searchable part-name/alias (never pass "/" or "&" separated labels into Smart Search AND)
   const searchPartLabel = useMemo(() => {
     if (!activeType) return '';
+    const pickCleanAlias = (raw: string): string => {
+      const cleaned = normalizeDashes(raw)
+        .split(/\s*(?:\/|&|,|\(|\))\s*/)[0]
+        .replace(/\s+/g, ' ')
+        .trim();
+      return cleaned;
+    };
     const rawQ = quickQuery.trim();
-    if (rawQ) {
+    if (rawQ && !/[\/&]/.test(rawQ)) {
       const qLower = normalizeDashes(rawQ).toLowerCase();
       const matchedTerm = getTypeSearchTerms(activeType).find(
         (t) => t.length >= 2 && (qLower === t || qLower.includes(t)),
       );
       if (matchedTerm) return rawQ;
     }
-    return activeType.name;
+    const cleanFromName = pickCleanAlias(activeType.name);
+    if (cleanFromName.length >= 2) return cleanFromName;
+    const firstKw = activeType.keywords
+      .map((k) => pickCleanAlias(k))
+      .find((k) => k.length >= 2);
+    return firstKw || activeType.name;
   }, [activeType, quickQuery, searchSynonyms]);
 
   // Search results ONLY appear when all required parameters are complete and valid

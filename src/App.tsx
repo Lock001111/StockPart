@@ -89,6 +89,8 @@ import type {
   ImportDiffSummary,
   ImportLogEntry,
   ImportLogPartItem,
+  LocationSpaceUndoBatch,
+  LocationSpaceUndoItem,
   Machine,
   PartOverride,
   SavedDimensionRef,
@@ -112,6 +114,12 @@ interface NavSnapshot {
   warehouseTargetMachineCode: string | null;
   warehouseSelectedZoneId: string | null;
   warehouseTestLoc: string;
+  warehouseListScrollTop: number;
+  warehouseInfoScrollTop: number;
+  warehouseCanvasScroll: { left: number; top: number };
+  settingsActiveTab: SettingTab;
+  settingsFormatSubTab: 'code' | 'location' | 'insights';
+  settingsLocationViewMode: 'grouped' | 'list';
   scrollTop: number;
 }
 
@@ -127,7 +135,27 @@ const SETTINGS_KEY = 'gp_settings_v1';
 const SETTINGS_VERSION_KEY = 'gp_settings_version';
 const BEARING_CATALOG_SEEDED_KEY = 'gp_bearing_catalog_seeded_v1';
 const REF_CATALOGS_SEEDED_KEY = 'gp_ref_catalogs_seeded_v1';
+const LOC_SPACE_UNDO_KEY = 'gp_loc_space_undo_v1';
 const LEGACY_A1_NOTE = 'Kelompok A rak 1 (cth: A.1 - 3.4 atau A.1 - 5 penuh)';
+
+function loadLocationSpaceUndoHistory(): LocationSpaceUndoBatch[] {
+  try {
+    const raw = window.localStorage.getItem(LOC_SPACE_UNDO_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 5) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocationSpaceUndoHistory(history: LocationSpaceUndoBatch[]): void {
+  try {
+    window.localStorage.setItem(LOC_SPACE_UNDO_KEY, JSON.stringify(history.slice(0, 5)));
+  } catch {
+    // ignore storage quota error
+  }
+}
 
 function loadSavedSettings(): AppSettings {
   try {
@@ -349,11 +377,27 @@ export default function App() {
   const [isAdjustingInvalid, setIsAdjustingInvalid] = useState(false);
   const [partAdjustMode, setPartAdjustMode] = useState<'code' | 'location' | null>(null);
   const [settingsRequestedTab, setSettingsRequestedTab] = useState<SettingTab | null>(null);
+  const [settingsActiveTab, setSettingsActiveTab] = useState<SettingTab>('dimensions');
+  const [settingsFormatSubTab, setSettingsFormatSubTab] = useState<'code' | 'location' | 'insights'>('code');
+  const [settingsLocationViewMode, setSettingsLocationViewMode] = useState<'grouped' | 'list'>('grouped');
+  const [locationSpaceUndoHistory, setLocationSpaceUndoHistory] = useState<LocationSpaceUndoBatch[]>(
+    loadLocationSpaceUndoHistory,
+  );
   const [partModalOpen, setPartModalOpen] = useState(false);
   const [warehouseTargetPart, setWarehouseTargetPart] = useState<SparePart | null>(null);
   const [warehouseTargetMachineCode, setWarehouseTargetMachineCode] = useState<string | null>(null);
   const [warehouseSelectedZoneId, setWarehouseSelectedZoneId] = useState<string | null>(null);
   const [warehouseTestLoc, setWarehouseTestLoc] = useState<string>('');
+  const warehouseScrollRef = useRef<{
+    listTop: number;
+    infoTop: number;
+    canvas: { left: number; top: number };
+  }>({ listTop: 0, infoTop: 0, canvas: { left: 0, top: 0 } });
+  const [restoredWarehouseScroll, setRestoredWarehouseScroll] = useState<{
+    listTop: number;
+    infoTop: number;
+    canvas: { left: number; top: number };
+  }>({ listTop: 0, infoTop: 0, canvas: { left: 0, top: 0 } });
   const [ioModalOpen, setIoModalOpen] = useState(false);
   const [ioTab, setIoTab] = useState<'export' | 'import'>('export');
   const [importLogModalOpen, setImportLogModalOpen] = useState(false);
@@ -918,6 +962,12 @@ export default function App() {
         warehouseTargetMachineCode,
         warehouseSelectedZoneId,
         warehouseTestLoc,
+        warehouseListScrollTop: warehouseScrollRef.current.listTop,
+        warehouseInfoScrollTop: warehouseScrollRef.current.infoTop,
+        warehouseCanvasScroll: { ...warehouseScrollRef.current.canvas },
+        settingsActiveTab,
+        settingsFormatSubTab,
+        settingsLocationViewMode,
         scrollTop: currentScroll,
       },
     ]);
@@ -933,6 +983,9 @@ export default function App() {
     warehouseTargetMachineCode,
     warehouseSelectedZoneId,
     warehouseTestLoc,
+    settingsActiveTab,
+    settingsFormatSubTab,
+    settingsLocationViewMode,
   ]);
 
   const popNavSnapshot = useCallback(() => {
@@ -950,6 +1003,19 @@ export default function App() {
       setWarehouseTargetMachineCode(last.warehouseTargetMachineCode);
       setWarehouseSelectedZoneId(last.warehouseSelectedZoneId);
       setWarehouseTestLoc(last.warehouseTestLoc);
+      warehouseScrollRef.current = {
+        listTop: last.warehouseListScrollTop,
+        infoTop: last.warehouseInfoScrollTop,
+        canvas: { ...last.warehouseCanvasScroll },
+      };
+      setRestoredWarehouseScroll({
+        listTop: last.warehouseListScrollTop,
+        infoTop: last.warehouseInfoScrollTop,
+        canvas: { ...last.warehouseCanvasScroll },
+      });
+      setSettingsActiveTab(last.settingsActiveTab);
+      setSettingsFormatSubTab(last.settingsFormatSubTab);
+      setSettingsLocationViewMode(last.settingsLocationViewMode);
       scrollTopByViewRef.current[last.view] = last.scrollTop;
       setRestoredScrolls((cur) => ({ ...cur, [last.view]: last.scrollTop }));
       logActivity('navigation', 'Kembali', `Kembali ke ${VIEW_LABELS[last.view]}`);
@@ -966,6 +1032,13 @@ export default function App() {
       setView(target);
       const savedScroll = scrollTopByViewRef.current[target] || 0;
       setRestoredScrolls((cur) => ({ ...cur, [target]: savedScroll }));
+      if (target === 'warehouse') {
+        setRestoredWarehouseScroll({
+          listTop: warehouseScrollRef.current.listTop,
+          infoTop: warehouseScrollRef.current.infoTop,
+          canvas: { ...warehouseScrollRef.current.canvas },
+        });
+      }
     },
     [view, logActivity],
   );
@@ -1095,6 +1168,141 @@ export default function App() {
       'Perbaikan Massal Lokasi',
       `${items.length} sparepart disesuaikan ke format standar`,
     );
+  };
+
+  const handleBatchNormalizeLocationSpaces = async (
+    items: { part: SparePart; suggestedLokasi: string }[],
+    label: string,
+  ) => {
+    const changed = items.filter((x) => x.part.lokasi.trim() !== x.suggestedLokasi.trim());
+    if (changed.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const prevOvByKode = new Map<string, PartOverride>();
+    for (const ov of partOverrides) {
+      prevOvByKode.set(ov.originalKode, ov);
+    }
+    const updatedMap = new Map<string, SparePart>();
+    const overrides: PartOverride[] = [];
+    const undoItems: LocationSpaceUndoItem[] = [];
+
+    for (const { part, suggestedLokasi } of changed) {
+      const origKode = part.kode.trim();
+      const prevOv = prevOvByKode.get(origKode) || null;
+      undoItems.push({
+        partId: part.id,
+        kode: part.kode,
+        prevLokasi: part.lokasi,
+        nextLokasi: suggestedLokasi,
+        hadOverrideBefore: !!prevOv,
+        prevOverride: prevOv ? { ...prevOv } : null,
+      });
+      updatedMap.set(part.id, { ...part, lokasi: suggestedLokasi, updatedAt: nowIso });
+      overrides.push({
+        originalKode: origKode,
+        adjustedKode: prevOv?.adjustedKode || part.kode,
+        adjustedMachineCode: prevOv?.adjustedMachineCode || part.machineCode,
+        adjustedNamaBarang: prevOv?.adjustedNamaBarang || '',
+        adjustedSatuan: prevOv?.adjustedSatuan || '',
+        adjustedLokasi: suggestedLokasi,
+        adjustedColorKey: prevOv?.adjustedColorKey || '',
+        reason: prevOv?.reason || 'Normalisasi spasi lokasi',
+        updatedAt: nowIso,
+      });
+    }
+
+    await bulkUpsertPartsAndOverrides(Array.from(updatedMap.values()), overrides);
+    setParts((prev) => prev.map((p) => updatedMap.get(p.id) || p));
+    setPartOverrides((prev) => {
+      const ovKeys = new Set(overrides.map((o) => o.originalKode));
+      return [...overrides, ...prev.filter((x) => !ovKeys.has(x.originalKode))];
+    });
+
+    const batch: LocationSpaceUndoBatch = {
+      id: `locspace_${Date.now()}`,
+      timestamp: nowIso,
+      label,
+      items: undoItems,
+    };
+    setLocationSpaceUndoHistory((prev) => {
+      const next = [batch, ...prev].slice(0, 5);
+      saveLocationSpaceUndoHistory(next);
+      return next;
+    });
+
+    notify(
+      `${changed.length.toLocaleString('id-ID')} lokasi disesuaikan spasinya. Anda dapat mengembalikan kapan saja.`,
+    );
+    logActivity(
+      'crud',
+      'Sesuaikan Spasi Lokasi',
+      `${label} (${changed.length} item)`,
+      undoItems
+        .slice(0, 8)
+        .map((u) => `${u.kode}: "${u.prevLokasi}" → "${u.nextLokasi}"`)
+        .join(' · '),
+    );
+  };
+
+  const handleRevertLocationSpaceBatch = async (batchId: string) => {
+    const batch = locationSpaceUndoHistory.find((b) => b.id === batchId);
+    if (!batch) return;
+    const nowIso = new Date().toISOString();
+    const partById = new Map<string, SparePart>();
+    for (const p of parts) partById.set(p.id, p);
+
+    const revertedParts: SparePart[] = [];
+    const revertedMap = new Map<string, SparePart>();
+    const restoreOverrides: PartOverride[] = [];
+    const deleteOverrideKodes: string[] = [];
+
+    for (const item of batch.items) {
+      const cur = partById.get(item.partId);
+      if (cur) {
+        const upd: SparePart = { ...cur, lokasi: item.prevLokasi, updatedAt: nowIso };
+        revertedParts.push(upd);
+        revertedMap.set(upd.id, upd);
+      }
+      if (item.hadOverrideBefore && item.prevOverride) {
+        restoreOverrides.push({ ...item.prevOverride });
+      } else {
+        deleteOverrideKodes.push(item.kode.trim());
+      }
+    }
+
+    await bulkUpsertPartsAndOverrides(revertedParts, restoreOverrides);
+    for (const origKode of deleteOverrideKodes) {
+      await deletePartOverride(origKode);
+    }
+
+    setParts((prev) => prev.map((p) => revertedMap.get(p.id) || p));
+    setPartOverrides((prev) => {
+      const delSet = new Set(deleteOverrideKodes);
+      const resSet = new Set(restoreOverrides.map((o) => o.originalKode));
+      return [
+        ...restoreOverrides,
+        ...prev.filter((o) => !delSet.has(o.originalKode) && !resSet.has(o.originalKode)),
+      ];
+    });
+    setLocationSpaceUndoHistory((prev) => {
+      const next = prev.filter((b) => b.id !== batchId);
+      saveLocationSpaceUndoHistory(next);
+      return next;
+    });
+
+    notify(`${batch.items.length.toLocaleString('id-ID')} lokasi dikembalikan seperti semula.`);
+    logActivity(
+      'crud',
+      'Kembalikan Spasi Lokasi',
+      `Undo: ${batch.label} (${batch.items.length} item)`,
+    );
+  };
+
+  const handleDismissLocationSpaceUndo = (batchId: string) => {
+    setLocationSpaceUndoHistory((prev) => {
+      const next = prev.filter((b) => b.id !== batchId);
+      saveLocationSpaceUndoHistory(next);
+      return next;
+    });
   };
 
   const handleQuickAddNote = async (part: SparePart, noteText: string) => {
@@ -1657,6 +1865,18 @@ export default function App() {
             onSelectedZoneIdChange={setWarehouseSelectedZoneId}
             persistedTestLoc={warehouseTestLoc}
             onTestLocChange={setWarehouseTestLoc}
+            initialListScrollTop={restoredWarehouseScroll.listTop}
+            onListScrollTopChange={(top) => {
+              warehouseScrollRef.current.listTop = top;
+            }}
+            initialInfoScrollTop={restoredWarehouseScroll.infoTop}
+            onInfoScrollTopChange={(top) => {
+              warehouseScrollRef.current.infoTop = top;
+            }}
+            initialCanvasScroll={restoredWarehouseScroll.canvas}
+            onCanvasScrollChange={(pos) => {
+              warehouseScrollRef.current.canvas = pos;
+            }}
             onClearTarget={() => {
               setWarehouseTargetPart(null);
               setWarehouseTargetMachineCode(null);
@@ -1705,6 +1925,12 @@ export default function App() {
             onSearchInStock={(partTypeId, tupleQuery, opts) => {
               pushNavSnapshot();
               const useSmart = !!opts?.isSmart;
+              const cleanedQuery = useSmart
+                ? tupleQuery
+                    .replace(/\s*[\/&]\s*/g, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim()
+                : tupleQuery.replace(/x/g, ' x ');
               setSearchOptions((prev) => ({
                 ...prev,
                 engineMode: useSmart ? 'smart' : 'defined',
@@ -1713,12 +1939,12 @@ export default function App() {
                 includeHashtags: opts?.includeHashtags ?? prev.includeHashtags,
                 includeNotes: opts?.includeNotes ?? prev.includeNotes,
                 activePartTypeId: partTypeId,
-                query: useSmart ? tupleQuery : tupleQuery.replace(/x/g, ' x '),
+                query: cleanedQuery,
                 columnFilters: { ...EMPTY_COLUMN_FILTERS },
               }));
               setPage(1);
               setView('stock');
-              logActivity('navigation', 'Cari Dimensi ke Stok', `Ukuran/Spek: ${tupleQuery}`);
+              logActivity('navigation', 'Cari Dimensi ke Stok', `Ukuran/Spek: ${cleanedQuery}`);
             }}
             onCheckLocation={(part) => {
               pushNavSnapshot();
@@ -1748,6 +1974,16 @@ export default function App() {
             hasNonDefaultColors={hasNonDefaultColors}
             requestedTab={settingsRequestedTab}
             onClearRequestedTab={() => setSettingsRequestedTab(null)}
+            persistedActiveTab={settingsActiveTab}
+            onActiveTabChange={setSettingsActiveTab}
+            persistedFormatSubTab={settingsFormatSubTab}
+            onFormatSubTabChange={setSettingsFormatSubTab}
+            persistedLocationViewMode={settingsLocationViewMode}
+            onLocationViewModeChange={setSettingsLocationViewMode}
+            initialScrollTop={restoredScrolls.settings}
+            onScrollTopChange={(top) => {
+              scrollTopByViewRef.current.settings = top;
+            }}
             onBack={currentBackEntry ? popNavSnapshot : undefined}
             backLabel={currentBackLabel}
             pwaState={pwa}
@@ -1820,6 +2056,10 @@ export default function App() {
             }}
             onApplySuggestedLocation={handleApplySuggestedLocation}
             onBatchApplySuggestedLocations={handleBatchApplySuggestedLocations}
+            locationSpaceUndoHistory={locationSpaceUndoHistory}
+            onBatchNormalizeLocationSpaces={handleBatchNormalizeLocationSpaces}
+            onRevertLocationSpaceBatch={handleRevertLocationSpaceBatch}
+            onDismissLocationSpaceUndo={handleDismissLocationSpaceUndo}
             onCheckLocation={(part) => {
               pushNavSnapshot();
               setWarehouseSelectedZoneId(null);

@@ -1102,3 +1102,17 @@ export function decodeBytesSmart(buffer: ArrayBuffer): string {
     return new TextDecoder('windows-1252').decode(buffer);
   }
 }
+
+/** Normalize dashes and strip all whitespace + lowercase for whitespace-only equality checks */
+export function stripAllSpacesLower(value: string): string {
+  return normalizeDashes(value || '').replace(/\s+/g, '').toLowerCase();
+}
+
+/** True when two location strings differ strictly by whitespace (and/or dash width) */
+export function isWhitespaceOnlyDiff(a: string, b: string): boolean {
+  const ta = (a || '').trim();
+  const tb = (b || '').trim();
+  if (!ta || !tb || ta === tb) return false;
+  return stripAllSpacesLower(ta) === stripAllSpacesLower(tb);
+}
+

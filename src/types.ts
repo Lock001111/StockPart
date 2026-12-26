@@ -419,3 +419,20 @@ export interface ParsedLocation {
   suffix: string;
   relocationNote: string;
 }
+
+export interface LocationSpaceUndoItem {
+  partId: string;
+  kode: string;
+  prevLokasi: string;
+  nextLokasi: string;
+  hadOverrideBefore: boolean;
+  prevOverride: PartOverride | null;
+}
+
+export interface LocationSpaceUndoBatch {
+  id: string;
+  timestamp: string;
+  label: string;
+  items: LocationSpaceUndoItem[];
+}
+

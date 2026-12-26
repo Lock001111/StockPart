@@ -49,6 +49,12 @@ interface WarehouseMapViewProps {
   onSelectedZoneIdChange?: (id: string | null) => void;
   persistedTestLoc?: string;
   onTestLocChange?: (val: string) => void;
+  initialListScrollTop?: number;
+  onListScrollTopChange?: (top: number) => void;
+  initialInfoScrollTop?: number;
+  onInfoScrollTopChange?: (top: number) => void;
+  initialCanvasScroll?: { left: number; top: number };
+  onCanvasScrollChange?: (pos: { left: number; top: number }) => void;
   isModal?: boolean;
 }
 
@@ -255,6 +261,12 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
   onSelectedZoneIdChange,
   persistedTestLoc,
   onTestLocChange,
+  initialListScrollTop = 0,
+  onListScrollTopChange,
+  initialInfoScrollTop = 0,
+  onInfoScrollTopChange,
+  initialCanvasScroll,
+  onCanvasScrollChange,
   isModal = false,
 }) => {
   const [localSelectedZoneId, setLocalSelectedZoneId] = useState<string | null>(null);
@@ -321,8 +333,34 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
   const [zoom, setZoom] = useState(1);
   const [fitPending, setFitPending] = useState(true);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasScrollRef = useRef<HTMLDivElement | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const infoScrollRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const lastEscRef = useRef<number>(0);
+  const didRestoreMapScrollRef = useRef(false);
+
+  useEffect(() => {
+    if (didRestoreMapScrollRef.current) return;
+    didRestoreMapScrollRef.current = true;
+    const id = window.requestAnimationFrame(() => {
+      if (listScrollRef.current && initialListScrollTop > 0) {
+        listScrollRef.current.scrollTop = initialListScrollTop;
+      }
+      if (infoScrollRef.current && initialInfoScrollTop > 0) {
+        infoScrollRef.current.scrollTop = initialInfoScrollTop;
+      }
+      if (canvasScrollRef.current && initialCanvasScroll) {
+        if (initialCanvasScroll.left > 0) {
+          canvasScrollRef.current.scrollLeft = initialCanvasScroll.left;
+        }
+        if (initialCanvasScroll.top > 0) {
+          canvasScrollRef.current.scrollTop = initialCanvasScroll.top;
+        }
+      }
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [initialListScrollTop, initialInfoScrollTop, initialCanvasScroll]);
 
   // Auto-adjusted grid dimensions so the main canvas always contains every zone
   const { cols: effectiveCols, rows: effectiveRows } = useMemo(
@@ -1530,6 +1568,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
             <IconBtn
               size="sm"
               tooltip="Bersihkan sorotan lokasi"
+              tooltipPlacement="bottom"
               onClick={() => {
                 setTestLocInput('');
                 onClearTarget?.();
@@ -1544,6 +1583,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
             <IconBtn
               size="sm"
               tooltip="Perkecil peta (Zoom Out)"
+              tooltipPlacement="bottom"
               onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.15).toFixed(2))))}
             >
               <ZoomOut className="h-3.5 w-3.5" />
@@ -1554,6 +1594,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
             <IconBtn
               size="sm"
               tooltip="Perbesar peta (Zoom In)"
+              tooltipPlacement="bottom"
               onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.15).toFixed(2))))}
             >
               <ZoomIn className="h-3.5 w-3.5" />
@@ -1561,6 +1602,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
             <IconBtn
               size="sm"
               tooltip="Sesuaikan ukuran peta dengan ruang tersedia (Fit to Space)"
+              tooltipPlacement="bottom"
               onClick={computeFitZoom}
             >
               <Maximize2 className="h-3.5 w-3.5" />
@@ -1621,6 +1663,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                 size="sm"
                 tone="primary"
                 tooltip="Tambah area / lemari / pintu / ruangan"
+                tooltipPlacement="bottom-end"
                 onClick={() => openNewZoneAt(0, 0)}
               >
                 <Plus className="h-4 w-4" />
@@ -1743,11 +1786,20 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                       : 'Klik untuk menyorot posisi di peta.'}
                   </p>
                 </div>
-                <IconBtn size="sm" tooltip="Ciutkan daftar rak" onClick={handleToggleLeftPanel}>
+                <IconBtn
+                  size="sm"
+                  tooltip="Ciutkan daftar rak"
+                  tooltipPlacement="bottom-end"
+                  onClick={handleToggleLeftPanel}
+                >
                   <PanelLeftClose className="h-3.5 w-3.5" />
                 </IconBtn>
               </div>
-              <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
+              <div
+                ref={listScrollRef}
+                onScroll={(e) => onListScrollTopChange?.(e.currentTarget.scrollTop)}
+                className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5"
+              >
                 {stockLocationAreas.length === 0 ? (
                   <p className="py-4 text-center text-[11px] text-slate-400">Belum ada data lokasi.</p>
                 ) : (
@@ -1852,7 +1904,16 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
           ref={canvasWrapRef}
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
         >
-          <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-2">
+          <div
+            ref={canvasScrollRef}
+            onScroll={(e) =>
+              onCanvasScrollChange?.({
+                left: e.currentTarget.scrollLeft,
+                top: e.currentTarget.scrollTop,
+              })
+            }
+            className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-2"
+          >
             <div
               ref={gridRef}
               className={`relative shrink-0 border bg-slate-50 select-none dark:bg-slate-950 ${
@@ -2154,12 +2215,21 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
             </span>
           </button>
         ) : (
-          <div className="flex max-h-64 shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900 lg:max-h-none lg:w-[344px] xl:w-[376px]">
+          <div
+            ref={infoScrollRef}
+            onScroll={(e) => onInfoScrollTopChange?.(e.currentTarget.scrollTop)}
+            className="flex max-h-64 shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900 lg:max-h-none lg:w-[344px] xl:w-[376px]"
+          >
             <div className="flex items-center justify-between border-b border-slate-100 pb-1.5 dark:border-slate-800">
               <h3 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
                 Informasi Rak
               </h3>
-              <IconBtn size="sm" tooltip="Ciutkan panel informasi rak" onClick={handleToggleRightPanel}>
+              <IconBtn
+                size="sm"
+                tooltip="Ciutkan panel informasi rak"
+                tooltipPlacement="bottom-end"
+                onClick={handleToggleRightPanel}
+              >
                 <PanelRightClose className="h-3.5 w-3.5" />
               </IconBtn>
             </div>
@@ -2203,6 +2273,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                           <IconBtn
                             size="sm"
                             tooltip={`Balik urutan kotak (${activeZone.boxOrder === 'reverse' ? 'N→1 ke 1→N' : '1→N ke N→1'})`}
+                            tooltipPlacement="bottom-end"
                             onClick={() => handleFlipZoneBoxOrder(activeZone)}
                           >
                             <ArrowLeftRight className="h-3.5 w-3.5" />
@@ -2210,13 +2281,19 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                           <IconBtn
                             size="sm"
                             tooltip="Putar posisi rak 90° (Horizontal ↔ Vertikal)"
+                            tooltipPlacement="bottom-end"
                             onClick={() => handleRotateZoneOrientation(activeZone)}
                           >
                             <RotateCw className="h-3.5 w-3.5" />
                           </IconBtn>
                         </>
                       )}
-                      <IconBtn size="sm" tooltip="Edit zona ini" onClick={() => openEditZone(activeZone)}>
+                      <IconBtn
+                        size="sm"
+                        tooltip="Edit zona ini"
+                        tooltipPlacement="bottom-end"
+                        onClick={() => openEditZone(activeZone)}
+                      >
                         <Pencil className="h-3.5 w-3.5" />
                       </IconBtn>
                     </div>
