@@ -21,13 +21,20 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { parseRackLocation } from '../lib/codeParser';
-import type { SparePart, WarehouseLayout, WarehouseZone, ZoneKind } from '../types';
+import type {
+  CustomLocationRule,
+  SparePart,
+  WarehouseLayout,
+  WarehouseZone,
+  ZoneKind,
+} from '../types';
 import { IconBtn } from './IconBtn';
 
 interface WarehouseMapViewProps {
   layout: WarehouseLayout;
   editMode: boolean;
   allParts?: SparePart[];
+  customLocationRules?: CustomLocationRule[];
   targetPart?: SparePart | null;
   targetMachineCode?: string | null;
   onClearTarget?: () => void;
@@ -99,6 +106,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
   layout,
   editMode,
   allParts = [],
+  customLocationRules = [],
   targetPart = null,
   targetMachineCode = null,
   onClearTarget,
@@ -142,7 +150,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
   const [zArea, setZArea] = useState('');
   const [zX, setZX] = useState(0);
   const [zY, setZY] = useState(0);
-  const [zW, setZW] = useState(3);
+  const [zW, setZW] = useState(5);
   const [zH, setZH] = useState(1);
   const [zBoxes, setZBoxes] = useState(5);
   const [zTiers, setZTiers] = useState(5);
@@ -208,15 +216,21 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     window.setTimeout(computeFitZoom, 60);
   };
 
-  // Derive rich stock stats per rack area (count, maxBox, maxTier, usesLetterTiers)
+  // Derive rich stock stats per rack area (count, maxBox, maxTier, usesLetterTiers, usesHyphenFirst)
   const rackStatsMap = useMemo(() => {
     const stats = new Map<
       string,
-      { count: number; maxBox: number; maxTier: number; usesLetterTiers: boolean }
+      {
+        count: number;
+        maxBox: number;
+        maxTier: number;
+        usesLetterTiers: boolean;
+        usesHyphenFirst: boolean;
+      }
     >();
     for (const p of allParts) {
       if (!p.lokasi) continue;
-      const parsed = parseRackLocation(p.lokasi, p.relocationNote || '');
+      const parsed = parseRackLocation(p.lokasi, p.relocationNote || '', customLocationRules);
       if (!parsed.area) continue;
       const key = parsed.area.toUpperCase();
       const prev = stats.get(key) || {
@@ -224,6 +238,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
         maxBox: 0,
         maxTier: 0,
         usesLetterTiers: false,
+        usesHyphenFirst: false,
       };
       prev.count += 1;
       if (parsed.box !== null && parsed.box > prev.maxBox) {
@@ -235,10 +250,13 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       if (parsed.tierLabel && /^[A-Z]$/i.test(parsed.tierLabel)) {
         prev.usesLetterTiers = true;
       }
+      if (/^[A-Z0-9]+\s*-/i.test(parsed.raw)) {
+        prev.usesHyphenFirst = true;
+      }
       stats.set(key, prev);
     }
     return stats;
-  }, [allParts]);
+  }, [allParts, customLocationRules]);
 
   const getRecommendedRackDims = useCallback(
     (areaRaw: string) => {
@@ -292,14 +310,14 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     const m = new Map<string, number>();
     for (const p of allParts) {
       if (!p.lokasi) continue;
-      const parsed = parseRackLocation(p.lokasi, p.relocationNote || '');
+      const parsed = parseRackLocation(p.lokasi, p.relocationNote || '', customLocationRules);
       if (parsed.area && parsed.box !== null && parsed.tier !== null) {
         const key = `${parsed.area.toUpperCase()}.${parsed.box}-${parsed.tier}`;
         m.set(key, (m.get(key) || 0) + 1);
       }
     }
     return m;
-  }, [allParts]);
+  }, [allParts, customLocationRules]);
 
   // Derive all rack areas holding parts for targetMachineCode
   const machineRackAreas = useMemo(() => {
@@ -307,14 +325,14 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     if (!targetMachineCode) return map;
     for (const p of allParts) {
       if (p.machineCode !== targetMachineCode || !p.lokasi) continue;
-      const parsed = parseRackLocation(p.lokasi, p.relocationNote || '');
+      const parsed = parseRackLocation(p.lokasi, p.relocationNote || '', customLocationRules);
       if (parsed.area) {
         const key = parsed.area.toUpperCase();
         map.set(key, (map.get(key) || 0) + 1);
       }
     }
     return map;
-  }, [allParts, targetMachineCode]);
+  }, [allParts, targetMachineCode, customLocationRules]);
 
   const machinePartsTotal = useMemo(() => {
     if (!targetMachineCode) return 0;
@@ -323,13 +341,13 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
 
   const parsedTarget = useMemo(() => {
     if (testLocInput.trim()) {
-      return parseRackLocation(testLocInput.trim());
+      return parseRackLocation(testLocInput.trim(), '', customLocationRules);
     }
     if (targetPart) {
-      return parseRackLocation(targetPart.lokasi, targetPart.relocationNote || '');
+      return parseRackLocation(targetPart.lokasi, targetPart.relocationNote || '', customLocationRules);
     }
     return null;
-  }, [targetPart, testLocInput]);
+  }, [targetPart, testLocInput, customLocationRules]);
 
   const activeZone = useMemo(() => {
     if (parsedTarget?.area) {
@@ -779,8 +797,18 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     e.preventDefault();
     if (!onUpdateLayout) return;
     setZoneError('');
-    const clampedW = Math.max(1, Math.min(zW, Math.max(layout.cols, zW, 1)));
-    const clampedH = Math.max(1, Math.min(zH, Math.max(layout.rows, zH, 1)));
+    let clampedW = Math.max(1, Math.min(zW, Math.max(layout.cols, zW, 1)));
+    let clampedH = Math.max(1, Math.min(zH, Math.max(layout.rows, zH, 1)));
+    let finalBoxes = Math.max(1, Math.min(20, zBoxes));
+    if (zKind === 'rack') {
+      if (clampedH > clampedW) {
+        clampedH = finalBoxes;
+        clampedW = 1;
+      } else {
+        clampedW = finalBoxes;
+        clampedH = 1;
+      }
+    }
     const neededCols = Math.min(60, Math.max(layout.cols, zX + clampedW));
     const neededRows = Math.min(40, Math.max(layout.rows, zY + clampedH));
     const clampedX = Math.max(0, Math.min(zX, neededCols - clampedW));
@@ -810,7 +838,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       y: clampedY,
       w: clampedW,
       h: clampedH,
-      boxes: zKind === 'rack' ? Math.max(1, Math.min(20, zBoxes)) : undefined,
+      boxes: zKind === 'rack' ? finalBoxes : undefined,
       tiers: zKind === 'rack' ? Math.max(1, Math.min(15, zTiers)) : undefined,
       boxOrder: zKind === 'rack' ? zBoxOrder : undefined,
       note: zNote.trim() || undefined,
@@ -1124,7 +1152,9 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                 ) : (
                   stockLocationAreas.map(({ area, count, zone, recBoxes, recTiers }) => {
                     const isPending = pendingPlaceArea === area;
-                    const isHighlighted = parsedTarget?.area?.toUpperCase() === area;
+                    const isTargetedArea = parsedTarget?.area?.toUpperCase() === area;
+                    const isZoneSelected = !!zone && selectedZoneId === zone.id;
+                    const isHighlighted = isTargetedArea || isZoneSelected;
                     return (
                       <button
                         key={area}
@@ -1137,11 +1167,27 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                         onDragEnd={() => setListDropPreview(null)}
                         onClick={() => {
                           if (editMode && onUpdateLayout) {
-                            setPendingPlaceArea(isPending ? null : area);
-                            if (zone) setSelectedZoneId(zone.id);
+                            if (isPending) {
+                              setPendingPlaceArea(null);
+                              setSelectedZoneId(null);
+                              if (isTargetedArea) {
+                                setTestLocInput('');
+                                onClearTarget?.();
+                              }
+                            } else {
+                              setPendingPlaceArea(area);
+                              setSelectedZoneId(zone ? zone.id : null);
+                            }
                           } else {
-                            setTestLocInput(area);
-                            if (zone) setSelectedZoneId(zone.id);
+                            if (isHighlighted) {
+                              setTestLocInput('');
+                              setSelectedZoneId(null);
+                              onClearTarget?.();
+                            } else {
+                              if (targetPart || targetMachineCode) onClearTarget?.();
+                              setTestLocInput(area);
+                              setSelectedZoneId(zone ? zone.id : null);
+                            }
                           }
                         }}
                         className={`flex w-full items-center justify-between gap-1.5 rounded border px-2 py-1 text-left text-[11px] transition-colors cursor-pointer ${
@@ -1588,6 +1634,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                         ? rackStatsMap.get(activeZone.rackArea.toUpperCase())
                         : undefined;
                       const useLetters = !!areaStats?.usesLetterTiers;
+                      const usesHyphenFirst = !!areaStats?.usesHyphenFirst;
                       const totalBoxes = activeZone.boxes!;
                       const totalTiers = activeZone.tiers!;
                       const orderedBoxes = Array.from({ length: totalBoxes }, (_, bIdx) =>
@@ -1599,14 +1646,15 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                             const tierNum = totalTiers - tIdx;
                             const tierDisp = useLetters
                               ? String.fromCharCode(64 + tierNum)
-                              : `T${tierNum}`;
+                              : `${tierNum}`;
+                            const rowBadge = useLetters ? tierDisp : `T${tierNum}`;
                             return (
                               <div key={tierNum} className="flex items-center gap-1">
                                 <span
                                   className="w-5 shrink-0 text-right font-mono text-[9px] font-semibold text-slate-400"
                                   title={useLetters ? `Tingkat ${tierDisp} (${tierNum})` : `Tingkat ${tierNum}`}
                                 >
-                                  {tierDisp}
+                                  {rowBadge}
                                 </span>
                                 <div
                                   className="grid flex-1 gap-1"
@@ -1628,16 +1676,18 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                       parsedTarget?.tier !== null &&
                                       parsedTarget?.tier !== tierNum;
                                     const lookupKey = `${activeZone.rackArea}.${boxNum}-${tierNum}`;
-                                    const filterLoc = useLetters
-                                      ? `${activeZone.rackArea} - ${tierDisp}.${boxNum}`
-                                      : lookupKey;
+                                    const filterLoc =
+                                      useLetters || usesHyphenFirst
+                                        ? `${activeZone.rackArea} - ${tierDisp}.${boxNum}`
+                                        : `${activeZone.rackArea}.${boxNum} - ${tierNum}`;
                                     const cellCount = cellCountMap.get(lookupKey.toUpperCase()) || 0;
+                                    const cellText = `${tierDisp}.${boxNum}`;
                                     return (
                                       <button
                                         key={boxNum}
                                         type="button"
                                         onClick={() => onSelectRackCell?.(filterLoc)}
-                                        title={`Klik untuk melihat stok di rak ${filterLoc} (${cellCount} item)`}
+                                        title={`Tingkat ${tierDisp} · Kotak ${boxNum} (${filterLoc} · ${cellCount} item) — Klik untuk memfilter Stok`}
                                         className={`flex h-7 flex-col items-center justify-center rounded border font-mono text-[9px] leading-none font-medium transition-colors ${
                                           onSelectRackCell ? 'cursor-pointer' : 'cursor-default'
                                         } ${
@@ -1650,9 +1700,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                                 : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
                                         }`}
                                       >
-                                        <span>
-                                          {useLetters ? `${tierDisp}.${boxNum}` : `${boxNum}-${tierNum}`}
-                                        </span>
+                                        <span>{cellText}</span>
                                         {cellCount > 0 && (
                                           <span
                                             className={`text-[8px] ${
@@ -1669,6 +1717,27 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                               </div>
                             );
                           })}
+                          {/* Column Kotak footer aligned with grid */}
+                          <div className="flex items-center gap-1 pt-0.5">
+                            <span className="w-5 shrink-0 text-right font-mono text-[8px] text-slate-400">
+                              K
+                            </span>
+                            <div
+                              className="grid flex-1 gap-1"
+                              style={{
+                                gridTemplateColumns: `repeat(${totalBoxes}, minmax(28px, 1fr))`,
+                              }}
+                            >
+                              {orderedBoxes.map((boxNum) => (
+                                <span
+                                  key={boxNum}
+                                  className="text-center font-mono text-[8px] font-semibold text-slate-400"
+                                >
+                                  .{boxNum}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
                         </div>
                       );
                     })()}
@@ -1849,7 +1918,13 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                     min={1}
                     max={60}
                     value={zW}
-                    onChange={(e) => setZW(Number(e.target.value))}
+                    onChange={(e) => {
+                      const val = Math.max(1, Math.min(60, Number(e.target.value) || 1));
+                      setZW(val);
+                      if (zKind === 'rack' && val >= zH) {
+                        setZBoxes(Math.min(20, val));
+                      }
+                    }}
                     className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                 </label>
@@ -1860,7 +1935,13 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                     min={1}
                     max={40}
                     value={zH}
-                    onChange={(e) => setZH(Number(e.target.value))}
+                    onChange={(e) => {
+                      const val = Math.max(1, Math.min(40, Number(e.target.value) || 1));
+                      setZH(val);
+                      if (zKind === 'rack' && val > zW) {
+                        setZBoxes(Math.min(20, val));
+                      }
+                    }}
                     className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                 </label>
@@ -1876,7 +1957,17 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                         min={1}
                         max={20}
                         value={zBoxes}
-                        onChange={(e) => setZBoxes(Number(e.target.value))}
+                        onChange={(e) => {
+                          const val = Math.max(1, Math.min(20, Number(e.target.value) || 1));
+                          setZBoxes(val);
+                          if (zH > zW) {
+                            setZH(val);
+                            setZW(1);
+                          } else {
+                            setZW(val);
+                            setZH(1);
+                          }
+                        }}
                         className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
                       />
                     </label>
@@ -1892,6 +1983,9 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                       />
                     </label>
                   </div>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    1 kotak pada rak = 1 kotak grid di peta (tinggi default rak: 1).
+                  </p>
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"

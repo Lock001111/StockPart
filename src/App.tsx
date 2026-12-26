@@ -191,6 +191,9 @@ function loadSavedSettings(): AppSettings {
         : DEFAULT_SETTINGS.warehouseLayout,
       dimensionTypes: syncDimensionKeywordsWithSynonyms(migratedDimTypes, resolvedSynonyms),
       searchSynonyms: resolvedSynonyms,
+      customLocationRules: Array.isArray(parsed.customLocationRules)
+        ? parsed.customLocationRules
+        : [],
       autoBackup: {
         ...DEFAULT_AUTO_BACKUP,
         ...(parsed.autoBackup || {}),
@@ -679,13 +682,14 @@ export default function App() {
   }, [parts]);
 
   const invalidLocationCount = useMemo(() => {
+    const customRules = settings.customLocationRules || [];
     let count = 0;
     for (const p of parts) {
-      const check = isValidLocationFormat(p.lokasi);
+      const check = isValidLocationFormat(p.lokasi, customRules);
       if (!check.valid && !check.isEmpty) count++;
     }
     return count;
-  }, [parts]);
+  }, [parts, settings.customLocationRules]);
 
   const filteredParts = useMemo(
     () =>
@@ -697,6 +701,7 @@ export default function App() {
         sortDir,
         settings.dimensionTypes,
         settings.searchSynonyms,
+        settings.customLocationRules,
       ),
     [
       validParts,
@@ -706,6 +711,7 @@ export default function App() {
       sortDir,
       settings.dimensionTypes,
       settings.searchSynonyms,
+      settings.customLocationRules,
     ],
   );
 
@@ -1540,6 +1546,7 @@ export default function App() {
             layout={settings.warehouseLayout}
             editMode={editMode}
             allParts={parts}
+            customLocationRules={settings.customLocationRules || []}
             targetPart={warehouseTargetPart}
             targetMachineCode={warehouseTargetMachineCode}
             onClearTarget={() => {
@@ -1763,6 +1770,7 @@ export default function App() {
         adjustMode={partAdjustMode}
         machines={machines}
         colorRules={settings.colorRules}
+        customLocationRules={settings.customLocationRules || []}
         onClose={() => {
           setPartModalOpen(false);
           setIsAdjustingInvalid(false);

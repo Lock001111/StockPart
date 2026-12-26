@@ -1,4 +1,4 @@
-import type { ParsedLocation } from '../types';
+import type { CustomLocationRule, ParsedLocation, SparePart } from '../types';
 
 export function normalizeDashes(input: string): string {
   return (input || '').replace(/[\u2012\u2013\u2014\u2015\u2212]/g, '-');
@@ -222,6 +222,224 @@ export function extractRelocationNote(lokasiRaw: string): { lokasi: string; relo
   return { lokasi: norm, relocationNote: '' };
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractTierFromToken(tok: string): { tier: number; label: string } | null {
+  const clean = tok.trim().toUpperCase();
+  if (!clean) return null;
+  if (/^\d+$/.test(clean)) {
+    const n = Number.parseInt(clean, 10);
+    return Number.isFinite(n) && n > 0 ? { tier: n, label: clean } : null;
+  }
+  if (/^[A-Z]$/.test(clean)) {
+    const n = clean.charCodeAt(0) - 64;
+    return n > 0 ? { tier: n, label: clean } : null;
+  }
+  return null;
+}
+
+interface CustomRuleMatchResult {
+  rule: CustomLocationRule;
+  parsed: ParsedLocation;
+}
+
+/**
+ * Matches a normalized location string against enabled CustomLocationRule entries.
+ * Longest/most-specific pattern wins.
+ */
+export function matchCustomLocationRule(
+  rawLoc: string,
+  customRules: CustomLocationRule[] = [],
+  relocationNote = '',
+): CustomRuleMatchResult | null {
+  const norm = normalizeDashes(rawLoc || '').replace(/\s+/g, ' ').trim();
+  if (!norm || !customRules || customRules.length === 0) return null;
+
+  // Flatten and sort (rule, pattern) pairs by descending pattern length
+  const candidates: { rule: CustomLocationRule; pat: string }[] = [];
+  for (const r of customRules) {
+    if (!r.enabled) continue;
+    for (const p of r.patterns || []) {
+      const cp = normalizeDashes(p || '').replace(/\s+/g, ' ').trim();
+      if (cp) candidates.push({ rule: r, pat: cp });
+    }
+  }
+  candidates.sort((a, b) => b.pat.length - a.pat.length);
+
+  for (const { rule, pat } of candidates) {
+    let matched = false;
+    let remainder = '';
+
+    if (rule.matchType === 'prefix') {
+      const patCleanDot = pat.replace(/\.$/, '');
+      const rx = pat.endsWith('.')
+        ? new RegExp(`^${escapeRegExp(patCleanDot)}\\.?\\s*(.*)$`, 'i')
+        : new RegExp(`^${escapeRegExp(pat)}(?=$|[\\s.\\-/])(.*)$`, 'i');
+      const m = norm.match(rx);
+      if (m) {
+        matched = true;
+        remainder = (m[1] || '').trim();
+      }
+    } else {
+      const lowerNorm = norm.toLowerCase();
+      const lowerPat = pat.toLowerCase();
+      const rxBoundary = new RegExp(
+        `(?:^|[\\s./-])${escapeRegExp(pat)}(?=$|[\\s./,-])`,
+        'i',
+      );
+      const m = norm.match(rxBoundary);
+      if (m) {
+        matched = true;
+        remainder = norm.replace(rxBoundary, ' ').replace(/\s+/g, ' ').trim();
+      } else if (lowerPat.length >= 4 && lowerNorm.includes(lowerPat)) {
+        matched = true;
+        remainder = norm
+          .replace(new RegExp(escapeRegExp(pat), 'i'), ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      }
+    }
+
+    if (!matched) continue;
+
+    let box: number | null = null;
+    let tier: number | null = null;
+    let tierLabel: string | undefined;
+    let subSlot: number | null = null;
+    let work = remainder;
+
+    // 1. Named explicit tokens: Saft / Saf / Tingkat -> tier; Kotak / Kardus / No -> box
+    const saftMatch = work.match(/\b(?:saft|shaf|saf|tingkat)\s*[:.]?\s*([A-Z]|\d+)\b/i);
+    if (saftMatch) {
+      const t = extractTierFromToken(saftMatch[1]);
+      if (t) {
+        tier = t.tier;
+        tierLabel = t.label;
+      }
+      work = work.replace(saftMatch[0], ' ').trim();
+    }
+
+    const boxKwMatch = work.match(/\b(?:kotak|kardus|no\.?)\s*[:.]?\s*(\d+)\b/i);
+    if (boxKwMatch) {
+      const b = Number.parseInt(boxKwMatch[1], 10);
+      if (Number.isFinite(b) && b > 0) box = b;
+      work = work.replace(boxKwMatch[0], ' ').trim();
+    }
+
+    // 2. Dotted or hyphenated numeric coordinates in remainder
+    const order = rule.parseOrder || 'auto';
+    // e.g. ".2 - 5" or ".2 - 5.1"
+    const mDotDash = work.match(/^\.?\s*(\d+)\s*-\s*(\d+)(?:\.(\d+))?(.*)$/);
+    // e.g. "- B.1" or "- 1.5" or "- C"
+    const mDashDot = work.match(/^-\s*([A-Z]|\d+)(?:\s*\.\s*(\d+))?(.*)$/i);
+    // e.g. "2.3"
+    const mPlainDot = work.match(/^(\d+|[A-Z])\s*\.\s*(\d+)(.*)$/i);
+    // e.g. single leading/standalone number "2"
+    const mSingleNum = work.match(/^[-.]?\s*(\d+)\b(.*)$/);
+
+    if (mDotDash && work.startsWith('.')) {
+      const n1 = Number.parseInt(mDotDash[1], 10);
+      const n2 = Number.parseInt(mDotDash[2], 10);
+      if (order === 'tier-box') {
+        tier = tier ?? n1;
+        tierLabel = tierLabel ?? String(n1);
+        box = box ?? n2;
+      } else {
+        box = box ?? n1;
+        tier = tier ?? n2;
+        tierLabel = tierLabel ?? String(n2);
+      }
+      if (mDotDash[3]) subSlot = Number.parseInt(mDotDash[3], 10);
+      work = (mDotDash[4] || '').trim();
+    } else if (mDashDot) {
+      const tok1 = extractTierFromToken(mDashDot[1]);
+      const tok2 = mDashDot[2] ? Number.parseInt(mDashDot[2], 10) : null;
+      if (tok1 && tok2 !== null) {
+        if (order === 'box-tier' && /^\d+$/.test(mDashDot[1])) {
+          box = box ?? tok1.tier;
+          tier = tier ?? tok2;
+          tierLabel = tierLabel ?? String(tok2);
+        } else {
+          tier = tier ?? tok1.tier;
+          tierLabel = tierLabel ?? tok1.label;
+          box = box ?? tok2;
+        }
+      } else if (tok1) {
+        tier = tier ?? tok1.tier;
+        tierLabel = tierLabel ?? tok1.label;
+      }
+      work = (mDashDot[3] || '').trim();
+    } else if (mDotDash) {
+      const n1 = Number.parseInt(mDotDash[1], 10);
+      const n2 = Number.parseInt(mDotDash[2], 10);
+      if (order === 'tier-box') {
+        tier = tier ?? n1;
+        tierLabel = tierLabel ?? String(n1);
+        box = box ?? n2;
+      } else {
+        box = box ?? n1;
+        tier = tier ?? n2;
+        tierLabel = tierLabel ?? String(n2);
+      }
+      if (mDotDash[3]) subSlot = Number.parseInt(mDotDash[3], 10);
+      work = (mDotDash[4] || '').trim();
+    } else if (mPlainDot) {
+      const tok1 = extractTierFromToken(mPlainDot[1]);
+      const n2 = Number.parseInt(mPlainDot[2], 10);
+      if (tok1) {
+        if (order === 'box-tier' && /^\d+$/.test(mPlainDot[1])) {
+          box = box ?? tok1.tier;
+          tier = tier ?? n2;
+          tierLabel = tierLabel ?? String(n2);
+        } else {
+          tier = tier ?? tok1.tier;
+          tierLabel = tierLabel ?? tok1.label;
+          box = box ?? n2;
+        }
+      }
+      work = (mPlainDot[3] || '').trim();
+    } else if (mSingleNum) {
+      const n = Number.parseInt(mSingleNum[1], 10);
+      if (Number.isFinite(n) && n > 0) {
+        if (tier === null) {
+          tier = n;
+          tierLabel = String(n);
+        } else if (box === null) {
+          box = n;
+        }
+      }
+      work = (mSingleNum[2] || '').trim();
+    }
+
+    if (box === null && rule.defaultBox && rule.defaultBox > 0) {
+      box = rule.defaultBox;
+    }
+    if (tier === null && rule.defaultTier && rule.defaultTier > 0) {
+      tier = rule.defaultTier;
+      tierLabel = String(rule.defaultTier);
+    }
+
+    const suffix = work.replace(/^[\s.,/-]+|[\s.,/-]+$/g, '').trim();
+    return {
+      rule,
+      parsed: {
+        raw: norm,
+        area: rule.rackArea.trim().toUpperCase(),
+        box,
+        tier,
+        tierLabel,
+        subSlot,
+        suffix,
+        relocationNote,
+      },
+    };
+  }
+
+  return null;
+}
+
 const ROMAN_OR_LETTER_AREA = '(X{1,2}I{0,2}|IX|VIII|VII|VI|IV|V|III|II|I|[A-Z])';
 
 /**
@@ -231,8 +449,13 @@ const ROMAN_OR_LETTER_AREA = '(X{1,2}I{0,2}|IX|VIII|VII|VI|IV|V|III|II|I|[A-Z])'
  * - "VIII - B.1"      -> area: VIII, tier: 2 (B), box: 1
  * - "A - 2.4"         -> area: A, tier: 2, box: 4
  * - "IX - 2.2"        -> area: IX, tier: 2, box: 2
+ * Plus any registered user CustomLocationRule entries.
  */
-export function parseRackLocation(rawLoc: string, relocationNote = ''): ParsedLocation {
+export function parseRackLocation(
+  rawLoc: string,
+  relocationNote = '',
+  customRules: CustomLocationRule[] = [],
+): ParsedLocation {
   const norm = normalizeDashes(rawLoc || '').trim();
   const base: ParsedLocation = {
     raw: norm,
@@ -290,6 +513,12 @@ export function parseRackLocation(rawLoc: string, relocationNote = ''): ParsedLo
     };
   }
 
+  // Registered Custom Location Formats (e.g. "Almari Coklat", "Almari Kaca", "AL - 1.5", "Almari 7 - 2", "1 - C.3")
+  if (customRules && customRules.length > 0) {
+    const customHit = matchCustomLocationRule(norm, customRules, relocationNote);
+    if (customHit) return customHit.parsed;
+  }
+
   // Pattern 3: Prefix only like "A.1" or "C" or "VIII" (with strict boundary so "ALMARI" / "LANTAI" never match)
   const p3Regex = new RegExp(
     `^(?:RAK\\s+)?${ROMAN_OR_LETTER_AREA}(?:\\.(\\d+))?(?=$|[\\s.\\-])(.*)$`,
@@ -316,16 +545,19 @@ export interface LocationFormatValidation {
   isEmpty?: boolean;
   reason?: string;
   suggested?: string;
+  matchedRuleName?: string;
 }
 
 /**
  * Validates whether a warehouse location follows standard rack formats:
  * - Format 1: AREA.BOX - TIER(.SUB)?( Suffix)?   (e.g. "A.1 - 5", "E.1 - 3.1 Bawah")
  * - Format 2: AREA - TIER.BOX( Suffix)?         (e.g. "VIII - B.1", "A - 2.4", "IX - 2.2")
- * Rejects missing dots ("A1 - 3", "III - B 1"), stray spaces ("VI - D. 4"), redundant "RAK " prefix,
- * missing box/tier ("VI - D", "A.1"), or free-text descriptions ("ALMARI KACA ATAS").
+ * Or matches any registered CustomLocationRule.
  */
-export function isValidLocationFormat(lokasiRaw: string): LocationFormatValidation {
+export function isValidLocationFormat(
+  lokasiRaw: string,
+  customRules: CustomLocationRule[] = [],
+): LocationFormatValidation {
   const { lokasi } = extractRelocationNote(lokasiRaw || '');
   const cleaned = normalizeDashes(lokasi).replace(/\s+/g, ' ').trim();
   if (!cleaned) {
@@ -348,6 +580,14 @@ export function isValidLocationFormat(lokasiRaw: string): LocationFormatValidati
   );
   if (validP2.test(cleaned)) {
     return { valid: true };
+  }
+
+  // Registered Custom Location Rules
+  if (customRules && customRules.length > 0) {
+    const customHit = matchCustomLocationRule(cleaned, customRules);
+    if (customHit) {
+      return { valid: true, matchedRuleName: customHit.rule.name };
+    }
   }
 
   // 1. Starts with redundant "RAK " prefix + valid/recoverable pattern (e.g. "RAK VIII - C.2", "RAK III-E.2")
@@ -464,6 +704,323 @@ export function isValidLocationFormat(lokasiRaw: string): LocationFormatValidati
     valid: false,
     reason: 'Penulisan deskriptif / tidak sesuai format standar (AREA.KOTAK - TINGKAT atau AREA - TINGKAT.KOTAK)',
   };
+}
+
+export interface SmartLocationGroup {
+  id: string;
+  label: string;
+  kindLabel: string;
+  totalParts: number;
+  variants: { text: string; count: number }[];
+  parts: SparePart[];
+  fixableCount: number;
+  suggestedRule: {
+    name: string;
+    matchType: 'contains' | 'prefix';
+    patterns: string[];
+    rackArea: string;
+    parseOrder: 'auto' | 'box-tier' | 'tier-box';
+  };
+}
+
+function titleCaseId(s: string): string {
+  return s
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => (w.length <= 2 && /^[a-z0-9]+$/i.test(w) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1).toLowerCase()))
+    .join(' ');
+}
+
+function sanitizeRackArea(raw: string): string {
+  const clean = raw
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '')
+    .slice(0, 12);
+  return clean || 'KUSTOM';
+}
+
+const NOISE_DIR_WORDS = new Set([
+  'atas',
+  'diatas',
+  'di',
+  'bawah',
+  'dibawah',
+  'kiri',
+  'kanan',
+  'tengah',
+  'dalam',
+  'belakang',
+  'depan',
+  'pojok',
+  'samping',
+  'luar',
+  'masuk',
+  'dan',
+  'atau',
+]);
+
+/**
+ * Clusters invalid / non-standard warehouse location strings into smart similarity groups
+ * (e.g. "Almari Coklat", "Almari Kaca", "Almari 7", "Rak Selatan", "Prefix AL", "Prefix 1", etc.)
+ * and generates ready-to-register CustomLocationRule proposals for each group.
+ */
+export function groupInvalidLocations(
+  items: { part: SparePart; reason: string; suggested?: string; isEmpty?: boolean }[],
+): SmartLocationGroup[] {
+  const nonEmpty = items.filter((x) => !x.isEmpty && x.part.lokasi.trim() !== '');
+  if (nonEmpty.length === 0) return [];
+
+  interface Bucket {
+    id: string;
+    label: string;
+    kindLabel: string;
+    variantCounts: Map<string, number>;
+    parts: SparePart[];
+    fixableCount: number;
+    suggestedRule: SmartLocationGroup['suggestedRule'];
+  }
+
+  const buckets = new Map<string, Bucket>();
+
+  const extractSignature = (
+    rawLoc: string,
+    suggested?: string,
+  ): {
+    key: string;
+    label: string;
+    kindLabel: string;
+    rule: SmartLocationGroup['suggestedRule'];
+  } => {
+    const { lokasi } = extractRelocationNote(rawLoc);
+    let norm = normalizeDashes(lokasi || rawLoc)
+      .replace(/\.{2,}/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    // Normalize common Indonesian warehouse spelling variants
+    const lower = norm
+      .toLowerCase()
+      .replace(/\blemari\b/g, 'almari')
+      .replace(/\bcompresor\b/g, 'kompresor')
+      .replace(/\bcompressor\b/g, 'kompresor')
+      .replace(/\bgd\./g, 'gudang ');
+
+    // 1. Pure relocation/alias strings
+    if (/^(?:sama\s*dengan|pindah|ganti|diganti)\b/i.test(lower)) {
+      return {
+        key: 'reloc:note',
+        label: 'Catatan Pindah / Sama Dengan Kode',
+        kindLabel: 'Catatan Relokasi',
+        rule: {
+          name: 'Catatan Relokasi',
+          matchType: 'contains',
+          patterns: ['sama dengan', 'pindah kode'],
+          rackArea: 'RELOKASI',
+          parseOrder: 'auto',
+        },
+      };
+    }
+
+    // 2. Almari / Lemari patterns
+    const mAlmariNum = lower.match(/\balmari\s+(\d+)\b/);
+    if (mAlmariNum) {
+      const num = mAlmariNum[1];
+      return {
+        key: `almari-num:${num}`,
+        label: `Almari ${num}`,
+        kindLabel: 'Almari Bernomor',
+        rule: {
+          name: `Almari ${num}`,
+          matchType: 'prefix',
+          patterns: [`Almari ${num}`, `Lemari ${num}`],
+          rackArea: `ALM${num}`,
+          parseOrder: 'auto',
+        },
+      };
+    }
+
+    const mAlmariDesc = lower.match(/\balmari\s+([a-z]{3,})\b/);
+    if (mAlmariDesc) {
+      const desc = mAlmariDesc[1];
+      // e.g. "almari coklat", "almari kaca", "almari hijau", "almari lion", "almari baut"
+      const title = `Almari ${titleCaseId(desc)}`;
+      return {
+        key: `almari-desc:${desc}`,
+        label: title,
+        kindLabel: 'Almari Deskriptif',
+        rule: {
+          name: title,
+          matchType: 'contains',
+          patterns: [`almari ${desc}`, `lemari ${desc}`],
+          rackArea: sanitizeRackArea(desc),
+          parseOrder: 'auto',
+        },
+      };
+    }
+
+    // 3. KARDUS ... RAK E / RAK <AREA>
+    const mKardusRak = lower.match(/\bkardus\b.*\brak\s+([a-z0-9]+)\b/i);
+    if (mKardusRak) {
+      const area = mKardusRak[1].toUpperCase();
+      return {
+        key: `kardus-rak:${area}`,
+        label: `Kardus / Rak ${area}`,
+        kindLabel: 'Kardus & Rak',
+        rule: {
+          name: `Kardus Rak ${area}`,
+          matchType: 'contains',
+          patterns: [`rak ${area.toLowerCase()}`],
+          rackArea: area,
+          parseOrder: 'auto',
+        },
+      };
+    }
+
+    // 4. RAK <Descriptor> (e.g. RAK SELATAN, RAK KOMPRESOR, RAK DALAM)
+    const mRakWord = lower.match(/\brak\s+([a-z]{3,})\b/);
+    if (mRakWord) {
+      const w = mRakWord[1];
+      const title = `Rak ${titleCaseId(w)}`;
+      return {
+        key: `rak-word:${w}`,
+        label: title,
+        kindLabel: 'Rak Deskriptif',
+        rule: {
+          name: title,
+          matchType: 'contains',
+          patterns: w === 'kompresor' ? ['rak kompresor', 'rak compresor'] : [`rak ${w}`],
+          rackArea: sanitizeRackArea(w),
+          parseOrder: 'auto',
+        },
+      };
+    }
+
+    // 5. NO. <num>
+    if (/^no\.?\s*\d+/i.test(lower)) {
+      return {
+        key: 'prefix:NO',
+        label: 'Nomor Kotak (NO. ...)',
+        kindLabel: 'Prefix Nomor',
+        rule: {
+          name: 'Nomor (NO.)',
+          matchType: 'prefix',
+          patterns: ['NO.', 'NO'],
+          rackArea: 'NO',
+          parseOrder: 'auto',
+        },
+      };
+    }
+
+    // 6. Standard typo with deterministic suggestion -> group by rack area (e.g. C1-, B3-, VI - D. 4)
+    if (suggested) {
+      const sugArea = (suggested.match(/^([A-Z]+)/i)?.[1] || 'STANDAR').toUpperCase();
+      const rawPrefix = norm.split(/[\s.\-/]/)[0].toUpperCase();
+      return {
+        key: `typo:${sugArea}`,
+        label: `Koreksi Format Rak ${sugArea}`,
+        kindLabel: 'Typo Format Standar',
+        rule: {
+          name: `Rak ${rawPrefix || sugArea}`,
+          matchType: 'prefix',
+          patterns: [rawPrefix || sugArea],
+          rackArea: sugArea,
+          parseOrder: 'auto',
+        },
+      };
+    }
+
+    // 7. Custom Prefix + separator (e.g. "AL - 1.5", "AL.2 - 5", "1 - C.3")
+    const mPref = norm.match(/^([A-Z0-9]{1,8})(?:\s*[-.]\s*|\s+)(\d+|[A-Z])(?:[.\s-]|$)/i);
+    if (mPref) {
+      const pref = mPref[1].toUpperCase();
+      const rackArea = /^\d+$/.test(pref) ? `R${pref}` : pref;
+      return {
+        key: `prefix:${pref}`,
+        label: `Prefix "${pref}"`,
+        kindLabel: 'Kode Rak Kustom',
+        rule: {
+          name: `Rak ${pref}`,
+          matchType: 'prefix',
+          patterns: [pref],
+          rackArea,
+          parseOrder: 'auto',
+        },
+      };
+    }
+
+    // 8. Keyword / phrase normalization (e.g. "GUDANG SELATAN", "DEPAN GUDANG", "POJOK RUANGAN")
+    const tokens = lower
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 2 && !NOISE_DIR_WORDS.has(t) && !/^\d+$/.test(t));
+    const coreTokens = tokens.slice(0, 2);
+    if (coreTokens.length > 0) {
+      const phrase = coreTokens.join(' ');
+      const title = titleCaseId(phrase);
+      return {
+        key: `phrase:${phrase}`,
+        label: title,
+        kindLabel: 'Lokasi Deskriptif',
+        rule: {
+          name: title,
+          matchType: 'contains',
+          patterns: [phrase],
+          rackArea: sanitizeRackArea(coreTokens[0]),
+          parseOrder: 'auto',
+        },
+      };
+    }
+
+    const fallback = norm.slice(0, 24);
+    return {
+      key: `raw:${fallback.toLowerCase()}`,
+      label: fallback,
+      kindLabel: 'Lainnya',
+      rule: {
+        name: titleCaseId(fallback),
+        matchType: 'contains',
+        patterns: [fallback.toLowerCase()],
+        rackArea: sanitizeRackArea(fallback),
+        parseOrder: 'auto',
+      },
+    };
+  };
+
+  for (const item of nonEmpty) {
+    const rawText = item.part.lokasi.trim();
+    const sig = extractSignature(rawText, item.suggested);
+    let bucket = buckets.get(sig.key);
+    if (!bucket) {
+      bucket = {
+        id: sig.key,
+        label: sig.label,
+        kindLabel: sig.kindLabel,
+        variantCounts: new Map<string, number>(),
+        parts: [],
+        fixableCount: 0,
+        suggestedRule: sig.rule,
+      };
+      buckets.set(sig.key, bucket);
+    }
+    bucket.parts.push(item.part);
+    bucket.variantCounts.set(rawText, (bucket.variantCounts.get(rawText) || 0) + 1);
+    if (item.suggested) bucket.fixableCount += 1;
+  }
+
+  return Array.from(buckets.values())
+    .map((b) => ({
+      id: b.id,
+      label: b.label,
+      kindLabel: b.kindLabel,
+      totalParts: b.parts.length,
+      variants: Array.from(b.variantCounts.entries())
+        .map(([text, count]) => ({ text, count }))
+        .sort((a, b2) => b2.count - a.count),
+      parts: b.parts,
+      fixableCount: b.fixableCount,
+      suggestedRule: b.suggestedRule,
+    }))
+    .sort((a, b) => b.totalParts - a.totalParts || a.label.localeCompare(b.label, 'id'));
 }
 
 

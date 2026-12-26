@@ -1,4 +1,5 @@
 import type {
+  CustomLocationRule,
   Machine,
   PartDimensionType,
   SearchOptions,
@@ -271,6 +272,7 @@ export function filterAndSortParts(
   sortDir: SortDir,
   dimensionTypes?: PartDimensionType[],
   searchSynonyms?: SearchSynonymGroup[],
+  customLocationRules?: CustomLocationRule[],
 ): SparePart[] {
   const { query, engineMode, matchMode, includeHashtags, includeNotes, columnFilters } = options;
   const trimmedQ = query.trim();
@@ -308,7 +310,10 @@ export function filterAndSortParts(
   const cfLokasiCompact = cfLokasi.value
     ? normalizeDashes(cfLokasi.value).replace(/[\s._-]+/g, '').toLowerCase()
     : '';
-  const cfLokasiParsed = cfLokasi.value && !cfLokasi.isExact ? parseRackLocation(cfLokasi.value) : null;
+  const cfLokasiParsed =
+    cfLokasi.value && !cfLokasi.isExact
+      ? parseRackLocation(cfLokasi.value, '', customLocationRules || [])
+      : null;
   const cfLokasiHasCell =
     !!cfLokasiParsed?.area && (cfLokasiParsed.box !== null || cfLokasiParsed.tier !== null);
 
@@ -408,7 +413,11 @@ export function filterAndSortParts(
           const locRaw = `${part.lokasi} ${part.relocationNote || ''}`.trim();
           const locNorm = normalizeDashes(locRaw).toLowerCase();
           if (cfLokasiHasCell && cfLokasiParsed?.area) {
-            const partParsed = parseRackLocation(part.lokasi, part.relocationNote || '');
+            const partParsed = parseRackLocation(
+              part.lokasi,
+              part.relocationNote || '',
+              customLocationRules || [],
+            );
             const areaMatch = partParsed.area?.toUpperCase() === cfLokasiParsed.area.toUpperCase();
             const boxMatch = cfLokasiParsed.box === null || partParsed.box === cfLokasiParsed.box;
             const tierMatch = cfLokasiParsed.tier === null || partParsed.tier === cfLokasiParsed.tier;

@@ -9,7 +9,7 @@ import {
   normalizeKode,
   parseSaldo,
 } from '../lib/codeParser';
-import type { ColorRule, Machine, PartNote, SparePart } from '../types';
+import type { ColorRule, CustomLocationRule, Machine, PartNote, SparePart } from '../types';
 import { IconBtn } from './IconBtn';
 
 interface PartEditModalProps {
@@ -19,6 +19,7 @@ interface PartEditModalProps {
   adjustMode?: 'code' | 'location' | null;
   machines: Machine[];
   colorRules: ColorRule[];
+  customLocationRules?: CustomLocationRule[];
   onClose: () => void;
   onSave: (
     part: SparePart,
@@ -35,6 +36,7 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
   adjustMode = null,
   machines,
   colorRules,
+  customLocationRules = [],
   onClose,
   onSave,
 }) => {
@@ -90,7 +92,7 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
 
   const previewFullKode = composeFullKode(machineCode, kode6);
   const previewValid = isValidPartCodeFormat(previewFullKode);
-  const locationValidation = isValidLocationFormat(lokasi);
+  const locationValidation = isValidLocationFormat(lokasi, customLocationRules);
   const effectiveAdjustMode = adjustMode ?? (isAdjustingInvalid ? 'code' : null);
 
   const handleKode6Change = (val: string) => {
@@ -346,7 +348,9 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
                       {locationValidation.valid ? (
                         <span className="text-emerald-700 dark:text-emerald-400">
-                          ✓ Format lokasi sesuai standar
+                          {locationValidation.matchedRuleName
+                            ? `✓ Format lokasi dikenali (Aturan: ${locationValidation.matchedRuleName})`
+                            : '✓ Format lokasi sesuai standar'}
                         </span>
                       ) : (
                         <>

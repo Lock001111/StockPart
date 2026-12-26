@@ -267,12 +267,26 @@ export interface ActivityLogEntry {
   details?: string;
 }
 
+export interface CustomLocationRule {
+  id: string;
+  name: string;
+  matchType: 'contains' | 'prefix';
+  patterns: string[];
+  rackArea: string;
+  defaultBox?: number;
+  defaultTier?: number;
+  parseOrder?: 'auto' | 'box-tier' | 'tier-box';
+  enabled: boolean;
+  createdAt?: string;
+}
+
 export interface AppSettings {
   themeMode: ThemeMode;
   colorRules: ColorRule[];
   warehouseLayout: WarehouseLayout;
   dimensionTypes: PartDimensionType[];
   searchSynonyms?: SearchSynonymGroup[];
+  customLocationRules?: CustomLocationRule[];
   defaultPageSize: number;
   defaultMatchMode?: SmartMatchMode;
   showColumnFilters: boolean;
