@@ -222,11 +222,15 @@ export function extractRelocationNote(lokasiRaw: string): { lokasi: string; relo
   return { lokasi: norm, relocationNote: '' };
 }
 
+const ROMAN_OR_LETTER_AREA = '(X{1,2}I{0,2}|IX|VIII|VII|VI|IV|V|III|II|I|[A-Z])';
+
 /**
  * Parse warehouse rack location strings such as:
- * - "A.1 - 5"       -> area: A, box: 1, tier: 5
+ * - "A.1 - 5"         -> area: A, box: 1, tier: 5
  * - "E.1 - 3.1 Bawah" -> area: E, box: 1, tier: 3, subSlot: 1, suffix: "Bawah"
- * - "III - B.2"     -> area: III, box: 2, tier: null, suffix: "B.2"
+ * - "VIII - B.1"      -> area: VIII, tier: 2 (B), box: 1
+ * - "A - 2.4"         -> area: A, tier: 2, box: 4
+ * - "IX - 2.2"        -> area: IX, tier: 2, box: 2
  */
 export function parseRackLocation(rawLoc: string, relocationNote = ''): ParsedLocation {
   const norm = normalizeDashes(rawLoc || '').trim();
@@ -241,36 +245,57 @@ export function parseRackLocation(rawLoc: string, relocationNote = ''): ParsedLo
   };
   if (!norm) return base;
 
-  // Pattern 1: Area letter or Roman numeral + optional ".box" + "-" + tier(.sub) + optional suffix
-  const m1 = norm.match(/^([IVX]{1,4}|[A-Z])(?:\.(\d+))?\s*-\s*(\d+)(?:\.(\d+))?\s*(.*)$/i);
+  // Pattern 1: Area + "." (or typo missing dot before digits like "A1 - 3") + box + "-" + tier(.sub) + suffix
+  const p1Regex = new RegExp(
+    `^(?:RAK\\s+)?${ROMAN_OR_LETTER_AREA}(?:\\.\\s*|\\s*(?=\\d))(\\d+)\\s*-\\s*(\\d+)(?:\\.(\\d+))?\\s*(.*)$`,
+    'i',
+  );
+  const m1 = norm.match(p1Regex);
   if (m1) {
     return {
       raw: norm,
       area: m1[1].toUpperCase(),
-      box: m1[2] ? Number.parseInt(m1[2], 10) : null,
+      box: Number.parseInt(m1[2], 10),
       tier: Number.parseInt(m1[3], 10),
+      tierLabel: m1[3],
       subSlot: m1[4] ? Number.parseInt(m1[4], 10) : null,
       suffix: (m1[5] || '').trim(),
       relocationNote,
     };
   }
 
-  // Pattern 2: Roman rack like "III - B.2"
-  const m2 = norm.match(/^([IVX]{1,4}|[A-Z])\s*-\s*([A-Z])\.(\d+)\s*(.*)$/i);
+  // Pattern 2: Hyphen-first rack format "AREA - TIER(.BOX)?" (Roman or letter rack, e.g. "VIII - B.1", "A - 2.4", "IX - 2.2", "VI - D")
+  // First segment after '-' is tier (letter A..Z or number), second segment after '.' (or space-number typo) is box number.
+  const p2Regex = new RegExp(
+    `^(?:RAK\\s+)?${ROMAN_OR_LETTER_AREA}\\s*-\\s*([A-Z]|\\d+)(?=$|[\\s.])(?:(?:\\s*\\.\\s*|\\s+)(\\d+))?\\.?\\s*(.*)$`,
+    'i',
+  );
+  const m2 = norm.match(p2Regex);
   if (m2) {
+    const rawTier = m2[2].toUpperCase();
+    const tierNum = /^\d+$/.test(rawTier)
+      ? Number.parseInt(rawTier, 10)
+      : rawTier.charCodeAt(0) - 64; // A=1, B=2, C=3, ...
+    const boxNum = m2[3] ? Number.parseInt(m2[3], 10) : null;
+    const extraSuffix = (m2[4] || '').trim();
     return {
       raw: norm,
       area: m2[1].toUpperCase(),
-      box: Number.parseInt(m2[3], 10),
-      tier: null,
+      box: boxNum,
+      tier: Number.isFinite(tierNum) && tierNum > 0 ? tierNum : null,
+      tierLabel: rawTier,
       subSlot: null,
-      suffix: `${m2[2].toUpperCase()}.${m2[3]} ${(m2[4] || '').trim()}`.trim(),
+      suffix: extraSuffix,
       relocationNote,
     };
   }
 
-  // Pattern 3: Prefix only like "A.1" or "C"
-  const m3 = norm.match(/^([IVX]{1,4}|[A-Z])(?:\.(\d+))?/i);
+  // Pattern 3: Prefix only like "A.1" or "C" or "VIII" (with strict boundary so "ALMARI" / "LANTAI" never match)
+  const p3Regex = new RegExp(
+    `^(?:RAK\\s+)?${ROMAN_OR_LETTER_AREA}(?:\\.(\\d+))?(?=$|[\\s.\\-])(.*)$`,
+    'i',
+  );
+  const m3 = norm.match(p3Regex);
   if (m3) {
     return {
       raw: norm,
@@ -278,13 +303,169 @@ export function parseRackLocation(rawLoc: string, relocationNote = ''): ParsedLo
       box: m3[2] ? Number.parseInt(m3[2], 10) : null,
       tier: null,
       subSlot: null,
-      suffix: norm.slice(m3[0].length).trim(),
+      suffix: (m3[3] || '').replace(/^\s*-\s*/, '').trim(),
       relocationNote,
     };
   }
 
   return base;
 }
+
+export interface LocationFormatValidation {
+  valid: boolean;
+  isEmpty?: boolean;
+  reason?: string;
+  suggested?: string;
+}
+
+/**
+ * Validates whether a warehouse location follows standard rack formats:
+ * - Format 1: AREA.BOX - TIER(.SUB)?( Suffix)?   (e.g. "A.1 - 5", "E.1 - 3.1 Bawah")
+ * - Format 2: AREA - TIER.BOX( Suffix)?         (e.g. "VIII - B.1", "A - 2.4", "IX - 2.2")
+ * Rejects missing dots ("A1 - 3", "III - B 1"), stray spaces ("VI - D. 4"), redundant "RAK " prefix,
+ * missing box/tier ("VI - D", "A.1"), or free-text descriptions ("ALMARI KACA ATAS").
+ */
+export function isValidLocationFormat(lokasiRaw: string): LocationFormatValidation {
+  const { lokasi } = extractRelocationNote(lokasiRaw || '');
+  const cleaned = normalizeDashes(lokasi).replace(/\s+/g, ' ').trim();
+  if (!cleaned) {
+    return { valid: false, isEmpty: true, reason: 'Lokasi kosong' };
+  }
+
+  // Exact valid Pattern 1: AREA.BOX - TIER(.SUB)?( Suffix)? (or AREA.BOX-TIER)
+  const validP1 = new RegExp(
+    `^${ROMAN_OR_LETTER_AREA}\\.\\d+(?:\\s-\\s|-)\\d+(?:\\.\\d+)?(?:\\s+.+)?$`,
+    'i',
+  );
+  if (validP1.test(cleaned)) {
+    return { valid: true };
+  }
+
+  // Exact valid Pattern 2: AREA - TIER.BOX( Suffix)? (or AREA-TIER.BOX)
+  const validP2 = new RegExp(
+    `^${ROMAN_OR_LETTER_AREA}(?:\\s-\\s|-)(?:[A-Z]|\\d+)\\.\\d+(?:\\s+.+)?$`,
+    'i',
+  );
+  if (validP2.test(cleaned)) {
+    return { valid: true };
+  }
+
+  // 1. Starts with redundant "RAK " prefix + valid/recoverable pattern (e.g. "RAK VIII - C.2", "RAK III-E.2")
+  const hasRakPrefix = /^RAK\s+/i.test(cleaned);
+  const withoutRak = cleaned.replace(/^RAK\s+/i, '').trim();
+
+  // Check recoverable Pattern 1 (missing dot after Area or inconsistent spacing around '-')
+  const recP1 = new RegExp(
+    `^${ROMAN_OR_LETTER_AREA}(?:\\.\\s*|\\s*(?=\\d))(\\d+)\\s*-\\s*(\\d+(?:\\.\\d+)?)(?:\\s+(.*))?$`,
+    'i',
+  );
+  const mRec1 = withoutRak.match(recP1);
+  if (mRec1) {
+    const area = mRec1[1].toUpperCase();
+    const box = mRec1[2];
+    const tier = mRec1[3];
+    const suf = (mRec1[4] || '').trim();
+    const suggested = `${area}.${box} - ${tier}${suf ? ` ${suf}` : ''}`;
+    if (hasRakPrefix) {
+      return {
+        valid: false,
+        reason: 'Diawali kata "RAK " yang tidak diperlukan — cukup tulis kode rak langsung',
+        suggested,
+      };
+    }
+    if (!new RegExp(`^${ROMAN_OR_LETTER_AREA}\\.`, 'i').test(withoutRak)) {
+      return {
+        valid: false,
+        reason: 'Kurang tanda titik "." antara kode rak dan nomor kotak (contoh: A.1 - 3)',
+        suggested,
+      };
+    }
+    return {
+      valid: false,
+      reason: 'Spasi di sekitar tanda "-" atau "." tidak konsisten',
+      suggested,
+    };
+  }
+
+  // Check recoverable Pattern 2 (missing dot / stray space between tier and box, or redundant RAK prefix)
+  const recP2 = new RegExp(
+    `^${ROMAN_OR_LETTER_AREA}\\s*-\\s*([A-Z]|\\d+)(?:\\s*\\.\\s*|\\s+)(\\d+)\\.?\\s*(.*)$`,
+    'i',
+  );
+  const mRec2 = withoutRak.match(recP2);
+  if (mRec2) {
+    const area = mRec2[1].toUpperCase();
+    const tierTok = mRec2[2].toUpperCase();
+    const box = mRec2[3];
+    const suf = (mRec2[4] || '').trim();
+    const suggested = `${area} - ${tierTok}.${box}${suf ? ` ${suf}` : ''}`;
+    if (hasRakPrefix) {
+      return {
+        valid: false,
+        reason: 'Diawali kata "RAK " yang tidak diperlukan — cukup tulis kode rak langsung',
+        suggested,
+      };
+    }
+    return {
+      valid: false,
+      reason: 'Pemisah tingkat dan kotak harus memakai titik "." tanpa spasi (contoh: VIII - B.1)',
+      suggested,
+    };
+  }
+
+  // Check hyphen-first inconsistent dash spacing even with dot present (e.g. "VIII -B.1")
+  const recP2Dash = new RegExp(
+    `^${ROMAN_OR_LETTER_AREA}\\s*-\\s*([A-Z]|\\d+)\\.(\\d+)\\s*(.*)$`,
+    'i',
+  );
+  const mRec2Dash = withoutRak.match(recP2Dash);
+  if (mRec2Dash) {
+    const suggested = `${mRec2Dash[1].toUpperCase()} - ${mRec2Dash[2].toUpperCase()}.${mRec2Dash[3]}${mRec2Dash[4]?.trim() ? ` ${mRec2Dash[4].trim()}` : ''}`;
+    return {
+      valid: false,
+      reason: hasRakPrefix
+        ? 'Diawali kata "RAK " yang tidak diperlukan — cukup tulis kode rak langsung'
+        : 'Spasi di sekitar tanda "-" tidak konsisten',
+      suggested,
+    };
+  }
+
+  // Check incomplete AREA - TIER missing box (e.g. "VI - D", "IX - 2")
+  const incompleteP2 = new RegExp(
+    `^${ROMAN_OR_LETTER_AREA}\\s*-\\s*([A-Z]|\\d+)$`,
+    'i',
+  );
+  if (incompleteP2.test(withoutRak)) {
+    return {
+      valid: false,
+      reason: 'Nomor kotak belum dicantumkan setelah tingkat (contoh: VI - D.1)',
+    };
+  }
+
+  // Check incomplete AREA.BOX missing tier (e.g. "A.1", "C.3")
+  const incompleteBoxOnly = new RegExp(`^${ROMAN_OR_LETTER_AREA}\\.\\d+$`, 'i');
+  if (incompleteBoxOnly.test(withoutRak)) {
+    return {
+      valid: false,
+      reason: 'Nomor tingkat/saf belum dicantumkan setelah nomor kotak (contoh: A.1 - 1)',
+    };
+  }
+
+  // Check single rack code only (e.g. "A", "VIII")
+  const singleArea = new RegExp(`^${ROMAN_OR_LETTER_AREA}$`, 'i');
+  if (singleArea.test(withoutRak)) {
+    return {
+      valid: false,
+      reason: 'Hanya kode rak tanpa informasi nomor kotak dan tingkat',
+    };
+  }
+
+  return {
+    valid: false,
+    reason: 'Penulisan deskriptif / tidak sesuai format standar (AREA.KOTAK - TINGKAT atau AREA - TINGKAT.KOTAK)',
+  };
+}
+
 
 /** Robust single-line CSV parser honoring quotes */
 export function parseCsvLine(line: string, maxCols = 10): string[] {

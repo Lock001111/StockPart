@@ -238,6 +238,26 @@ function tokenizeSmartQueryWithAliases(
   return groups;
 }
 
+function parseColumnFilterExact(raw: string): { isExact: boolean; value: string } {
+  const trimmed = raw.trim();
+  const m = trimmed.match(/^(['"])(.*)\1$/);
+  if (m && m[2].trim().length > 0) {
+    return { isExact: true, value: m[2].trim().toLowerCase() };
+  }
+  return { isExact: false, value: trimmed.toLowerCase() };
+}
+
+function matchesExactWordOrPhrase(haystack: string, exactTermLower: string): boolean {
+  const normHay = normalizeDashes(haystack).toLowerCase();
+  const normTerm = normalizeDashes(exactTermLower).toLowerCase();
+  if (!normTerm) return true;
+  const esc = normTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const startBoundary = /^[a-z0-9]/.test(normTerm) ? '(?:^|[^a-z0-9])' : '';
+  const endBoundary = /[a-z0-9]$/.test(normTerm) ? '(?=$|[^a-z0-9])' : '';
+  const re = new RegExp(`${startBoundary}${esc}${endBoundary}`, 'i');
+  return re.test(normHay);
+}
+
 /**
  * Filter spare parts using either:
  * - Smart Search: word-order independent, alias expansion, dimension-spacing normalization, AND/OR/min2/min3/exact
@@ -256,33 +276,39 @@ export function filterAndSortParts(
   const trimmedQ = query.trim();
   const hasGlobalQ = trimmedQ.length > 0;
 
-  // Pre-parse column filters
-  const cfKode = columnFilters.kode.trim().toLowerCase();
-  const cfMachine = columnFilters.machineCode.trim().toLowerCase();
-  const cfGedung = columnFilters.machineLocation.trim().toLowerCase();
-  const cfNama = columnFilters.namaBarang.trim().toLowerCase();
-  const cfSat = columnFilters.satuan.trim().toLowerCase();
-  const cfSaldo = columnFilters.saldo.trim().toLowerCase();
-  const cfLokasi = columnFilters.lokasi.trim().toLowerCase();
-  const cfKat = columnFilters.kategori.trim().toLowerCase();
+  // Pre-parse column filters (supports '...' or "..." exact match)
+  const cfKode = parseColumnFilterExact(columnFilters.kode);
+  const cfMachine = parseColumnFilterExact(columnFilters.machineCode);
+  const cfGedung = parseColumnFilterExact(columnFilters.machineLocation);
+  const cfNama = parseColumnFilterExact(columnFilters.namaBarang);
+  const cfSat = parseColumnFilterExact(columnFilters.satuan);
+  const cfSaldo = parseColumnFilterExact(columnFilters.saldo);
+  const cfLokasi = parseColumnFilterExact(columnFilters.lokasi);
+  const cfKat = parseColumnFilterExact(columnFilters.kategori);
   const cfColor = columnFilters.colorKey.trim();
-  const cfTag = columnFilters.hashtag.trim().toLowerCase().replace(/^#/, '');
+  const cfTagParsed = parseColumnFilterExact(columnFilters.hashtag);
+  const cfTag = {
+    isExact: cfTagParsed.isExact,
+    value: cfTagParsed.value.replace(/^#/, ''),
+  };
 
   const hasColFilter =
-    !!cfKode ||
-    !!cfMachine ||
-    !!cfGedung ||
-    !!cfNama ||
-    !!cfSat ||
-    !!cfSaldo ||
-    !!cfLokasi ||
-    !!cfKat ||
+    !!cfKode.value ||
+    !!cfMachine.value ||
+    !!cfGedung.value ||
+    !!cfNama.value ||
+    !!cfSat.value ||
+    !!cfSaldo.value ||
+    !!cfLokasi.value ||
+    !!cfKat.value ||
     !!cfColor ||
-    !!cfTag;
+    !!cfTag.value;
 
-  // Pre-parse location filter structurally so "A.1-5" matches "A.1 - 5", "A. 1 - 5", etc.
-  const cfLokasiCompact = cfLokasi ? normalizeDashes(cfLokasi).replace(/[\s._-]+/g, '').toLowerCase() : '';
-  const cfLokasiParsed = cfLokasi ? parseRackLocation(cfLokasi) : null;
+  // Pre-parse location filter structurally so "A.1-5" matches "A.1 - 5", "A. 1 - 5", etc. (only when non-exact)
+  const cfLokasiCompact = cfLokasi.value
+    ? normalizeDashes(cfLokasi.value).replace(/[\s._-]+/g, '').toLowerCase()
+    : '';
+  const cfLokasiParsed = cfLokasi.value && !cfLokasi.isExact ? parseRackLocation(cfLokasi.value) : null;
   const cfLokasiHasCell =
     !!cfLokasiParsed?.area && (cfLokasiParsed.box !== null || cfLokasiParsed.tier !== null);
 
@@ -316,69 +342,104 @@ export function filterAndSortParts(
 
     const machine = machineMap.get(part.machineCode);
 
-    // 1. In-field column filters (always exact substring AND)
+    // 1. In-field column filters (substring by default; exact match when wrapped in '...' or "...")
     if (hasColFilter) {
-      if (cfKode) {
+      if (cfKode.value) {
         const displayKode = extractDisplayPartCode(part.kode).toLowerCase();
-        const cfKodeNorm = normalizeDashes(cfKode);
-        if (
-          !normalizeDashes(part.kode).toLowerCase().includes(cfKodeNorm) &&
-          !displayKode.includes(cfKodeNorm)
+        const fullKodeNorm = normalizeDashes(part.kode).trim().toLowerCase();
+        const cfKodeNorm = normalizeDashes(cfKode.value).trim();
+        if (cfKode.isExact) {
+          if (fullKodeNorm !== cfKodeNorm && displayKode !== cfKodeNorm) continue;
+        } else if (!fullKodeNorm.includes(cfKodeNorm) && !displayKode.includes(cfKodeNorm)) {
+          continue;
+        }
+      }
+      if (cfMachine.value) {
+        const mcLower = part.machineCode.trim().toLowerCase();
+        if (cfMachine.isExact ? mcLower !== cfMachine.value : !mcLower.includes(cfMachine.value)) continue;
+      }
+      if (cfGedung.value) {
+        const gdLower = (machine?.location || '').trim().toLowerCase();
+        if (cfGedung.isExact ? gdLower !== cfGedung.value : !gdLower.includes(cfGedung.value)) continue;
+      }
+      if (cfNama.value) {
+        if (cfNama.isExact) {
+          if (!matchesExactWordOrPhrase(part.namaBarang, cfNama.value)) continue;
+        } else {
+          const namaBlob = canonicalizeDimensions(part.namaBarang);
+          const cfNamaCan = canonicalizeDimensions(cfNama.value);
+          if (!part.namaBarang.toLowerCase().includes(cfNama.value) && !namaBlob.includes(cfNamaCan)) continue;
+        }
+      }
+      if (cfSat.value) {
+        const satLower = part.satuan.trim().toLowerCase();
+        if (cfSat.isExact ? satLower !== cfSat.value : !satLower.includes(cfSat.value)) continue;
+      }
+      if (cfSaldo.value) {
+        if (cfSaldo.isExact) {
+          const rawLower = part.saldoRaw.trim().toLowerCase();
+          const numStr = part.saldo !== null ? String(part.saldo).toLowerCase() : '';
+          if (rawLower !== cfSaldo.value && numStr !== cfSaldo.value) continue;
+        } else if (cfSaldo.value.startsWith('>=')) {
+          const n = Number.parseFloat(cfSaldo.value.slice(2));
+          if (Number.isFinite(n) && (part.saldo === null || part.saldo < n)) continue;
+        } else if (cfSaldo.value.startsWith('<=')) {
+          const n = Number.parseFloat(cfSaldo.value.slice(2));
+          if (Number.isFinite(n) && (part.saldo === null || part.saldo > n)) continue;
+        } else if (cfSaldo.value.startsWith('>')) {
+          const n = Number.parseFloat(cfSaldo.value.slice(1));
+          if (Number.isFinite(n) && (part.saldo === null || part.saldo <= n)) continue;
+        } else if (cfSaldo.value.startsWith('<')) {
+          const n = Number.parseFloat(cfSaldo.value.slice(1));
+          if (Number.isFinite(n) && (part.saldo === null || part.saldo >= n)) continue;
+        } else if (
+          !String(part.saldo ?? '').includes(cfSaldo.value) &&
+          !part.saldoRaw.toLowerCase().includes(cfSaldo.value)
         ) {
           continue;
         }
       }
-      if (cfMachine && !part.machineCode.toLowerCase().includes(cfMachine)) continue;
-      if (cfGedung && !(machine?.location || '').toLowerCase().includes(cfGedung)) continue;
-      if (cfNama) {
-        const namaBlob = canonicalizeDimensions(part.namaBarang);
-        const cfNamaCan = canonicalizeDimensions(cfNama);
-        if (!part.namaBarang.toLowerCase().includes(cfNama) && !namaBlob.includes(cfNamaCan)) continue;
-      }
-      if (cfSat && !part.satuan.toLowerCase().includes(cfSat)) continue;
-      if (cfSaldo) {
-        if (cfSaldo.startsWith('>=')) {
-          const n = Number.parseFloat(cfSaldo.slice(2));
-          if (Number.isFinite(n) && (part.saldo === null || part.saldo < n)) continue;
-        } else if (cfSaldo.startsWith('<=')) {
-          const n = Number.parseFloat(cfSaldo.slice(2));
-          if (Number.isFinite(n) && (part.saldo === null || part.saldo > n)) continue;
-        } else if (cfSaldo.startsWith('>')) {
-          const n = Number.parseFloat(cfSaldo.slice(1));
-          if (Number.isFinite(n) && (part.saldo === null || part.saldo <= n)) continue;
-        } else if (cfSaldo.startsWith('<')) {
-          const n = Number.parseFloat(cfSaldo.slice(1));
-          if (Number.isFinite(n) && (part.saldo === null || part.saldo >= n)) continue;
-        } else if (!String(part.saldo ?? '').includes(cfSaldo) && !part.saldoRaw.toLowerCase().includes(cfSaldo)) {
-          continue;
-        }
-      }
-      if (cfLokasi) {
-        const locRaw = `${part.lokasi} ${part.relocationNote || ''}`.trim();
-        const locNorm = normalizeDashes(locRaw).toLowerCase();
-        if (cfLokasiHasCell && cfLokasiParsed?.area) {
-          const partParsed = parseRackLocation(part.lokasi, part.relocationNote || '');
-          const areaMatch = partParsed.area?.toUpperCase() === cfLokasiParsed.area.toUpperCase();
-          const boxMatch = cfLokasiParsed.box === null || partParsed.box === cfLokasiParsed.box;
-          const tierMatch = cfLokasiParsed.tier === null || partParsed.tier === cfLokasiParsed.tier;
-          if (!(areaMatch && boxMatch && tierMatch)) {
+      if (cfLokasi.value) {
+        if (cfLokasi.isExact) {
+          const partLocNorm = normalizeDashes(part.lokasi).replace(/\s+/g, ' ').trim().toLowerCase();
+          const qLocNorm = normalizeDashes(cfLokasi.value).replace(/\s+/g, ' ').trim().toLowerCase();
+          if (partLocNorm !== qLocNorm) continue;
+        } else {
+          const locRaw = `${part.lokasi} ${part.relocationNote || ''}`.trim();
+          const locNorm = normalizeDashes(locRaw).toLowerCase();
+          if (cfLokasiHasCell && cfLokasiParsed?.area) {
+            const partParsed = parseRackLocation(part.lokasi, part.relocationNote || '');
+            const areaMatch = partParsed.area?.toUpperCase() === cfLokasiParsed.area.toUpperCase();
+            const boxMatch = cfLokasiParsed.box === null || partParsed.box === cfLokasiParsed.box;
+            const tierMatch = cfLokasiParsed.tier === null || partParsed.tier === cfLokasiParsed.tier;
+            if (!(areaMatch && boxMatch && tierMatch)) {
+              const locCompact = locNorm.replace(/[\s._-]+/g, '');
+              if (!locNorm.includes(normalizeDashes(cfLokasi.value)) && !locCompact.includes(cfLokasiCompact)) {
+                continue;
+              }
+            }
+          } else {
             const locCompact = locNorm.replace(/[\s._-]+/g, '');
-            if (!locNorm.includes(normalizeDashes(cfLokasi)) && !locCompact.includes(cfLokasiCompact)) {
+            if (!locNorm.includes(normalizeDashes(cfLokasi.value)) && !locCompact.includes(cfLokasiCompact)) {
               continue;
             }
           }
-        } else {
-          const locCompact = locNorm.replace(/[\s._-]+/g, '');
-          if (!locNorm.includes(normalizeDashes(cfLokasi)) && !locCompact.includes(cfLokasiCompact)) {
-            continue;
-          }
         }
       }
-      if (cfKat && !part.kategori.toLowerCase().includes(cfKat)) continue;
+      if (cfKat.value) {
+        const katLower = part.kategori.trim().toLowerCase();
+        if (cfKat.isExact ? katLower !== cfKat.value : !katLower.includes(cfKat.value)) continue;
+      }
       if (cfColor && part.colorKey !== cfColor) continue;
-      if (cfTag) {
+      if (cfTag.value) {
         const allTags = includeHashtags ? [...part.hashtags, ...(machine?.hashtags || [])] : part.hashtags;
-        if (!allTags.some((t) => t.toLowerCase().includes(cfTag))) continue;
+        if (
+          cfTag.isExact
+            ? !allTags.some((t) => t.trim().toLowerCase() === cfTag.value)
+            : !allTags.some((t) => t.toLowerCase().includes(cfTag.value))
+        ) {
+          continue;
+        }
       }
     }
 

@@ -32,7 +32,7 @@ import { ImportExportModal } from './components/ImportExportModal';
 import { ImportLogModal } from './components/ImportLogModal';
 import { MachinesView } from './components/MachinesView';
 import { PartEditModal } from './components/PartEditModal';
-import { SettingsView } from './components/SettingsView';
+import { SettingsView, type SettingTab } from './components/SettingsView';
 import { StockView } from './components/StockView';
 import { SyncModal } from './components/SyncModal';
 import { WarehouseMapView } from './components/WarehouseMapView';
@@ -45,6 +45,7 @@ import {
 import {
   appendActivityLog,
   appendImportLog,
+  bulkUpsertPartsAndOverrides,
   clearActivityLogs,
   clearDimensionRefs,
   clearImportLogs,
@@ -70,7 +71,11 @@ import {
   upsertPart,
   upsertPartOverride,
 } from './lib/db';
-import { extractMachineCode, isValidPartCodeFormat } from './lib/codeParser';
+import {
+  extractMachineCode,
+  isValidLocationFormat,
+  isValidPartCodeFormat,
+} from './lib/codeParser';
 import { filterAndSortParts } from './lib/searchEngine';
 import { loadSeedFromCsv } from './lib/seedLoader';
 import type {
@@ -272,6 +277,8 @@ export default function App() {
   // Modals & cross-view target state
   const [editingPart, setEditingPart] = useState<SparePart | null>(null);
   const [isAdjustingInvalid, setIsAdjustingInvalid] = useState(false);
+  const [partAdjustMode, setPartAdjustMode] = useState<'code' | 'location' | null>(null);
+  const [settingsRequestedTab, setSettingsRequestedTab] = useState<SettingTab | null>(null);
   const [partModalOpen, setPartModalOpen] = useState(false);
   const [warehouseTargetPart, setWarehouseTargetPart] = useState<SparePart | null>(null);
   const [warehouseTargetMachineCode, setWarehouseTargetMachineCode] = useState<string | null>(null);
@@ -671,6 +678,15 @@ export default function App() {
     return { validParts: valid, invalidParts: invalid };
   }, [parts]);
 
+  const invalidLocationCount = useMemo(() => {
+    let count = 0;
+    for (const p of parts) {
+      const check = isValidLocationFormat(p.lokasi);
+      if (!check.valid && !check.isEmpty) count++;
+    }
+    return count;
+  }, [parts]);
+
   const filteredParts = useMemo(
     () =>
       filterAndSortParts(
@@ -874,8 +890,13 @@ export default function App() {
   const currentBackEntry = navStack.length > 0 ? navStack[navStack.length - 1] : null;
   const currentBackLabel = currentBackEntry ? `Kembali ke ${currentBackEntry.fromLabel}` : undefined;
 
-  // Part CRUD (+ save PartOverride when adjusting invalid format codes, Req #3)
-  const handleSavePart = async (part: SparePart, autoMachine?: Machine, originalKode?: string) => {
+  // Part CRUD (+ save PartOverride when adjusting invalid format codes or locations)
+  const handleSavePart = async (
+    part: SparePart,
+    autoMachine?: Machine,
+    originalKode?: string,
+    adjustKind?: 'code' | 'location',
+  ) => {
     await upsertPart(part);
     if (autoMachine) {
       await upsertMachine(autoMachine);
@@ -893,14 +914,15 @@ export default function App() {
       return [part, ...prev];
     });
     if (originalKode) {
+      const isLocOnly = adjustKind === 'location' && originalKode.trim() === part.kode.trim();
       const ov: PartOverride = {
         originalKode: originalKode.trim(),
         adjustedKode: part.kode,
         adjustedMachineCode: part.machineCode,
-        adjustedNamaBarang: part.namaBarang,
-        adjustedSatuan: part.satuan,
+        adjustedNamaBarang: isLocOnly ? '' : part.namaBarang,
+        adjustedSatuan: isLocOnly ? '' : part.satuan,
         adjustedLokasi: part.lokasi,
-        adjustedColorKey: part.colorKey,
+        adjustedColorKey: isLocOnly ? '' : part.colorKey,
         updatedAt: new Date().toISOString(),
       };
       await upsertPartOverride(ov);
@@ -908,11 +930,17 @@ export default function App() {
         ov,
         ...prev.filter((x) => x.originalKode !== ov.originalKode),
       ]);
-      notify(`Sparepart ${part.kode} disesuaikan & akan diingat saat impor ulang.`);
+      notify(
+        isLocOnly
+          ? `Lokasi ${part.kode} disesuaikan (${part.lokasi || '-'}) & diingat saat impor ulang.`
+          : `Sparepart ${part.kode} disesuaikan & akan diingat saat impor ulang.`,
+      );
       logActivity(
         'crud',
-        'Sesuaikan Kode',
-        `${originalKode} → ${part.kode} (${part.namaBarang || '-'})`,
+        isLocOnly ? 'Sesuaikan Lokasi' : 'Sesuaikan Kode',
+        isLocOnly
+          ? `${part.kode} → Lokasi: ${part.lokasi || '-'}`
+          : `${originalKode} → ${part.kode} (${part.namaBarang || '-'})`,
         `Mesin: ${part.machineCode} · Lokasi: ${part.lokasi || '-'}`,
       );
     } else {
@@ -925,6 +953,65 @@ export default function App() {
         `Mesin: ${part.machineCode} · Saldo: ${part.saldoRaw || (part.saldo ?? '-')} · Lokasi: ${part.lokasi || '-'}`,
       );
     }
+  };
+
+  const handleApplySuggestedLocation = async (part: SparePart, suggestedLokasi: string) => {
+    const nowIso = new Date().toISOString();
+    const updatedPart: SparePart = {
+      ...part,
+      lokasi: suggestedLokasi,
+      updatedAt: nowIso,
+    };
+    const ov: PartOverride = {
+      originalKode: part.kode.trim(),
+      adjustedKode: part.kode,
+      adjustedMachineCode: part.machineCode,
+      adjustedNamaBarang: '',
+      adjustedSatuan: '',
+      adjustedLokasi: suggestedLokasi,
+      adjustedColorKey: '',
+      updatedAt: nowIso,
+    };
+    await bulkUpsertPartsAndOverrides([updatedPart], [ov]);
+    setParts((prev) => prev.map((p) => (p.id === updatedPart.id ? updatedPart : p)));
+    setPartOverrides((prev) => [ov, ...prev.filter((x) => x.originalKode !== ov.originalKode)]);
+    notify(`Lokasi ${part.kode} diubah menjadi ${suggestedLokasi}.`);
+    logActivity('crud', 'Perbaiki Format Lokasi', `${part.kode}: "${part.lokasi}" → "${suggestedLokasi}"`);
+  };
+
+  const handleBatchApplySuggestedLocations = async (
+    items: { part: SparePart; suggestedLokasi: string }[],
+  ) => {
+    if (items.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const updatedMap = new Map<string, SparePart>();
+    const overrides: PartOverride[] = [];
+    for (const { part, suggestedLokasi } of items) {
+      const upd: SparePart = { ...part, lokasi: suggestedLokasi, updatedAt: nowIso };
+      updatedMap.set(part.id, upd);
+      overrides.push({
+        originalKode: part.kode.trim(),
+        adjustedKode: part.kode,
+        adjustedMachineCode: part.machineCode,
+        adjustedNamaBarang: '',
+        adjustedSatuan: '',
+        adjustedLokasi: suggestedLokasi,
+        adjustedColorKey: '',
+        updatedAt: nowIso,
+      });
+    }
+    await bulkUpsertPartsAndOverrides(Array.from(updatedMap.values()), overrides);
+    setParts((prev) => prev.map((p) => updatedMap.get(p.id) || p));
+    setPartOverrides((prev) => {
+      const ovKeys = new Set(overrides.map((o) => o.originalKode));
+      return [...overrides, ...prev.filter((x) => !ovKeys.has(x.originalKode))];
+    });
+    notify(`${items.length.toLocaleString('id-ID')} format lokasi diperbaiki & diingat otomatis.`);
+    logActivity(
+      'crud',
+      'Perbaikan Massal Lokasi',
+      `${items.length} sparepart disesuaikan ke format standar`,
+    );
   };
 
   const handleQuickAddNote = async (part: SparePart, noteText: string) => {
@@ -1336,6 +1423,7 @@ export default function App() {
             filteredParts={filteredParts}
             totalPartsCount={validParts.length}
             invalidParts={invalidParts}
+            invalidLocationCount={invalidLocationCount}
             machines={machines}
             machineMap={machineMap}
             colorRules={settings.colorRules}
@@ -1382,17 +1470,20 @@ export default function App() {
             onAddPart={() => {
               setEditingPart(null);
               setIsAdjustingInvalid(false);
+              setPartAdjustMode(null);
               setPartModalOpen(true);
             }}
             onEditPart={(part) => {
               setEditingPart(part);
               setIsAdjustingInvalid(false);
+              setPartAdjustMode(null);
               setPartModalOpen(true);
             }}
-            onAdjustInvalidPart={(part) => {
-              setEditingPart(part);
-              setIsAdjustingInvalid(true);
-              setPartModalOpen(true);
+            onOpenFormatIssues={() => {
+              pushNavSnapshot();
+              setSettingsRequestedTab('formats');
+              setView('settings');
+              logActivity('navigation', 'Cek Format Kode & Lokasi', 'Stok → Setting (Format Kode & Lokasi)');
             }}
             onDeletePart={(part) => setConfirmDelete({ kind: 'part', item: part })}
             onQuickAddNote={handleQuickAddNote}
@@ -1409,7 +1500,6 @@ export default function App() {
             }}
             onBack={currentBackEntry ? popNavSnapshot : undefined}
             backLabel={currentBackLabel}
-            onOverlayChange={registerOverlay}
           />
         ) : view === 'machines' ? (
           <MachinesView
@@ -1532,11 +1622,17 @@ export default function App() {
             totalParts={parts.length}
             totalMachines={machines.length}
             totalRefs={dimensionRefs.length}
+            allParts={parts}
+            invalidParts={invalidParts}
             savedRefs={dimensionRefs}
             partOverrides={partOverrides}
             backups={backups}
             activityLogs={activityLogs}
             hasNonDefaultColors={hasNonDefaultColors}
+            requestedTab={settingsRequestedTab}
+            onClearRequestedTab={() => setSettingsRequestedTab(null)}
+            onBack={currentBackEntry ? popNavSnapshot : undefined}
+            backLabel={currentBackLabel}
             pwaState={pwa}
             onUpdateSettings={(patch) => {
               handleUpdateSettings(patch);
@@ -1592,6 +1688,27 @@ export default function App() {
               setActivityLogs([]);
               notify('Log aktivitas dibersihkan.');
             }}
+            onAdjustInvalidPart={(part) => {
+              setEditingPart(part);
+              setIsAdjustingInvalid(true);
+              setPartAdjustMode('code');
+              setPartModalOpen(true);
+            }}
+            onAdjustLocationPart={(part) => {
+              setEditingPart(part);
+              setIsAdjustingInvalid(false);
+              setPartAdjustMode('location');
+              setPartModalOpen(true);
+            }}
+            onApplySuggestedLocation={handleApplySuggestedLocation}
+            onBatchApplySuggestedLocations={handleBatchApplySuggestedLocations}
+            onCheckLocation={(part) => {
+              pushNavSnapshot();
+              setWarehouseTargetMachineCode(null);
+              setWarehouseTargetPart(part);
+              setView('warehouse');
+              logActivity('navigation', 'Format ke Peta', `${part.kode} (${part.lokasi || '-'})`);
+            }}
             onOverlayChange={registerOverlay}
           />
         )}
@@ -1643,11 +1760,13 @@ export default function App() {
         open={partModalOpen}
         initialPart={editingPart}
         isAdjustingInvalid={isAdjustingInvalid}
+        adjustMode={partAdjustMode}
         machines={machines}
         colorRules={settings.colorRules}
         onClose={() => {
           setPartModalOpen(false);
           setIsAdjustingInvalid(false);
+          setPartAdjustMode(null);
         }}
         onSave={handleSavePart}
       />

@@ -4,6 +4,7 @@ import {
   composeFullKode,
   extractDisplayPartCode,
   extractMachineCode,
+  isValidLocationFormat,
   isValidPartCodeFormat,
   normalizeKode,
   parseSaldo,
@@ -15,16 +16,23 @@ interface PartEditModalProps {
   open: boolean;
   initialPart: SparePart | null;
   isAdjustingInvalid?: boolean;
+  adjustMode?: 'code' | 'location' | null;
   machines: Machine[];
   colorRules: ColorRule[];
   onClose: () => void;
-  onSave: (part: SparePart, newMachineIfNeeded?: Machine, originalKode?: string) => void;
+  onSave: (
+    part: SparePart,
+    newMachineIfNeeded?: Machine,
+    originalKode?: string,
+    adjustKind?: 'code' | 'location',
+  ) => void;
 }
 
 export const PartEditModal: React.FC<PartEditModalProps> = ({
   open,
   initialPart,
   isAdjustingInvalid = false,
+  adjustMode = null,
   machines,
   colorRules,
   onClose,
@@ -82,6 +90,8 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
 
   const previewFullKode = composeFullKode(machineCode, kode6);
   const previewValid = isValidPartCodeFormat(previewFullKode);
+  const locationValidation = isValidLocationFormat(lokasi);
+  const effectiveAdjustMode = adjustMode ?? (isAdjustingInvalid ? 'code' : null);
 
   const handleKode6Change = (val: string) => {
     // If user pastes a full canonical code, auto-split it cleanly
@@ -157,12 +167,20 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
       };
     }
 
+    const isCodeAdjustment = effectiveAdjustMode === 'code' || (!!initialPart && initialPart.kode !== composed);
+    const isLocationAdjustment =
+      effectiveAdjustMode === 'location' ||
+      (!!initialPart && initialPart.lokasi.trim() !== lokasi.trim());
+
     const originalKodeToTrack =
-      initialPart && (isAdjustingInvalid || initialPart.kode !== composed)
-        ? initialPart.kode
+      initialPart && (isCodeAdjustment || isLocationAdjustment) ? initialPart.kode : undefined;
+    const adjustKind: 'code' | 'location' | undefined = isCodeAdjustment
+      ? 'code'
+      : isLocationAdjustment
+        ? 'location'
         : undefined;
 
-    onSave(savedPart, autoMachine, originalKodeToTrack);
+    onSave(savedPart, autoMachine, originalKodeToTrack, adjustKind);
     onClose();
   };
 
@@ -171,11 +189,13 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
       <div className="flex w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
           <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-            {isAdjustingInvalid
+            {effectiveAdjustMode === 'code'
               ? `Sesuaikan Kode Tidak Valid — ${initialPart?.kode || '(kosong)'}`
-              : initialPart
-                ? `Edit Sparepart — ${extractDisplayPartCode(initialPart.kode)}`
-                : 'Tambah Sparepart Baru'}
+              : effectiveAdjustMode === 'location'
+                ? `Sesuaikan Lokasi Tidak Sesuai Format — ${extractDisplayPartCode(initialPart?.kode || '')}`
+                : initialPart
+                  ? `Edit Sparepart — ${extractDisplayPartCode(initialPart.kode)}`
+                  : 'Tambah Sparepart Baru'}
           </h2>
           <IconBtn size="sm" tooltip="Tutup" onClick={onClose}>
             <X className="h-4 w-4" />
@@ -183,9 +203,12 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="px-4 py-3 text-xs">
-          {isAdjustingInvalid && (
+          {(effectiveAdjustMode === 'code' || effectiveAdjustMode === 'location') && (
             <div className="mb-2.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-              Penyesuaian ini akan memindahkan item ke stok valid dan <strong>diingat otomatis</strong> saat impor ulang file dari sumber yang sama.
+              {effectiveAdjustMode === 'location'
+                ? 'Penyesuaian lokasi ini akan memperbaiki format penyimpanan rak dan '
+                : 'Penyesuaian ini akan memindahkan item ke stok valid dan '}
+              <strong>diingat otomatis</strong> saat impor ulang file dari sumber yang sama.
             </div>
           )}
           {error && (
@@ -310,14 +333,39 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <label className="block">
                   <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                    Lokasi Rak (cth: A.1 - 5)
+                    Lokasi Rak (cth: A.1 - 5 atau VIII - B.1)
                   </span>
                   <input
                     type="text"
                     value={lokasi}
                     onChange={(e) => setLokasi(e.target.value)}
+                    placeholder="cth: A.1 - 5 / VIII - B.1"
                     className="h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
+                  {lokasi.trim() && (
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                      {locationValidation.valid ? (
+                        <span className="text-emerald-700 dark:text-emerald-400">
+                          ✓ Format lokasi sesuai standar
+                        </span>
+                      ) : (
+                        <>
+                          <span className="text-amber-700 dark:text-amber-300">
+                            {locationValidation.reason}
+                          </span>
+                          {locationValidation.suggested && (
+                            <button
+                              type="button"
+                              onClick={() => setLokasi(locationValidation.suggested!)}
+                              className="rounded border border-blue-300 bg-blue-50 px-1.5 py-0.5 font-mono font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300 cursor-pointer"
+                            >
+                              Pakai: {locationValidation.suggested}
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
                 </label>
                 <label className="block">
                   <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">

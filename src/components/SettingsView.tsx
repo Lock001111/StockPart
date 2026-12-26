@@ -1,10 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   BookmarkCheck,
+  CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   ChevronUp,
   ClipboardList,
   Database,
@@ -12,6 +19,7 @@ import {
   ExternalLink,
   Info,
   Laptop,
+  MapPin,
   Monitor,
   Moon,
   Palette,
@@ -23,19 +31,23 @@ import {
   Sun,
   Trash2,
   Upload,
+  Wrench,
   X,
 } from 'lucide-react';
 import { STANDARD_BEARING_REFS } from '../constants/bearingCatalog';
 import {
   buildKeywordsWithPartName,
+  buildPageSizeOptions,
   DEFAULT_COLOR_RULES,
   extractSynonymGroupTokens,
+  formatSaldoId,
   formatTimestampId,
   isLightSwatch,
   normalizeHex6,
   syncDimensionKeywordsWithSynonyms,
 } from '../constants/defaults';
 import { formatBytesId, parseBackupFile } from '../lib/backup';
+import { extractDisplayPartCode, isValidLocationFormat } from '../lib/codeParser';
 import type {
   ActivityLogCategory,
   ActivityLogEntry,
@@ -52,12 +64,21 @@ import type {
   SavedDimensionRef,
   SearchSynonymGroup,
   SmartMatchMode,
+  SparePart,
   SyncBundle,
   ThemeMode,
 } from '../types';
 import { IconBtn } from './IconBtn';
 
-type SettingTab = 'appearance' | 'colors' | 'dimensions' | 'refs' | 'backup' | 'logs' | 'system';
+export type SettingTab =
+  | 'dimensions'
+  | 'refs'
+  | 'formats'
+  | 'appearance'
+  | 'colors'
+  | 'backup'
+  | 'logs'
+  | 'system';
 
 const LOG_CATEGORY_LABELS: Record<ActivityLogCategory, string> = {
   crud: 'Perubahan Data',
@@ -88,11 +109,17 @@ interface SettingsViewProps {
   totalParts: number;
   totalMachines: number;
   totalRefs: number;
+  allParts?: SparePart[];
+  invalidParts?: { part: SparePart; reason: string }[];
   savedRefs: SavedDimensionRef[];
   partOverrides: PartOverride[];
   backups: BackupSnapshot[];
   activityLogs: ActivityLogEntry[];
   hasNonDefaultColors: boolean;
+  requestedTab?: SettingTab | null;
+  onClearRequestedTab?: () => void;
+  onBack?: () => void;
+  backLabel?: string;
   pwaState: {
     isInstallable: boolean;
     isInstalled: boolean;
@@ -114,6 +141,13 @@ interface SettingsViewProps {
   onClearRefs: () => Promise<void> | void;
   onLoadBearingCatalog?: () => Promise<void> | void;
   onClearActivityLogs: () => Promise<void>;
+  onAdjustInvalidPart?: (part: SparePart) => void;
+  onAdjustLocationPart?: (part: SparePart) => void;
+  onApplySuggestedLocation?: (part: SparePart, suggestedLokasi: string) => Promise<void> | void;
+  onBatchApplySuggestedLocations?: (
+    items: { part: SparePart; suggestedLokasi: string }[],
+  ) => Promise<void> | void;
+  onCheckLocation?: (part: SparePart) => void;
   onOverlayChange?: (id: string, closer: (() => void) | null) => void;
 }
 
@@ -125,6 +159,7 @@ const SETTING_TABS: {
 }[] = [
   { id: 'dimensions', label: 'Ukuran & Search', desc: 'Susunan & alias part', icon: Ruler },
   { id: 'refs', label: 'Arsip Dimensi', desc: 'Kelola referensi offline', icon: BookmarkCheck },
+  { id: 'formats', label: 'Format Kode & Lokasi', desc: 'Cek & perbaiki format', icon: AlertTriangle },
   { id: 'appearance', label: 'Tampilan', desc: 'Tema & instalasi PWA', icon: Monitor },
   { id: 'colors', label: 'Warna Font', desc: 'Aturan warna teks stok', icon: Palette },
   { id: 'backup', label: 'Backup & Restore', desc: 'Otomatis & manual', icon: Archive },
@@ -139,11 +174,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   totalParts,
   totalMachines,
   totalRefs,
+  allParts = [],
+  invalidParts = [],
   savedRefs,
   partOverrides,
   backups,
   activityLogs,
   hasNonDefaultColors,
+  requestedTab = null,
+  onClearRequestedTab,
+  onBack,
+  backLabel,
   pwaState,
   onUpdateSettings,
   onResetFromSeed,
@@ -158,18 +199,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onClearRefs,
   onLoadBearingCatalog,
   onClearActivityLogs,
+  onAdjustInvalidPart,
+  onAdjustLocationPart,
+  onApplySuggestedLocation,
+  onBatchApplySuggestedLocations,
+  onCheckLocation,
   onOverlayChange,
 }) => {
-  const [activeTab, setActiveTab] = useState<SettingTab>('dimensions');
+  const [activeTab, setActiveTab] = useState<SettingTab>(requestedTab || 'dimensions');
   const [expandedDimId, setExpandedDimId] = useState<string | null>(null);
   const [showColorNotice, setShowColorNotice] = useState(false);
 
-  // Activity Log filters (#12)
+  // Format Kode & Lokasi state
+  const [formatSubTab, setFormatSubTab] = useState<'code' | 'location'>('code');
+  const [formatSearch, setFormatSearch] = useState('');
+  const [includeEmptyLocations, setIncludeEmptyLocations] = useState(false);
+  const [formatPage, setFormatPage] = useState(1);
+  const [formatPageSize, setFormatPageSize] = useState<number>(settings.defaultPageSize || 25);
+  const [batchFixingLocations, setBatchFixingLocations] = useState(false);
+
+  // Activity Log filters + pagination (#12)
   const [logSearch, setLogSearch] = useState('');
   const [logCategory, setLogCategory] = useState<'all' | ActivityLogCategory>('all');
   const [logDateFrom, setLogDateFrom] = useState('');
   const [logDateTo, setLogDateTo] = useState('');
+  const [logPage, setLogPage] = useState(1);
+  const [logPageSize, setLogPageSize] = useState<number>(settings.defaultPageSize || 25);
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
+
+  useEffect(() => {
+    if (requestedTab) {
+      setActiveTab(requestedTab);
+      if (requestedTab === 'formats' && invalidParts.length === 0) {
+        setFormatSubTab('location');
+      }
+      onClearRequestedTab?.();
+    }
+  }, [requestedTab, onClearRequestedTab, invalidParts.length]);
 
   // Offline dimension reference archive manager state
   const [refTypeFilter, setRefTypeFilter] = useState<string>('');
@@ -204,6 +270,59 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return () => onOverlayChange('settings-color-notice', null);
   }, [showColorNotice, onOverlayChange]);
 
+  const invalidLocationsAll = useMemo(() => {
+    const out: {
+      part: SparePart;
+      reason: string;
+      suggested?: string;
+      isEmpty?: boolean;
+    }[] = [];
+    for (const p of allParts) {
+      const check = isValidLocationFormat(p.lokasi);
+      if (!check.valid) {
+        out.push({
+          part: p,
+          reason: check.reason || 'Format lokasi tidak sesuai standar',
+          suggested: check.suggested,
+          isEmpty: check.isEmpty,
+        });
+      }
+    }
+    return out;
+  }, [allParts]);
+
+  const nonEmptyInvalidLocations = useMemo(
+    () => invalidLocationsAll.filter((x) => !x.isEmpty),
+    [invalidLocationsAll],
+  );
+  const emptyLocationCount = invalidLocationsAll.length - nonEmptyInvalidLocations.length;
+  const fixableLocations = useMemo(
+    () =>
+      nonEmptyInvalidLocations
+        .filter((x) => !!x.suggested)
+        .map((x) => ({ part: x.part, suggestedLokasi: x.suggested! })),
+    [nonEmptyInvalidLocations],
+  );
+
+  const filteredFormatCodes = useMemo(() => {
+    const q = formatSearch.trim().toLowerCase();
+    if (!q) return invalidParts;
+    return invalidParts.filter(({ part, reason }) =>
+      `${part.kode} ${part.namaBarang} ${part.lokasi} ${reason}`.toLowerCase().includes(q),
+    );
+  }, [invalidParts, formatSearch]);
+
+  const filteredFormatLocations = useMemo(() => {
+    const base = includeEmptyLocations ? invalidLocationsAll : nonEmptyInvalidLocations;
+    const q = formatSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(({ part, reason, suggested }) =>
+      `${part.kode} ${part.namaBarang} ${part.lokasi} ${reason} ${suggested || ''}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [includeEmptyLocations, invalidLocationsAll, nonEmptyInvalidLocations, formatSearch]);
+
   const filteredLogs = useMemo(() => {
     const q = logSearch.trim().toLowerCase();
     const fromMs = logDateFrom ? new Date(`${logDateFrom}T00:00:00`).getTime() : null;
@@ -221,6 +340,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         .includes(q);
     });
   }, [activityLogs, logSearch, logCategory, logDateFrom, logDateTo]);
+
+  // Reset log pagination to page 1 when filters change
+  useEffect(() => {
+    setLogPage(1);
+  }, [logSearch, logCategory, logDateFrom, logDateTo]);
+
+  // Reset format pagination when switching sub-tab, empty toggle, or search
+  useEffect(() => {
+    setFormatPage(1);
+  }, [formatSubTab, formatSearch, includeEmptyLocations]);
+
+  const logTotal = filteredLogs.length;
+  const logPageSizeOptions = useMemo(() => buildPageSizeOptions(logTotal), [logTotal]);
+  const effectiveLogPageSize = logPageSize >= logTotal && logTotal > 0 ? logTotal : logPageSize;
+  const logTotalPages = Math.max(1, Math.ceil(logTotal / Math.max(1, effectiveLogPageSize)));
+  const safeLogPage = Math.min(Math.max(1, logPage), logTotalPages);
+  const logStartIdx = (safeLogPage - 1) * effectiveLogPageSize;
+  const visibleLogs = useMemo(
+    () => filteredLogs.slice(logStartIdx, logStartIdx + effectiveLogPageSize),
+    [filteredLogs, logStartIdx, effectiveLogPageSize],
+  );
 
   const exportLogsCsv = () => {
     const header = ['Waktu', 'Kategori', 'Aksi', 'Ringkasan', 'Detail'];
@@ -617,13 +757,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     <div className="flex h-full w-full flex-col gap-3 overflow-hidden text-xs md:flex-row">
       {/* Category Sidebar (Desktop) / Horizontal Tabs (Mobile) — full-width layout (#21, #22) */}
       <aside className="shrink-0 overflow-x-auto rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900 md:w-56 md:overflow-y-auto md:p-2.5">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="mb-2 inline-flex h-8 w-full items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{backLabel || 'Kembali'}</span>
+          </button>
+        )}
         <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-100 pb-2 dark:border-slate-800">
           <div className="min-w-0">
             <h1 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
               Setting
             </h1>
             <p className="hidden text-[10px] text-slate-500 dark:text-slate-400 md:block">
-              Pengaturan & log aktivitas
+              Pengaturan &amp; log aktivitas
             </p>
           </div>
           {/* Info button for CSV font color notification (#2) */}
@@ -647,6 +797,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {SETTING_TABS.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;
+            const formatIssuesTotal = invalidParts.length + nonEmptyInvalidLocations.length;
             return (
               <button
                 key={t.id}
@@ -682,6 +833,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         }`}
                       >
                         {savedRefs.length}
+                      </span>
+                    )}
+                    {t.id === 'formats' && formatIssuesTotal > 0 && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[9px] tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                        }`}
+                      >
+                        {formatIssuesTotal.toLocaleString('id-ID')}
                       </span>
                     )}
                   </div>
@@ -2439,55 +2601,494 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   Belum ada catatan aktivitas yang cocok.
                 </p>
               ) : (
-                <div className="max-h-[420px] overflow-y-auto overflow-x-hidden rounded-md border border-slate-200 dark:border-slate-800">
-                  <table className="w-full table-fixed border-collapse text-left text-[11px]">
-                    <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                      <tr>
-                        <th className="w-[18%] px-2.5 py-2 font-semibold">Waktu</th>
-                        <th className="w-[15%] px-2 py-2 font-semibold">Kategori</th>
-                        <th className="w-[18%] px-2 py-2 font-semibold">Aksi</th>
-                        <th className="w-[49%] px-2 py-2 font-semibold">Ringkasan / Detail</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
-                      {filteredLogs.slice(0, 500).map((entry) => (
-                        <tr key={entry.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                          <td className="truncate px-2.5 py-1.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                            {formatTimestampId(entry.timestamp)}
-                          </td>
-                          <td className="px-2 py-1.5">
-                            <span
-                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${LOG_CATEGORY_STYLES[entry.category]}`}
-                            >
-                              {LOG_CATEGORY_LABELS[entry.category]}
-                            </span>
-                          </td>
-                          <td className="truncate px-2 py-1.5 font-medium text-slate-800 dark:text-slate-200" title={entry.action}>
-                            {entry.action}
-                          </td>
-                          <td className="px-2 py-1.5 text-slate-700 dark:text-slate-300">
-                            <div className="truncate" title={entry.summary}>
-                              {entry.summary}
-                            </div>
-                            {entry.details && (
-                              <div className="truncate font-mono text-[10px] text-slate-400" title={entry.details}>
-                                {entry.details}
-                              </div>
-                            )}
-                          </td>
+                <>
+                  <div className="max-h-[420px] overflow-y-auto overflow-x-hidden rounded-md border border-slate-200 dark:border-slate-800">
+                    <table className="w-full table-fixed border-collapse text-left text-[11px]">
+                      <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                        <tr>
+                          <th className="w-[18%] px-2.5 py-2 font-semibold">Waktu</th>
+                          <th className="w-[15%] px-2 py-2 font-semibold">Kategori</th>
+                          <th className="w-[18%] px-2 py-2 font-semibold">Aksi</th>
+                          <th className="w-[49%] px-2 py-2 font-semibold">Ringkasan / Detail</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  {filteredLogs.length > 500 && (
-                    <div className="border-t border-slate-200 bg-slate-50 py-1.5 text-center text-[10px] text-slate-500 dark:border-slate-800 dark:bg-slate-950">
-                      Menampilkan 500 terbaru dari {filteredLogs.length} log. Ekspor CSV/JSON untuk melihat semua.
+                      </thead>
+                      <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
+                        {visibleLogs.map((entry) => (
+                          <tr key={entry.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                            <td className="truncate px-2.5 py-1.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                              {formatTimestampId(entry.timestamp)}
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <span
+                                className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${LOG_CATEGORY_STYLES[entry.category]}`}
+                              >
+                                {LOG_CATEGORY_LABELS[entry.category]}
+                              </span>
+                            </td>
+                            <td className="truncate px-2 py-1.5 font-medium text-slate-800 dark:text-slate-200" title={entry.action}>
+                              {entry.action}
+                            </td>
+                            <td className="px-2 py-1.5 text-slate-700 dark:text-slate-300">
+                              <div className="truncate" title={entry.summary}>
+                                {entry.summary}
+                              </div>
+                              {entry.details && (
+                                <div className="truncate font-mono text-[10px] text-slate-400" title={entry.details}>
+                                  {entry.details}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Pagination bar matching Stock menu */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                    <div className="flex items-center gap-2">
+                      <span>Baris:</span>
+                      <select
+                        value={effectiveLogPageSize}
+                        onChange={(e) => {
+                          setLogPageSize(Number(e.target.value));
+                          setLogPage(1);
+                        }}
+                        aria-label="Jumlah baris log per halaman"
+                        className="h-7 rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      >
+                        {logPageSizeOptions.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt === logTotal && logTotal > 25
+                              ? `Semua (${opt.toLocaleString('id-ID')})`
+                              : opt.toLocaleString('id-ID')}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="font-mono tabular-nums">
+                        {logTotal === 0
+                          ? '0'
+                          : `${logStartIdx + 1}–${Math.min(logStartIdx + effectiveLogPageSize, logTotal)}`}{' '}
+                        / {logTotal.toLocaleString('id-ID')}
+                      </span>
                     </div>
-                  )}
-                </div>
+
+                    <div className="flex items-center gap-1">
+                      <IconBtn
+                        size="sm"
+                        tooltip="Halaman pertama"
+                        disabled={safeLogPage <= 1}
+                        onClick={() => setLogPage(1)}
+                      >
+                        <ChevronsLeft className="h-4 w-4" />
+                      </IconBtn>
+                      <IconBtn
+                        size="sm"
+                        tooltip="Sebelumnya"
+                        disabled={safeLogPage <= 1}
+                        onClick={() => setLogPage(safeLogPage - 1)}
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                      </IconBtn>
+                      <div className="flex items-center gap-1 px-1 font-mono tabular-nums">
+                        <input
+                          type="number"
+                          min={1}
+                          max={logTotalPages}
+                          value={safeLogPage}
+                          onChange={(e) => {
+                            const n = Number.parseInt(e.target.value, 10);
+                            if (Number.isFinite(n)) setLogPage(Math.min(Math.max(1, n), logTotalPages));
+                          }}
+                          aria-label="Nomor halaman log"
+                          className="h-7 w-14 rounded border border-slate-300 bg-white px-1.5 text-center text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                        <span>/ {logTotalPages.toLocaleString('id-ID')}</span>
+                      </div>
+                      <IconBtn
+                        size="sm"
+                        tooltip="Berikutnya"
+                        disabled={safeLogPage >= logTotalPages}
+                        onClick={() => setLogPage(safeLogPage + 1)}
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </IconBtn>
+                      <IconBtn
+                        size="sm"
+                        tooltip="Halaman terakhir"
+                        disabled={safeLogPage >= logTotalPages}
+                        onClick={() => setLogPage(logTotalPages)}
+                      >
+                        <ChevronsRight className="h-4 w-4" />
+                      </IconBtn>
+                    </div>
+                  </div>
+                </>
               )}
             </section>
           )}
+
+          {/* TAB: FORMAT KODE & LOKASI TIDAK SESUAI FORMAT */}
+          {activeTab === 'formats' && (() => {
+            const activeList = formatSubTab === 'code' ? filteredFormatCodes : filteredFormatLocations;
+            const totalItems = activeList.length;
+            const fmtSizeOpts = buildPageSizeOptions(totalItems);
+            const effSize = formatPageSize >= totalItems && totalItems > 0 ? totalItems : formatPageSize;
+            const fmtTotalPages = Math.max(1, Math.ceil(totalItems / Math.max(1, effSize)));
+            const safeFmtPage = Math.min(Math.max(1, formatPage), fmtTotalPages);
+            const fmtStartIdx = (safeFmtPage - 1) * effSize;
+
+            return (
+              <section className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Pemeriksaan Format Kode &amp; Lokasi Sparepart
+                    </h2>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Tinjau data dengan format kode atau penulisan lokasi rak yang belum standar, lalu sesuaikan agar terkelompok &amp; terpeta akurat.
+                    </p>
+                  </div>
+                  {formatSubTab === 'location' && fixableLocations.length > 0 && onBatchApplySuggestedLocations && (
+                    <button
+                      type="button"
+                      disabled={batchFixingLocations}
+                      onClick={async () => {
+                        setBatchFixingLocations(true);
+                        try {
+                          await onBatchApplySuggestedLocations(fixableLocations);
+                        } finally {
+                          setBatchFixingLocations(false);
+                        }
+                      }}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {batchFixingLocations
+                        ? 'Menerapkan...'
+                        : `Terapkan Semua Saran Pasti (${fixableLocations.length.toLocaleString('id-ID')})`}
+                    </button>
+                  )}
+                </div>
+
+                {/* Sub-tabs: Kode vs Lokasi */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 dark:border-slate-800">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setFormatSubTab('code')}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors cursor-pointer ${
+                        formatSubTab === 'code'
+                          ? 'border-blue-600 bg-blue-600 text-white'
+                          : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <span>Kode Sparepart</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                          formatSubTab === 'code'
+                            ? 'bg-white/20 text-white'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300'
+                        }`}
+                      >
+                        {invalidParts.length.toLocaleString('id-ID')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormatSubTab('location')}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors cursor-pointer ${
+                        formatSubTab === 'location'
+                          ? 'border-blue-600 bg-blue-600 text-white'
+                          : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <MapPin className="h-3.5 w-3.5" />
+                      <span>Lokasi Rak</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                          formatSubTab === 'location'
+                            ? 'bg-white/20 text-white'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300'
+                        }`}
+                      >
+                        {nonEmptyInvalidLocations.length.toLocaleString('id-ID')}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {formatSubTab === 'location' && (
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={includeEmptyLocations}
+                          onChange={(e) => setIncludeEmptyLocations(e.target.checked)}
+                        />
+                        <span>Sertakan lokasi kosong ({emptyLocationCount.toLocaleString('id-ID')})</span>
+                      </label>
+                    )}
+                    <div className="relative min-w-[200px]">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        value={formatSearch}
+                        onChange={(e) => setFormatSearch(e.target.value)}
+                        placeholder="Cari kode, nama barang, lokasi, alasan..."
+                        className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-7 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      />
+                      {formatSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setFormatSearch('')}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          aria-label="Hapus pencarian format"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Format guidelines explanation banner */}
+                <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                  {formatSubTab === 'code' ? (
+                    <span>
+                      <strong>Standar Kode:</strong> Pola numerik <code className="font-mono">100 -100101</code> (3 digit - 6 digit) atau subkode huruf <code className="font-mono">E-401.001</code>. Kode tidak sesuai format dikeluarkan dari tabel utama agar tidak mengganggu pengelompokan dan dapat disesuaikan manual.
+                    </span>
+                  ) : (
+                    <span>
+                      <strong>Standar Lokasi Rak:</strong> Gunakan <code className="font-mono">AREA.KOTAK - TINGKAT</code> (cth: <code className="font-mono">A.1 - 5</code>, <code className="font-mono">E.1 - 3.1 Bawah</code>) atau format Romawi/Tingkat <code className="font-mono">AREA - TINGKAT.KOTAK</code> (cth: <code className="font-mono">VIII - B.1</code>, <code className="font-mono">A - 2.4</code>). Kesalahan umum seperti kurang titik (<code className="font-mono">A1 - 3</code>, <code className="font-mono">III - B 1</code>), spasi berlebih (<code className="font-mono">VI - D. 4</code>), awalan <code className="font-mono">RAK </code>, atau kotak belum tertulis (<code className="font-mono">VI - D</code>) dapat langsung disesuaikan dan diingat saat impor ulang.
+                    </span>
+                  )}
+                </div>
+
+                {/* Table content */}
+                {totalItems === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                    {formatSubTab === 'code'
+                      ? 'Semua kode sparepart sesuai format standar.'
+                      : 'Tidak ada lokasi tidak sesuai format untuk filter ini.'}
+                  </p>
+                ) : formatSubTab === 'code' ? (
+                  <div className="max-h-[420px] overflow-auto rounded-md border border-slate-200 dark:border-slate-800">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead className="sticky top-0 z-10 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                        <tr className="border-b border-slate-200 dark:border-slate-700">
+                          <th className="px-2.5 py-2 font-semibold">Kode Asli</th>
+                          <th className="px-2.5 py-2 font-semibold">Alasan Ketidaksesuaian</th>
+                          <th className="px-2.5 py-2 font-semibold">Nama Barang</th>
+                          <th className="px-2.5 py-2 font-semibold">Lokasi</th>
+                          <th className="px-2.5 py-2 text-right font-semibold">Saldo</th>
+                          <th className="w-28 px-2 py-2 text-center font-semibold">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
+                        {filteredFormatCodes.slice(fmtStartIdx, fmtStartIdx + effSize).map(({ part, reason }) => (
+                          <tr key={part.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="px-2.5 py-2 font-mono font-semibold text-amber-800 dark:text-amber-300 whitespace-nowrap">
+                              {part.kode || '(kosong)'}
+                            </td>
+                            <td className="px-2.5 py-2 text-slate-600 dark:text-slate-300">{reason}</td>
+                            <td className="px-2.5 py-2 text-slate-800 dark:text-slate-200">{part.namaBarang || '-'}</td>
+                            <td className="px-2.5 py-2 font-mono whitespace-nowrap">
+                              {part.lokasi ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onCheckLocation?.(part)}
+                                  className="text-blue-700 underline-offset-2 hover:underline dark:text-blue-300 cursor-pointer"
+                                >
+                                  {part.lokasi}
+                                </button>
+                              ) : (
+                                '-'
+                              )}
+                            </td>
+                            <td className="px-2.5 py-2 text-right font-mono tabular-nums">
+                              {formatSaldoId(part.saldo, part.saldoRaw)}
+                            </td>
+                            <td className="px-2 py-1.5 text-center">
+                              {onAdjustInvalidPart && (
+                                <button
+                                  type="button"
+                                  onClick={() => onAdjustInvalidPart(part)}
+                                  title="Sesuaikan kode/nama/deskripsi agar masuk ke daftar stok valid (diingat saat impor ulang)"
+                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-blue-600 bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 cursor-pointer"
+                                >
+                                  <Wrench className="h-3 w-3" />
+                                  Sesuaikan
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="max-h-[420px] overflow-auto rounded-md border border-slate-200 dark:border-slate-800">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead className="sticky top-0 z-10 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                        <tr className="border-b border-slate-200 dark:border-slate-700">
+                          <th className="px-2.5 py-2 font-semibold">Kode</th>
+                          <th className="px-2.5 py-2 font-semibold">Nama Barang</th>
+                          <th className="px-2.5 py-2 font-semibold">Lokasi Tercatat</th>
+                          <th className="px-2.5 py-2 font-semibold">Alasan &amp; Saran Penyesuaian</th>
+                          <th className="w-40 px-2 py-2 text-center font-semibold">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
+                        {filteredFormatLocations
+                          .slice(fmtStartIdx, fmtStartIdx + effSize)
+                          .map(({ part, reason, suggested }) => (
+                            <tr key={part.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                              <td className="px-2.5 py-2 font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                                <span title={part.kode}>{extractDisplayPartCode(part.kode)}</span>
+                                <span className="ml-1 text-[10px] font-normal text-slate-400">
+                                  ({part.machineCode})
+                                </span>
+                              </td>
+                              <td className="max-w-[200px] truncate px-2.5 py-2 text-slate-800 dark:text-slate-200" title={part.namaBarang}>
+                                {part.namaBarang || '-'}
+                              </td>
+                              <td className="px-2.5 py-2 font-mono whitespace-nowrap">
+                                {part.lokasi ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onCheckLocation?.(part)}
+                                    title="Lihat perkiraan lokasi di Peta Gudang"
+                                    className="font-semibold text-amber-800 underline-offset-2 hover:underline dark:text-amber-300 cursor-pointer"
+                                  >
+                                    {part.lokasi}
+                                  </button>
+                                ) : (
+                                  <span className="italic text-slate-400">(kosong)</span>
+                                )}
+                              </td>
+                              <td className="px-2.5 py-2 text-slate-600 dark:text-slate-300">
+                                <div>{reason}</div>
+                                {suggested && (
+                                  <div className="mt-0.5 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                    Saran: {suggested}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-2 py-1.5">
+                                <div className="flex items-center justify-center gap-1">
+                                  {suggested && onApplySuggestedLocation && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onApplySuggestedLocation(part, suggested)}
+                                      title={`Terapkan langsung "${suggested}" (diingat saat impor ulang)`}
+                                      className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-600 bg-emerald-600 px-2 text-[11px] font-medium text-white hover:bg-emerald-700 cursor-pointer whitespace-nowrap"
+                                    >
+                                      <CheckCircle2 className="h-3 w-3" />
+                                      Terapkan
+                                    </button>
+                                  )}
+                                  {onAdjustLocationPart && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onAdjustLocationPart(part)}
+                                      title="Edit lokasi secara manual (diingat saat impor ulang)"
+                                      className="inline-flex h-7 items-center gap-1 rounded-md border border-blue-600 bg-blue-600 px-2 text-[11px] font-medium text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap"
+                                    >
+                                      <Wrench className="h-3 w-3" />
+                                      Sesuaikan
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Pagination bar matching Stock menu */}
+                {totalItems > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                    <div className="flex items-center gap-2">
+                      <span>Baris:</span>
+                      <select
+                        value={effSize}
+                        onChange={(e) => {
+                          setFormatPageSize(Number(e.target.value));
+                          setFormatPage(1);
+                        }}
+                        aria-label="Jumlah baris format per halaman"
+                        className="h-7 rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      >
+                        {fmtSizeOpts.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt === totalItems && totalItems > 25
+                              ? `Semua (${opt.toLocaleString('id-ID')})`
+                              : opt.toLocaleString('id-ID')}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="font-mono tabular-nums">
+                        {`${fmtStartIdx + 1}–${Math.min(fmtStartIdx + effSize, totalItems)}`} /{' '}
+                        {totalItems.toLocaleString('id-ID')}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <IconBtn
+                        size="sm"
+                        tooltip="Halaman pertama"
+                        disabled={safeFmtPage <= 1}
+                        onClick={() => setFormatPage(1)}
+                      >
+                        <ChevronsLeft className="h-4 w-4" />
+                      </IconBtn>
+                      <IconBtn
+                        size="sm"
+                        tooltip="Sebelumnya"
+                        disabled={safeFmtPage <= 1}
+                        onClick={() => setFormatPage(safeFmtPage - 1)}
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                      </IconBtn>
+                      <div className="flex items-center gap-1 px-1 font-mono tabular-nums">
+                        <input
+                          type="number"
+                          min={1}
+                          max={fmtTotalPages}
+                          value={safeFmtPage}
+                          onChange={(e) => {
+                            const n = Number.parseInt(e.target.value, 10);
+                            if (Number.isFinite(n)) setFormatPage(Math.min(Math.max(1, n), fmtTotalPages));
+                          }}
+                          aria-label="Nomor halaman format"
+                          className="h-7 w-14 rounded border border-slate-300 bg-white px-1.5 text-center text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                        <span>/ {fmtTotalPages.toLocaleString('id-ID')}</span>
+                      </div>
+                      <IconBtn
+                        size="sm"
+                        tooltip="Berikutnya"
+                        disabled={safeFmtPage >= fmtTotalPages}
+                        onClick={() => setFormatPage(safeFmtPage + 1)}
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </IconBtn>
+                      <IconBtn
+                        size="sm"
+                        tooltip="Halaman terakhir"
+                        disabled={safeFmtPage >= fmtTotalPages}
+                        onClick={() => setFormatPage(fmtTotalPages)}
+                      >
+                        <ChevronsRight className="h-4 w-4" />
+                      </IconBtn>
+                    </div>
+                  </div>
+                )}
+              </section>
+            );
+          })()}
 
           {/* TAB 6: DATA & SISTEM */}
           {activeTab === 'system' && (
@@ -2516,7 +3117,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
                   <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-                    <div className="text-[10px] text-slate-500">Penyesuaian Kode Manual</div>
+                    <div className="text-[10px] text-slate-500">Penyesuaian Manual</div>
                     <div className="mt-0.5 font-mono text-base font-bold text-slate-900 dark:text-slate-100">
                       {partOverrides.length}
                     </div>
@@ -2531,25 +3132,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {partOverrides.length > 0 && (
                 <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                   <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Daftar Penyesuaian Kode Manual Tersimpan ({partOverrides.length})
+                    Daftar Penyesuaian Kode &amp; Lokasi Tersimpan ({partOverrides.length})
                   </h3>
                   <p className="mt-1 text-slate-500 dark:text-slate-400">
                     Akan otomatis ditawarkan saat Anda mengimpor ulang file dari sumber yang sama.
                   </p>
-                  <div className="mt-3 divide-y divide-slate-200/80 dark:divide-slate-800">
+                  <div className="mt-3 max-h-72 divide-y divide-slate-200/80 overflow-y-auto dark:divide-slate-800">
                     {partOverrides.map((ov) => (
                       <div key={ov.originalKode} className="flex items-center justify-between gap-2 py-2">
                         <div className="min-w-0">
-                          <span className="font-mono text-amber-800 line-through dark:text-amber-300">
-                            {ov.originalKode}
-                          </span>
-                          <span className="mx-1.5">→</span>
-                          <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                            {ov.adjustedKode}
-                          </span>
-                          <span className="ml-2 text-slate-600 dark:text-slate-400">
-                            {ov.adjustedNamaBarang || '-'}
-                          </span>
+                          {ov.originalKode !== ov.adjustedKode ? (
+                            <>
+                              <span className="font-mono text-amber-800 line-through dark:text-amber-300">
+                                {ov.originalKode}
+                              </span>
+                              <span className="mx-1.5">→</span>
+                              <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                                {ov.adjustedKode}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                              {ov.originalKode}
+                            </span>
+                          )}
+                          {ov.adjustedLokasi && (
+                            <span className="ml-2 font-mono text-[11px] text-blue-700 dark:text-blue-300">
+                              Lokasi → {ov.adjustedLokasi}
+                            </span>
+                          )}
+                          {ov.adjustedNamaBarang && (
+                            <span className="ml-2 text-slate-600 dark:text-slate-400">
+                              {ov.adjustedNamaBarang}
+                            </span>
+                          )}
                         </div>
                         <IconBtn
                           size="sm"

@@ -120,6 +120,20 @@ export async function deletePartOverride(originalKode: string): Promise<void> {
   await txDone(tx);
 }
 
+export async function bulkUpsertPartsAndOverrides(
+  updatedParts: SparePart[],
+  overrides: PartOverride[],
+): Promise<void> {
+  if (updatedParts.length === 0 && overrides.length === 0) return;
+  const db = await openDb();
+  const tx = db.transaction([STORE_PARTS, STORE_OVERRIDES], 'readwrite');
+  const pStore = tx.objectStore(STORE_PARTS);
+  const oStore = tx.objectStore(STORE_OVERRIDES);
+  for (const p of updatedParts) pStore.put(p);
+  for (const o of overrides) oStore.put(o);
+  await txDone(tx);
+}
+
 export async function loadAllBackups(): Promise<BackupSnapshot[]> {
   const db = await openDb();
   const tx = db.transaction(STORE_BACKUPS, 'readonly');

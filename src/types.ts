@@ -84,8 +84,9 @@ export interface WarehouseZone {
   y: number; // 0-indexed grid row
   w: number; // width in grid cells
   h: number; // height in grid cells
-  boxes?: number; // 1–8 kotak per lemari
-  tiers?: number; // 1–10 tingkat per lemari
+  boxes?: number; // 1–20 kotak per lemari
+  tiers?: number; // 1–15 tingkat per lemari
+  boxOrder?: 'normal' | 'reverse'; // urutan nomor kotak: 1→N atau N→1
   note?: string;
   color?: string;
 }
@@ -377,6 +378,7 @@ export interface ParsedLocation {
   area: string | null;
   box: number | null;
   tier: number | null;
+  tierLabel?: string;
   subSlot: number | null;
   suffix: string;
   relocationNote: string;

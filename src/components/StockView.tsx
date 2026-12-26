@@ -22,7 +22,6 @@ import {
   Plus,
   Search,
   Trash2,
-  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -56,6 +55,7 @@ interface StockViewProps {
   filteredParts: SparePart[];
   totalPartsCount: number;
   invalidParts: InvalidPartItem[];
+  invalidLocationCount?: number;
   machines: Machine[];
   machineMap: Map<string, Machine>;
   colorRules: ColorRule[];
@@ -81,7 +81,7 @@ interface StockViewProps {
   onCheckLocation: (part: SparePart) => void;
   onAddPart: () => void;
   onEditPart: (part: SparePart) => void;
-  onAdjustInvalidPart: (part: SparePart) => void;
+  onOpenFormatIssues?: () => void;
   onDeletePart: (part: SparePart) => void;
   onQuickAddNote: (part: SparePart, noteText: string) => void;
   onQuickDeleteNote: (part: SparePart, noteId: string) => void;
@@ -90,7 +90,6 @@ interface StockViewProps {
   backLabel?: string;
   importLogsCount?: number;
   onOpenImportLog?: () => void;
-  onOverlayChange?: (id: string, closer: (() => void) | null) => void;
 }
 
 const MATCH_MODE_BUTTONS: { key: SmartMatchMode; short: string; tooltip: string }[] = [
@@ -105,6 +104,8 @@ export const StockView: React.FC<StockViewProps> = ({
   filteredParts,
   totalPartsCount,
   invalidParts,
+  invalidLocationCount = 0,
+  machines: _machines,
   machineMap,
   colorRules,
   dimensionTypes,
@@ -129,7 +130,7 @@ export const StockView: React.FC<StockViewProps> = ({
   onCheckLocation,
   onAddPart,
   onEditPart,
-  onAdjustInvalidPart,
+  onOpenFormatIssues,
   onDeletePart,
   onQuickAddNote,
   onQuickDeleteNote,
@@ -138,11 +139,9 @@ export const StockView: React.FC<StockViewProps> = ({
   backLabel,
   importLogsCount = 0,
   onOpenImportLog,
-  onOverlayChange,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState<Record<string, string>>({});
-  const [showInvalidModal, setShowInvalidModal] = useState(false);
   // Collapsible machine groups (#1)
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   // Double-ESC search clear timer (#14)
@@ -155,15 +154,7 @@ export const StockView: React.FC<StockViewProps> = ({
   const [theadHeight, setTheadHeight] = useState(72);
   const [activeGroupCode, setActiveGroupCode] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!onOverlayChange) return;
-    if (showInvalidModal) {
-      onOverlayChange('stock-invalid-modal', () => setShowInvalidModal(false));
-    } else {
-      onOverlayChange('stock-invalid-modal', null);
-    }
-    return () => onOverlayChange('stock-invalid-modal', null);
-  }, [showInvalidModal, onOverlayChange]);
+  const totalFormatIssues = invalidParts.length + invalidLocationCount;
 
   const toggleGroupCollapse = useCallback((code: string) => {
     setCollapsedGroups((prev) => {
@@ -583,16 +574,18 @@ export const StockView: React.FC<StockViewProps> = ({
                   )}
                 </button>
               )}
-              {invalidParts.length > 0 && (
+              {onOpenFormatIssues && totalFormatIssues > 0 && (
                 <button
                   type="button"
-                  onClick={() => setShowInvalidModal(true)}
-                  title={`Lihat ${invalidParts.length} kode sparepart yang tidak sesuai format`}
-                  aria-label={`Lihat ${invalidParts.length} kode tidak sesuai format`}
+                  onClick={onOpenFormatIssues}
+                  title={`Buka Setting → Format Kode & Lokasi (${invalidParts.length.toLocaleString('id-ID')} kode, ${invalidLocationCount.toLocaleString('id-ID')} lokasi belum standar)`}
+                  aria-label={`Periksa ${totalFormatIssues} format kode & lokasi di Setting`}
                   className="inline-flex h-8 items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950 cursor-pointer"
                 >
                   <AlertTriangle className="h-3.5 w-3.5" />
-                  <span className="font-mono tabular-nums">{invalidParts.length}</span>
+                  <span className="font-mono tabular-nums">
+                    {totalFormatIssues.toLocaleString('id-ID')}
+                  </span>
                 </button>
               )}
               {hasAnyFilter && (
@@ -839,6 +832,7 @@ export const StockView: React.FC<StockViewProps> = ({
                       value={searchOptions.columnFilters.machineCode}
                       onChange={(e) => setColFilter('machineCode', e.target.value)}
                       placeholder="100/E"
+                      title="Filter kode mesin · Pakai 'kata' atau &quot;kata&quot; untuk exact match"
                       className="h-6 w-full rounded border border-slate-300 bg-white px-1.5 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </th>
@@ -847,6 +841,7 @@ export const StockView: React.FC<StockViewProps> = ({
                       value={searchOptions.columnFilters.kode}
                       onChange={(e) => setColFilter('kode', e.target.value)}
                       placeholder="6 digit"
+                      title="Filter kode barang · Pakai 'kode' atau &quot;kode&quot; untuk exact match"
                       className="h-6 w-full rounded border border-slate-300 bg-white px-1.5 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </th>
@@ -855,6 +850,7 @@ export const StockView: React.FC<StockViewProps> = ({
                       value={searchOptions.columnFilters.machineLocation}
                       onChange={(e) => setColFilter('machineLocation', e.target.value)}
                       placeholder="Gedung"
+                      title="Filter gedung/unit · Pakai 'kata' atau &quot;kata&quot; untuk exact match"
                       className="h-6 w-full rounded border border-slate-300 bg-white px-1.5 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </th>
@@ -863,13 +859,15 @@ export const StockView: React.FC<StockViewProps> = ({
                       <input
                         value={searchOptions.columnFilters.namaBarang}
                         onChange={(e) => setColFilter('namaBarang', e.target.value)}
-                        placeholder="Nama barang..."
+                        placeholder="Nama ('exact')..."
+                        title="Filter nama barang · Bungkus dengan 'kata' atau &quot;kata&quot; untuk exact match kata/frasa persis"
                         className="h-6 min-w-0 flex-1 rounded border border-slate-300 bg-white px-1.5 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                       />
                       <input
                         value={searchOptions.columnFilters.hashtag}
                         onChange={(e) => setColFilter('hashtag', e.target.value)}
                         placeholder="#tag"
+                        title="Filter hashtag · Pakai '#tag' atau &quot;tag&quot; untuk exact match"
                         className="h-6 w-16 shrink-0 rounded border border-slate-300 bg-white px-1.5 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                       />
                     </div>
@@ -881,6 +879,7 @@ export const StockView: React.FC<StockViewProps> = ({
                       value={searchOptions.columnFilters.lokasi}
                       onChange={(e) => setColFilter('lokasi', e.target.value)}
                       placeholder="A.1-5"
+                      title="Filter lokasi rak · Pakai 'A.1 - 5' untuk exact match"
                       className="h-6 w-full rounded border border-slate-300 bg-white px-1.5 text-[11px] font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </th>
@@ -1232,6 +1231,18 @@ export const StockView: React.FC<StockViewProps> = ({
                                 </p>
                                 <p>Nama Mesin: {machine?.name || '-'}</p>
                                 <p>Gedung: {machine?.location || 'Belum diisi'}</p>
+                                {part.lokasi && (
+                                  <p>
+                                    Lokasi Rak:{' '}
+                                    <button
+                                      type="button"
+                                      onClick={() => onCheckLocation(part)}
+                                      className="font-mono font-medium text-blue-700 underline underline-offset-2 dark:text-blue-300 cursor-pointer"
+                                    >
+                                      {part.lokasi}
+                                    </button>
+                                  </p>
+                                )}
                                 <p>Diperbarui: {formatTimestampId(part.updatedAt)}</p>
                               </div>
                             </div>
@@ -1517,93 +1528,6 @@ export const StockView: React.FC<StockViewProps> = ({
           </IconBtn>
         </div>
       </div>
-
-      {/* Invalid-Format Codes Modal (Req #3) */}
-      {showInvalidModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
-          <div className="flex max-h-[85vh] w-full max-w-4xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                <div>
-                  <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Kode Sparepart Tidak Sesuai Format ({invalidParts.length})
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Dikeluarkan dari daftar stok utama agar tidak mengganggu pengelompokan. Pola valid: <code className="font-mono">100 -100101</code> atau <code className="font-mono">E-401.001</code>.
-                  </p>
-                </div>
-              </div>
-              <IconBtn size="sm" tooltip="Tutup" onClick={() => setShowInvalidModal(false)}>
-                <X className="h-4 w-4" />
-              </IconBtn>
-            </div>
-
-            <div className="min-h-0 flex-1 overflow-auto p-4">
-              {invalidParts.length === 0 ? (
-                <p className="py-8 text-center text-xs text-slate-500">Semua kode sparepart sesuai format.</p>
-              ) : (
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead className="bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                    <tr className="border-b border-slate-200 dark:border-slate-700">
-                      <th className="px-2.5 py-2 font-semibold">Kode Asli</th>
-                      <th className="px-2.5 py-2 font-semibold">Alasan Ketidaksesuaian</th>
-                      <th className="px-2.5 py-2 font-semibold">Nama Barang</th>
-                      <th className="px-2.5 py-2 font-semibold">Lokasi</th>
-                      <th className="px-2.5 py-2 text-right font-semibold">Saldo</th>
-                      <th className="w-28 px-2 py-2 text-center font-semibold">Aksi</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
-                    {invalidParts.map(({ part, reason }) => (
-                      <tr key={part.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                        <td className="px-2.5 py-2 font-mono font-semibold text-amber-800 dark:text-amber-300 whitespace-nowrap">
-                          {part.kode || '(kosong)'}
-                        </td>
-                        <td className="px-2.5 py-2 text-slate-600 dark:text-slate-300">{reason}</td>
-                        <td className="px-2.5 py-2 text-slate-800 dark:text-slate-200">{part.namaBarang || '-'}</td>
-                        <td className="px-2.5 py-2 font-mono whitespace-nowrap">
-                          {part.lokasi ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowInvalidModal(false);
-                                onCheckLocation(part);
-                              }}
-                              className="text-blue-700 underline-offset-2 hover:underline dark:text-blue-300 cursor-pointer"
-                            >
-                              {part.lokasi}
-                            </button>
-                          ) : (
-                            '-'
-                          )}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono tabular-nums">
-                          {formatSaldoId(part.saldo, part.saldoRaw)}
-                        </td>
-                        <td className="px-2 py-1.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowInvalidModal(false);
-                              onAdjustInvalidPart(part);
-                            }}
-                            title="Sesuaikan kode/nama/deskripsi agar masuk ke daftar stok valid (diingat saat impor ulang)"
-                            className="inline-flex h-7 items-center gap-1 rounded-md border border-blue-600 bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 cursor-pointer"
-                          >
-                            <Wrench className="h-3 w-3" />
-                            Sesuaikan
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

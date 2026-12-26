@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   CheckCircle2,
   Cpu,
   Grid3x3,
+  LayoutGrid,
   MapPin,
   Maximize2,
   PanelLeftClose,
@@ -12,6 +14,7 @@ import {
   PanelRightOpen,
   Pencil,
   Plus,
+  RotateCw,
   Trash2,
   X,
   ZoomIn,
@@ -143,9 +146,16 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
   const [zH, setZH] = useState(1);
   const [zBoxes, setZBoxes] = useState(5);
   const [zTiers, setZTiers] = useState(5);
+  const [zBoxOrder, setZBoxOrder] = useState<'normal' | 'reverse'>('normal');
   const [zNote, setZNote] = useState('');
 
   const cellSize = baseCellSize * zoom;
+
+  useEffect(() => {
+    if (targetPart) {
+      setTestLocInput('');
+    }
+  }, [targetPart]);
 
   useEffect(() => {
     if (!onOverlayChange) return;
@@ -198,31 +208,84 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     window.setTimeout(computeFitZoom, 60);
   };
 
-  // Derive all existing rack locations from stock data for quick click/drag-to-place list
-  const stockLocationAreas = useMemo(() => {
-    const countMap = new Map<string, number>();
+  // Derive rich stock stats per rack area (count, maxBox, maxTier, usesLetterTiers)
+  const rackStatsMap = useMemo(() => {
+    const stats = new Map<
+      string,
+      { count: number; maxBox: number; maxTier: number; usesLetterTiers: boolean }
+    >();
     for (const p of allParts) {
       if (!p.lokasi) continue;
-      const parsed = parseRackLocation(p.lokasi);
-      if (parsed.area) {
-        countMap.set(parsed.area, (countMap.get(parsed.area) || 0) + 1);
+      const parsed = parseRackLocation(p.lokasi, p.relocationNote || '');
+      if (!parsed.area) continue;
+      const key = parsed.area.toUpperCase();
+      const prev = stats.get(key) || {
+        count: 0,
+        maxBox: 0,
+        maxTier: 0,
+        usesLetterTiers: false,
+      };
+      prev.count += 1;
+      if (parsed.box !== null && parsed.box > prev.maxBox) {
+        prev.maxBox = parsed.box;
       }
+      if (parsed.tier !== null && parsed.tier > prev.maxTier) {
+        prev.maxTier = parsed.tier;
+      }
+      if (parsed.tierLabel && /^[A-Z]$/i.test(parsed.tierLabel)) {
+        prev.usesLetterTiers = true;
+      }
+      stats.set(key, prev);
     }
+    return stats;
+  }, [allParts]);
+
+  const getRecommendedRackDims = useCallback(
+    (areaRaw: string) => {
+      const key = areaRaw.trim().toUpperCase();
+      const st = rackStatsMap.get(key);
+      const boxes = Math.max(1, Math.min(20, st?.maxBox || 5));
+      const tiers = Math.max(1, Math.min(15, st?.maxTier || 5));
+      return {
+        hasStockData: !!st,
+        count: st?.count || 0,
+        boxes,
+        tiers,
+        w: boxes,
+        h: 1,
+        usesLetterTiers: st?.usesLetterTiers || false,
+      };
+    },
+    [rackStatsMap],
+  );
+
+  // Derive all existing rack locations from stock data for quick click/drag-to-place list
+  const stockLocationAreas = useMemo(() => {
+    const allAreas = new Set<string>(rackStatsMap.keys());
     for (const z of layout.zones) {
       if (z.kind === 'rack' && z.rackArea) {
-        const key = z.rackArea.toUpperCase();
-        if (!countMap.has(key)) countMap.set(key, 0);
+        allAreas.add(z.rackArea.toUpperCase());
       }
     }
-    return Array.from(countMap.entries())
-      .map(([area, count]) => {
+    return Array.from(allAreas)
+      .map((area) => {
+        const st = rackStatsMap.get(area);
         const zone = layout.zones.find(
           (z) => z.kind === 'rack' && (z.rackArea || '').toUpperCase() === area,
         );
-        return { area, count, zone };
+        const recBoxes = Math.max(1, Math.min(20, st?.maxBox || zone?.boxes || 5));
+        const recTiers = Math.max(1, Math.min(15, st?.maxTier || zone?.tiers || 5));
+        return {
+          area,
+          count: st?.count || 0,
+          zone,
+          recBoxes,
+          recTiers,
+          usesLetterTiers: st?.usesLetterTiers || false,
+        };
       })
       .sort((a, b) => compareRackAreas(a.area, b.area));
-  }, [allParts, layout.zones]);
+  }, [rackStatsMap, layout.zones]);
 
   // Precompute item counts per rack cell (AREA.BOX-TIER) so users see stock directly inside the cabinet cross-section (#8)
   const cellCountMap = useMemo(() => {
@@ -303,8 +366,9 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     setZY(z.y);
     setZW(z.w);
     setZH(z.h);
-    setZBoxes(z.boxes ?? 4);
+    setZBoxes(z.boxes ?? 5);
     setZTiers(z.tiers ?? 5);
+    setZBoxOrder(z.boxOrder || 'normal');
     setZNote(z.note || '');
     setShowAddZone(true);
   }, []);
@@ -313,14 +377,17 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     setZoneError('');
     setSelectedZoneId(null);
     setZKind('rack');
-    setZLabel(presetArea ? `Rak ${presetArea}` : '');
-    setZArea(presetArea);
+    const cleanArea = presetArea.trim().toUpperCase();
+    const rec = cleanArea ? getRecommendedRackDims(cleanArea) : null;
+    setZLabel(cleanArea ? `Lemari ${cleanArea}` : '');
+    setZArea(cleanArea);
     setZX(x);
     setZY(y);
-    setZW(3);
-    setZH(1);
-    setZBoxes(5);
-    setZTiers(5);
+    setZW(rec ? rec.w : 5);
+    setZH(rec ? rec.h : 1);
+    setZBoxes(rec ? rec.boxes : 5);
+    setZTiers(rec ? rec.tiers : 5);
+    setZBoxOrder('normal');
     setZNote('');
     setShowAddZone(true);
   };
@@ -347,10 +414,13 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       const existing = layout.zones.find(
         (z) => z.kind === 'rack' && (z.rackArea || '').toUpperCase() === areaKey,
       );
-      const w = existing ? existing.w : 3;
-      const h = existing ? existing.h : 1;
-      const clampedX = Math.max(0, Math.min(gx, layout.cols - w));
-      const clampedY = Math.max(0, Math.min(gy, layout.rows - h));
+      const rec = getRecommendedRackDims(areaKey);
+      const w = existing ? existing.w : rec.w;
+      const h = existing ? existing.h : rec.h;
+      const neededCols = Math.max(layout.cols, Math.min(60, gx + w));
+      const neededRows = Math.max(layout.rows, Math.min(40, gy + h));
+      const clampedX = Math.max(0, Math.min(gx, neededCols - w));
+      const clampedY = Math.max(0, Math.min(gy, neededRows - h));
 
       const conflict = findOverlappingRack(
         { x: clampedX, y: clampedY, w, h },
@@ -367,6 +437,8 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
         onUpdateLayout(
           {
             ...layout,
+            cols: neededCols,
+            rows: neededRows,
             zones: layout.zones.map((z) =>
               z.id === existing.id ? { ...z, x: clampedX, y: clampedY } : z,
             ),
@@ -378,25 +450,186 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
         const newZone: WarehouseZone = {
           id: `rack-${areaKey}-${Date.now()}`,
           kind: 'rack',
-          label: `Rak ${areaKey}`,
+          label: `Lemari ${areaKey}`,
           rackArea: areaKey,
           x: clampedX,
           y: clampedY,
           w,
           h,
-          boxes: 5,
-          tiers: 5,
+          boxes: rec.boxes,
+          tiers: rec.tiers,
+          boxOrder: 'normal',
         };
         onUpdateLayout(
-          { ...layout, zones: [...layout.zones, newZone] },
-          `Menempatkan Rak ${areaKey} di (${clampedX}, ${clampedY})`,
+          { ...layout, cols: neededCols, rows: neededRows, zones: [...layout.zones, newZone] },
+          `Menempatkan Lemari ${areaKey} (${rec.boxes}K×${rec.tiers}T) di (${clampedX}, ${clampedY})`,
         );
         setSelectedZoneId(newZone.id);
       }
       setPendingPlaceArea(null);
     },
+    [editMode, onUpdateLayout, layout, findOverlappingRack, getRecommendedRackDims],
+  );
+
+  // Flip box numbering order (1→N vs N→1) directly on any rack
+  const handleFlipZoneBoxOrder = useCallback(
+    (z: WarehouseZone) => {
+      if (!editMode || !onUpdateLayout || z.kind !== 'rack') return;
+      const nextOrder: 'normal' | 'reverse' = z.boxOrder === 'reverse' ? 'normal' : 'reverse';
+      onUpdateLayout(
+        {
+          ...layout,
+          zones: layout.zones.map((item) =>
+            item.id === z.id ? { ...item, boxOrder: nextOrder } : item,
+          ),
+        },
+        `Membalik urutan kotak ${z.label} (${nextOrder === 'reverse' ? 'N→1' : '1→N'})`,
+      );
+    },
+    [editMode, onUpdateLayout, layout],
+  );
+
+  // Rotate rack 90 deg (swap w <-> h) without rack overlap
+  const handleRotateZoneOrientation = useCallback(
+    (z: WarehouseZone) => {
+      if (!editMode || !onUpdateLayout || z.kind !== 'rack') return;
+      setZoneError('');
+      const nextW = z.h;
+      const nextH = z.w;
+      const neededCols = Math.max(layout.cols, Math.min(60, z.x + nextW));
+      const neededRows = Math.max(layout.rows, Math.min(40, z.y + nextH));
+      const clampedX = Math.max(0, Math.min(z.x, neededCols - nextW));
+      const clampedY = Math.max(0, Math.min(z.y, neededRows - nextH));
+      const conflict = findOverlappingRack({ x: clampedX, y: clampedY, w: nextW, h: nextH }, z.id);
+      if (conflict) {
+        setZoneError(
+          `Tidak dapat memutar 90° karena bertumpukan dengan ${conflict.label}. Geser ke area lebih luas terlebih dahulu.`,
+        );
+        return;
+      }
+      onUpdateLayout(
+        {
+          ...layout,
+          cols: neededCols,
+          rows: neededRows,
+          zones: layout.zones.map((item) =>
+            item.id === z.id
+              ? { ...item, x: clampedX, y: clampedY, w: nextW, h: nextH }
+              : item,
+          ),
+        },
+        `Memutar orientasi ${z.label} menjadi ${nextW}×${nextH}`,
+      );
+    },
     [editMode, onUpdateLayout, layout, findOverlappingRack],
   );
+
+  // Generator Peta Otomatis: sizes each rack from largest active box/tier in stock data and arranges cleanly without overlaps
+  const handleAutoGenerateMap = useCallback(() => {
+    if (!editMode || !onUpdateLayout) return;
+    setZoneError('');
+
+    const nonRackZones = layout.zones.filter((z) => z.kind !== 'rack');
+    const existingRacksByArea = new Map<string, WarehouseZone>();
+    for (const z of layout.zones) {
+      if (z.kind === 'rack' && z.rackArea) {
+        existingRacksByArea.set(z.rackArea.toUpperCase(), z);
+      }
+    }
+
+    const allAreas = Array.from(
+      new Set<string>([...rackStatsMap.keys(), ...existingRacksByArea.keys()]),
+    ).sort(compareRackAreas);
+
+    if (allAreas.length === 0) {
+      setZoneError('Belum ada data lokasi rak di stok untuk digenerate.');
+      return;
+    }
+
+    const items = allAreas.map((area) => {
+      const existing = existingRacksByArea.get(area);
+      const st = rackStatsMap.get(area);
+      const boxes = Math.max(1, Math.min(20, st?.maxBox || existing?.boxes || 5));
+      const tiers = Math.max(1, Math.min(15, st?.maxTier || existing?.tiers || 5));
+      const keepVertical = !!existing && existing.h > existing.w;
+      const w = keepVertical ? 1 : boxes;
+      const h = keepVertical ? boxes : 1;
+      return {
+        area,
+        existing,
+        boxes,
+        tiers,
+        w,
+        h,
+      };
+    });
+
+    const maxRackW = Math.max(...items.map((it) => it.w));
+    const targetCols = Math.min(60, Math.max(layout.cols, maxRackW + 4, 24));
+    const doorZones = nonRackZones.filter((z) => z.kind === 'door');
+
+    const placedRacks: WarehouseZone[] = [];
+    let curX = 1;
+    let curY = 2;
+    let rowMaxH = 1;
+
+    for (const it of items) {
+      let placed = false;
+      let safety = 0;
+      while (!placed && safety < 200) {
+        safety++;
+        if (curX + it.w > targetCols - 1) {
+          curX = 1;
+          curY += rowMaxH + 1;
+          rowMaxH = 1;
+        }
+        const cand = { x: curX, y: curY, w: it.w, h: it.h };
+        const collidesDoor = doorZones.some((d) => rectsOverlap(cand, d));
+        const collidesRack = placedRacks.some((r) => rectsOverlap(cand, r));
+        if (!collidesDoor && !collidesRack) {
+          placedRacks.push({
+            id: it.existing?.id || `rack-${it.area}-${Date.now()}-${placedRacks.length}`,
+            kind: 'rack',
+            label: it.existing?.label || `Lemari ${it.area}`,
+            rackArea: it.area,
+            x: curX,
+            y: curY,
+            w: it.w,
+            h: it.h,
+            boxes: it.boxes,
+            tiers: it.tiers,
+            boxOrder: it.existing?.boxOrder || 'normal',
+            note: it.existing?.note,
+            color: it.existing?.color,
+          });
+          rowMaxH = Math.max(rowMaxH, it.h);
+          curX += it.w + 1;
+          placed = true;
+        } else {
+          curX += 1;
+        }
+      }
+    }
+
+    const neededRows = Math.min(
+      40,
+      Math.max(
+        layout.rows,
+        ...placedRacks.map((r) => r.y + r.h + 1),
+        ...nonRackZones.map((z) => z.y + z.h),
+      ),
+    );
+
+    onUpdateLayout(
+      {
+        cols: targetCols,
+        rows: neededRows,
+        zones: [...nonRackZones, ...placedRacks],
+      },
+      `Generator Peta Otomatis: ${placedRacks.length} rak disesuaikan dimensi stok aktif`,
+    );
+    window.setTimeout(computeFitZoom, 60);
+  }, [editMode, onUpdateLayout, layout, rackStatsMap, computeFitZoom]);
 
   // Pointer-based drag-and-drop for existing zones on the grid (#7)
   const startZoneDrag = (e: React.PointerEvent<HTMLButtonElement>, z: WarehouseZone) => {
@@ -507,8 +740,9 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     const existing = layout.zones.find(
       (z) => z.kind === 'rack' && (z.rackArea || '').toUpperCase() === activeArea.toUpperCase(),
     );
-    const w = existing ? existing.w : 3;
-    const h = existing ? existing.h : 1;
+    const rec = getRecommendedRackDims(activeArea);
+    const w = existing ? existing.w : rec.w;
+    const h = existing ? existing.h : rec.h;
     const cx = Math.max(0, Math.min(gx, layout.cols - w));
     const cy = Math.max(0, Math.min(gy, layout.rows - h));
     const conflict = findOverlappingRack({ x: cx, y: cy, w, h }, existing?.id ?? null);
@@ -545,10 +779,12 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     e.preventDefault();
     if (!onUpdateLayout) return;
     setZoneError('');
-    const clampedW = Math.max(1, Math.min(zW, layout.cols));
-    const clampedH = Math.max(1, Math.min(zH, layout.rows));
-    const clampedX = Math.max(0, Math.min(zX, layout.cols - clampedW));
-    const clampedY = Math.max(0, Math.min(zY, layout.rows - clampedH));
+    const clampedW = Math.max(1, Math.min(zW, Math.max(layout.cols, zW, 1)));
+    const clampedH = Math.max(1, Math.min(zH, Math.max(layout.rows, zH, 1)));
+    const neededCols = Math.min(60, Math.max(layout.cols, zX + clampedW));
+    const neededRows = Math.min(40, Math.max(layout.rows, zY + clampedH));
+    const clampedX = Math.max(0, Math.min(zX, neededCols - clampedW));
+    const clampedY = Math.max(0, Math.min(zY, neededRows - clampedH));
 
     if (zKind === 'rack') {
       const conflict = findOverlappingRack(
@@ -574,8 +810,9 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       y: clampedY,
       w: clampedW,
       h: clampedH,
-      boxes: zKind === 'rack' ? Math.max(1, Math.min(8, zBoxes)) : undefined,
-      tiers: zKind === 'rack' ? Math.max(1, Math.min(10, zTiers)) : undefined,
+      boxes: zKind === 'rack' ? Math.max(1, Math.min(20, zBoxes)) : undefined,
+      tiers: zKind === 'rack' ? Math.max(1, Math.min(15, zTiers)) : undefined,
+      boxOrder: zKind === 'rack' ? zBoxOrder : undefined,
       note: zNote.trim() || undefined,
     };
 
@@ -584,7 +821,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       : [...layout.zones, newZone];
 
     onUpdateLayout(
-      { ...layout, zones: nextZones },
+      { ...layout, cols: neededCols, rows: neededRows, zones: nextZones },
       selectedZoneId ? `Mengedit zona ${newZone.label}` : `Menambah zona ${newZone.label}`,
     );
     setShowAddZone(false);
@@ -731,6 +968,15 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
 
           {editMode && onUpdateLayout && (
             <>
+              <button
+                type="button"
+                onClick={handleAutoGenerateMap}
+                title="Generate & sesuaikan ukuran semua rak otomatis berdasarkan kotak & tingkat terbesar di data stok (masih dapat diedit manual)"
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-900 transition-colors hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-emerald-900 cursor-pointer"
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>Generator Peta</span>
+              </button>
               <div className="hidden items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 sm:flex">
                 <input
                   type="number"
@@ -876,7 +1122,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                 {stockLocationAreas.length === 0 ? (
                   <p className="py-4 text-center text-[11px] text-slate-400">Belum ada data lokasi.</p>
                 ) : (
-                  stockLocationAreas.map(({ area, count, zone }) => {
+                  stockLocationAreas.map(({ area, count, zone, recBoxes, recTiers }) => {
                     const isPending = pendingPlaceArea === area;
                     const isHighlighted = parsedTarget?.area?.toUpperCase() === area;
                     return (
@@ -917,19 +1163,32 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                           </span>
                         </div>
                         {zone ? (
-                          <CheckCircle2
-                            className={`h-3 w-3 shrink-0 ${
-                              isPending ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'
-                            }`}
-                            aria-label="Sudah di peta"
-                          />
+                          <div className="flex shrink-0 items-center gap-1">
+                            {zone.boxOrder === 'reverse' && (
+                              <span
+                                className={`font-mono text-[8px] font-semibold ${
+                                  isPending ? 'text-blue-100' : 'text-slate-400'
+                                }`}
+                                title="Urutan terbalik (N→1)"
+                              >
+                                N→1
+                              </span>
+                            )}
+                            <CheckCircle2
+                              className={`h-3 w-3 shrink-0 ${
+                                isPending ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'
+                              }`}
+                              aria-label="Sudah di peta"
+                            />
+                          </div>
                         ) : (
                           <span
-                            className={`shrink-0 text-[9px] font-medium ${
+                            className={`shrink-0 font-mono text-[9px] font-medium ${
                               isPending ? 'text-white' : 'text-amber-700 dark:text-amber-400'
                             }`}
+                            title={`Rekomendasi ukuran dari data stok: ${recBoxes} kotak × ${recTiers} tingkat`}
                           >
-                            Belum
+                            +{recBoxes}×{recTiers}
                           </span>
                         )}
                       </button>
@@ -972,11 +1231,14 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                   !!parsedTarget?.area &&
                   z.kind === 'rack' &&
                   areaUpper === parsedTarget.area.toUpperCase();
+                const targetBoxNum = isMatchedPartRack ? parsedTarget?.box ?? null : null;
                 const machineCountHere =
                   z.kind === 'rack' && targetMachineCode && !parsedTarget?.area
                     ? machineRackAreas.get(areaUpper) || 0
                     : 0;
                 const isMatchedRack = isMatchedPartRack || machineCountHere > 0;
+                const isWholeRackLit =
+                  machineCountHere > 0 || (isMatchedPartRack && targetBoxNum === null);
                 const isSelected = z.id === selectedZoneId;
                 const isDragging = dragState?.zoneId === z.id && dragState.moved;
 
@@ -1005,9 +1267,13 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                 } else if (hasHighlight && !isMatchedRack && z.kind === 'rack') {
                   bgClass =
                     'bg-slate-200/80 text-slate-400 border-slate-300 dark:bg-slate-800/70 dark:text-slate-500 dark:border-slate-700';
-                } else if (isMatchedRack) {
+                } else if (isWholeRackLit) {
                   bgClass =
                     'bg-blue-600 text-white border-blue-800 ring-4 ring-blue-500/35 dark:bg-blue-500 dark:border-blue-300';
+                } else if (isMatchedPartRack && targetBoxNum !== null) {
+                  // Rack matches & a specific box is highlighted inside it: highlight outline subtly so the exact box slot stands out vividly
+                  bgClass =
+                    'bg-blue-50 text-blue-950 border-blue-600 ring-2 ring-blue-500/45 dark:bg-slate-900 dark:text-blue-100 dark:border-blue-400';
                 } else if (z.kind === 'room') {
                   bgClass =
                     'bg-slate-200/80 text-slate-800 border-slate-400 dark:bg-slate-800/80 dark:text-slate-200 dark:border-slate-600';
@@ -1021,6 +1287,15 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                   bgClass =
                     'bg-emerald-100 text-emerald-950 border-emerald-500 hover:bg-emerald-200 dark:bg-emerald-950/90 dark:text-emerald-200 dark:border-emerald-600 dark:hover:bg-emerald-900';
                 }
+
+                const rackBoxCount = z.kind === 'rack' ? Math.max(1, z.boxes ?? Math.max(z.w, z.h)) : 0;
+                const isVerticalRack = z.h > z.w;
+                const orderedBoxNums =
+                  z.kind === 'rack'
+                    ? Array.from({ length: rackBoxCount }, (_, idx) =>
+                        z.boxOrder === 'reverse' ? rackBoxCount - idx : idx + 1,
+                      )
+                    : [];
 
                 return (
                   <button
@@ -1044,44 +1319,107 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                       }
                       if (!editMode || !onUpdateLayout) setSelectedZoneId(z.id);
                     }}
-                    title={`${z.label}${z.rackArea ? ` (Area ${z.rackArea})` : ''}${machineCountHere > 0 ? ` · ${machineCountHere} part mesin ${targetMachineCode}` : ''}${editMode ? ' · Seret untuk memindah / Klik untuk edit' : ''}`}
+                    title={`${z.label}${z.rackArea ? ` (Area ${z.rackArea})` : ''}${z.kind === 'rack' && z.boxes ? ` · ${z.boxes}K×${z.tiers || 1}T` : ''}${z.boxOrder === 'reverse' ? ' · Urutan N→1' : ''}${machineCountHere > 0 ? ` · ${machineCountHere} part mesin ${targetMachineCode}` : ''}${editMode ? ' · Seret untuk memindah / Klik untuk edit' : ''}`}
                     style={{
                       left: drawX * cellSize,
                       top: drawY * cellSize,
                       width: z.w * cellSize,
                       height: z.h * cellSize,
                     }}
-                    className={`absolute flex touch-none flex-col items-center justify-center overflow-hidden rounded-sm border px-0.5 text-center leading-tight ${
+                    className={`absolute flex touch-none flex-col overflow-hidden rounded-sm border text-center leading-tight ${
+                      z.kind === 'rack' && orderedBoxNums.length > 0 && !machineCountHere
+                        ? 'items-stretch justify-between p-0'
+                        : 'items-center justify-center px-0.5'
+                    } ${
                       isDragging ? 'cursor-grabbing opacity-90' : editMode ? 'cursor-grab transition-colors duration-100' : 'cursor-pointer transition-all duration-150'
                     } ${zIndexClass} ${bgClass} ${
                       isSelected && !isMatchedRack && !isDragging ? 'ring-2 ring-blue-500' : ''
                     }`}
                   >
-                    <span
-                      className="w-full truncate font-semibold"
-                      style={{ fontSize: `${Math.max(8, Math.min(11, 10 * zoom))}px` }}
-                    >
-                      {z.label}
-                    </span>
-                    {machineCountHere > 0 ? (
-                      <span
-                        className="font-mono font-bold"
-                        style={{ fontSize: `${Math.max(7, Math.min(10, 9 * zoom))}px` }}
-                      >
-                        {machineCountHere} item
-                      </span>
-                    ) : (
-                      z.kind === 'rack' &&
-                      z.boxes &&
-                      z.tiers &&
-                      z.h >= 1 && (
-                        <span
-                          className="opacity-75"
-                          style={{ fontSize: `${Math.max(7, Math.min(10, 8.5 * zoom))}px` }}
+                    {z.kind === 'rack' && orderedBoxNums.length > 0 && !machineCountHere ? (
+                      <>
+                        <div
+                          className={`flex shrink-0 items-center justify-between gap-0.5 px-1 font-semibold leading-none ${
+                            isWholeRackLit
+                              ? 'bg-blue-700/90 text-white'
+                              : isMatchedPartRack
+                                ? 'bg-blue-600/15 text-blue-950 dark:bg-blue-500/20 dark:text-blue-100'
+                                : 'bg-black/[0.06] dark:bg-white/[0.06]'
+                          }`}
+                          style={{
+                            height: `${Math.max(9, Math.min(13, 11 * zoom))}px`,
+                            fontSize: `${Math.max(7, Math.min(10, 8.5 * zoom))}px`,
+                          }}
                         >
-                          {z.boxes}K×{z.tiers}T
+                          <span className="truncate">{z.rackArea || z.label}</span>
+                          {z.tiers && (
+                            <span className="shrink-0 font-mono opacity-75">
+                              {z.tiers}T
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`flex min-h-0 flex-1 ${
+                            isVerticalRack ? 'flex-col divide-y' : 'flex-row divide-x'
+                          } ${
+                            isWholeRackLit
+                              ? 'divide-blue-400/50'
+                              : 'divide-emerald-500/35 dark:divide-emerald-700/60'
+                          }`}
+                        >
+                          {orderedBoxNums.map((boxNum) => {
+                            const isBoxHit = isMatchedPartRack && targetBoxNum === boxNum;
+                            return (
+                              <div
+                                key={boxNum}
+                                className={`flex min-h-0 min-w-0 flex-1 items-center justify-center font-mono font-bold transition-colors ${
+                                  isBoxHit
+                                    ? 'bg-blue-600 text-white ring-2 ring-inset ring-white shadow-inner dark:bg-blue-500'
+                                    : isMatchedPartRack
+                                      ? 'bg-blue-50/80 text-blue-800/75 dark:bg-slate-800/80 dark:text-blue-200/70'
+                                      : isWholeRackLit
+                                        ? 'bg-blue-600 text-white'
+                                        : ''
+                                }`}
+                                style={{
+                                  fontSize: `${Math.max(7, Math.min(11, 9 * zoom))}px`,
+                                }}
+                              >
+                                {boxNum}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <span
+                          className="w-full truncate font-semibold"
+                          style={{ fontSize: `${Math.max(8, Math.min(11, 10 * zoom))}px` }}
+                        >
+                          {z.label}
                         </span>
-                      )
+                        {machineCountHere > 0 ? (
+                          <span
+                            className="font-mono font-bold"
+                            style={{ fontSize: `${Math.max(7, Math.min(10, 9 * zoom))}px` }}
+                          >
+                            {machineCountHere} item
+                          </span>
+                        ) : (
+                          z.kind === 'rack' &&
+                          z.boxes &&
+                          z.tiers &&
+                          z.h >= 1 && (
+                            <span
+                              className="opacity-75"
+                              style={{ fontSize: `${Math.max(7, Math.min(10, 8.5 * zoom))}px` }}
+                            >
+                              {z.boxes}K×{z.tiers}T
+                            </span>
+                          )
+                        )}
+                      </>
                     )}
                   </button>
                 );
@@ -1180,12 +1518,37 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                       {ZONE_KIND_LABELS[activeZone.kind]}
                       {activeZone.rackArea ? ` · Area ${activeZone.rackArea}` : ''}
                       {` · ${activeZone.w}×${activeZone.h}`}
+                      {activeZone.kind === 'rack'
+                        ? activeZone.boxOrder === 'reverse'
+                          ? ' · Kotak N→1'
+                          : ' · Kotak 1→N'
+                        : ''}
                     </p>
                   </div>
                   {editMode && onUpdateLayout && (
-                    <IconBtn size="sm" tooltip="Edit zona ini" onClick={() => openEditZone(activeZone)}>
-                      <Pencil className="h-3.5 w-3.5" />
-                    </IconBtn>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      {activeZone.kind === 'rack' && (
+                        <>
+                          <IconBtn
+                            size="sm"
+                            tooltip={`Balik urutan kotak (${activeZone.boxOrder === 'reverse' ? 'N→1 ke 1→N' : '1→N ke N→1'})`}
+                            onClick={() => handleFlipZoneBoxOrder(activeZone)}
+                          >
+                            <ArrowLeftRight className="h-3.5 w-3.5" />
+                          </IconBtn>
+                          <IconBtn
+                            size="sm"
+                            tooltip="Putar posisi rak 90° (Horizontal ↔ Vertikal)"
+                            onClick={() => handleRotateZoneOrientation(activeZone)}
+                          >
+                            <RotateCw className="h-3.5 w-3.5" />
+                          </IconBtn>
+                        </>
+                      )}
+                      <IconBtn size="sm" tooltip="Edit zona ini" onClick={() => openEditZone(activeZone)}>
+                        <Pencil className="h-3.5 w-3.5" />
+                      </IconBtn>
+                    </div>
                   )}
                 </div>
 
@@ -1198,71 +1561,117 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                 {activeZone.kind === 'rack' && activeZone.boxes && activeZone.tiers && (
                   <div>
                     <div className="mb-1.5 flex items-center justify-between text-[10px] text-slate-600 dark:text-slate-400">
-                      <span className="font-medium">Kotak × Tingkat</span>
-                      {parsedTarget && parsedTarget.area === activeZone.rackArea && (
-                        <span className="font-mono font-semibold text-blue-700 dark:text-blue-300">
-                          {parsedTarget.box ? `K${parsedTarget.box}` : ''}
-                          {parsedTarget.tier ? `-T${parsedTarget.tier}` : ''}
-                        </span>
+                      <span className="font-medium">
+                        Kotak × Tingkat ({activeZone.boxOrder === 'reverse' ? 'N→1' : '1→N'})
+                      </span>
+                      {parsedTarget &&
+                        parsedTarget.area?.toUpperCase() === (activeZone.rackArea || '').toUpperCase() && (
+                          <span className="font-mono font-semibold text-blue-700 dark:text-blue-300">
+                            {parsedTarget.box ? `K${parsedTarget.box}` : ''}
+                            {parsedTarget.tier
+                              ? `-T${parsedTarget.tierLabel || parsedTarget.tier}`
+                              : ''}
+                          </span>
+                        )}
+                    </div>
+                    {parsedTarget &&
+                      parsedTarget.area?.toUpperCase() === (activeZone.rackArea || '').toUpperCase() &&
+                      ((parsedTarget.box && parsedTarget.box > activeZone.boxes) ||
+                        (parsedTarget.tier && parsedTarget.tier > activeZone.tiers)) && (
+                        <p className="mb-1.5 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                          Lokasi ({parsedTarget.box ? `K${parsedTarget.box}` : ''}
+                          {parsedTarget.tier ? ` T${parsedTarget.tier}` : ''}) melebihi dimensi rak ({activeZone.boxes}K×{activeZone.tiers}T). Gunakan Generator Peta atau Edit untuk menyesuaikan.
+                        </p>
                       )}
-                    </div>
-                    <div className="space-y-1">
-                      {Array.from({ length: activeZone.tiers }, (_, tIdx) => {
-                        const tierNum = activeZone.tiers! - tIdx;
-                        return (
-                          <div key={tierNum} className="flex items-center gap-1">
-                            <span className="w-5 shrink-0 text-right font-mono text-[9px] text-slate-400">
-                              T{tierNum}
-                            </span>
-                            <div
-                              className="grid flex-1 gap-1"
-                              style={{
-                                gridTemplateColumns: `repeat(${activeZone.boxes}, minmax(0, 1fr))`,
-                              }}
-                            >
-                              {Array.from({ length: activeZone.boxes! }, (_, bIdx) => {
-                                const boxNum = bIdx + 1;
-                                const isTargetArea =
-                                  parsedTarget?.area?.toUpperCase() ===
-                                  (activeZone.rackArea || '').toUpperCase();
-                                const isExactCell =
-                                  isTargetArea &&
-                                  (parsedTarget?.box === boxNum || parsedTarget?.box === null) &&
-                                  (parsedTarget?.tier === tierNum || parsedTarget?.tier === null);
-                                const cellCode = `${activeZone.rackArea}.${boxNum}-${tierNum}`;
-                                const cellCount = cellCountMap.get(cellCode.toUpperCase()) || 0;
-                                return (
-                                  <button
-                                    key={boxNum}
-                                    type="button"
-                                    onClick={() => onSelectRackCell?.(cellCode)}
-                                    title={`Klik untuk melihat stok di rak ${cellCode} (${cellCount} item)`}
-                                    className={`flex h-7 flex-col items-center justify-center rounded border font-mono text-[9px] leading-none font-medium transition-colors ${
-                                      onSelectRackCell ? 'cursor-pointer' : 'cursor-default'
-                                    } ${
-                                      isExactCell
-                                        ? 'border-blue-700 bg-blue-600 text-white shadow-sm hover:bg-blue-700'
-                                        : cellCount > 0
-                                          ? 'border-emerald-300 bg-emerald-50/70 text-emerald-900 hover:border-blue-400 hover:bg-blue-50 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
-                                          : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
-                                    }`}
-                                  >
-                                    <span>
-                                      {boxNum}-{tierNum}
-                                    </span>
-                                    {cellCount > 0 && (
-                                      <span className={`text-[8px] ${isExactCell ? 'text-blue-100' : 'opacity-75'}`}>
-                                        ({cellCount})
-                                      </span>
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                    {(() => {
+                      const areaStats = activeZone.rackArea
+                        ? rackStatsMap.get(activeZone.rackArea.toUpperCase())
+                        : undefined;
+                      const useLetters = !!areaStats?.usesLetterTiers;
+                      const totalBoxes = activeZone.boxes!;
+                      const totalTiers = activeZone.tiers!;
+                      const orderedBoxes = Array.from({ length: totalBoxes }, (_, bIdx) =>
+                        activeZone.boxOrder === 'reverse' ? totalBoxes - bIdx : bIdx + 1,
+                      );
+                      return (
+                        <div className="space-y-1 overflow-x-auto">
+                          {Array.from({ length: totalTiers }, (_, tIdx) => {
+                            const tierNum = totalTiers - tIdx;
+                            const tierDisp = useLetters
+                              ? String.fromCharCode(64 + tierNum)
+                              : `T${tierNum}`;
+                            return (
+                              <div key={tierNum} className="flex items-center gap-1">
+                                <span
+                                  className="w-5 shrink-0 text-right font-mono text-[9px] font-semibold text-slate-400"
+                                  title={useLetters ? `Tingkat ${tierDisp} (${tierNum})` : `Tingkat ${tierNum}`}
+                                >
+                                  {tierDisp}
+                                </span>
+                                <div
+                                  className="grid flex-1 gap-1"
+                                  style={{
+                                    gridTemplateColumns: `repeat(${totalBoxes}, minmax(28px, 1fr))`,
+                                  }}
+                                >
+                                  {orderedBoxes.map((boxNum) => {
+                                    const isTargetArea =
+                                      parsedTarget?.area?.toUpperCase() ===
+                                      (activeZone.rackArea || '').toUpperCase();
+                                    const isExactCell =
+                                      isTargetArea &&
+                                      (parsedTarget?.box === boxNum || parsedTarget?.box === null) &&
+                                      (parsedTarget?.tier === tierNum || parsedTarget?.tier === null);
+                                    const isSameBoxCol =
+                                      isTargetArea &&
+                                      parsedTarget?.box === boxNum &&
+                                      parsedTarget?.tier !== null &&
+                                      parsedTarget?.tier !== tierNum;
+                                    const lookupKey = `${activeZone.rackArea}.${boxNum}-${tierNum}`;
+                                    const filterLoc = useLetters
+                                      ? `${activeZone.rackArea} - ${tierDisp}.${boxNum}`
+                                      : lookupKey;
+                                    const cellCount = cellCountMap.get(lookupKey.toUpperCase()) || 0;
+                                    return (
+                                      <button
+                                        key={boxNum}
+                                        type="button"
+                                        onClick={() => onSelectRackCell?.(filterLoc)}
+                                        title={`Klik untuk melihat stok di rak ${filterLoc} (${cellCount} item)`}
+                                        className={`flex h-7 flex-col items-center justify-center rounded border font-mono text-[9px] leading-none font-medium transition-colors ${
+                                          onSelectRackCell ? 'cursor-pointer' : 'cursor-default'
+                                        } ${
+                                          isExactCell
+                                            ? 'border-blue-700 bg-blue-600 text-white shadow-sm hover:bg-blue-700'
+                                            : isSameBoxCol
+                                              ? 'border-blue-400 bg-blue-100 text-blue-900 hover:bg-blue-200 dark:border-blue-700 dark:bg-blue-950/60 dark:text-blue-200'
+                                              : cellCount > 0
+                                                ? 'border-emerald-300 bg-emerald-50/70 text-emerald-900 hover:border-blue-400 hover:bg-blue-50 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                                                : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                        }`}
+                                      >
+                                        <span>
+                                          {useLetters ? `${tierDisp}.${boxNum}` : `${boxNum}-${tierNum}`}
+                                        </span>
+                                        {cellCount > 0 && (
+                                          <span
+                                            className={`text-[8px] ${
+                                              isExactCell ? 'text-blue-100' : 'opacity-75'
+                                            }`}
+                                          >
+                                            ({cellCount})
+                                          </span>
+                                        )}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                     {onSelectRackCell && (
                       <p className="mt-1.5 text-[10px] text-slate-500 dark:text-slate-400">
                         Angka dalam kurung = jumlah part. Klik kotak untuk memfilter Stok.
@@ -1318,13 +1727,87 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                     <span className="mb-0.5 block font-medium text-slate-700 dark:text-slate-300">Kode Area</span>
                     <input
                       value={zArea}
-                      onChange={(e) => setZArea(e.target.value)}
-                      placeholder="cth: A / III"
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setZArea(val);
+                        if (!selectedZoneId) {
+                          const key = val.trim().toUpperCase();
+                          const st = rackStatsMap.get(key);
+                          if (st) {
+                            const rec = getRecommendedRackDims(key);
+                            setZBoxes(rec.boxes);
+                            setZTiers(rec.tiers);
+                            setZW(zH > zW ? 1 : rec.w);
+                            setZH(zH > zW ? rec.w : 1);
+                            if (!zLabel.trim() || /^Lemari\s+/i.test(zLabel)) {
+                              setZLabel(`Lemari ${key}`);
+                            }
+                          }
+                        }
+                      }}
+                      placeholder="cth: A / III / VIII"
                       className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </label>
                 )}
               </div>
+
+              {zKind === 'rack' && !selectedZoneId && stockLocationAreas.some((a) => !a.zone) && (
+                <div className="rounded border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950">
+                  <div className="mb-1 text-[10px] font-medium text-slate-600 dark:text-slate-400">
+                    Rak aktif belum ada di peta (klik untuk isi rekomendasi ukuran):
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {stockLocationAreas
+                      .filter((a) => !a.zone)
+                      .map((a) => (
+                        <button
+                          key={a.area}
+                          type="button"
+                          onClick={() => {
+                            setZArea(a.area);
+                            setZLabel(`Lemari ${a.area}`);
+                            setZBoxes(a.recBoxes);
+                            setZTiers(a.recTiers);
+                            setZW(a.recBoxes);
+                            setZH(1);
+                          }}
+                          className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 cursor-pointer"
+                        >
+                          {a.area} ({a.recBoxes}K×{a.recTiers}T)
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {zKind === 'rack' && zArea.trim() && rackStatsMap.has(zArea.trim().toUpperCase()) && (() => {
+                const rec = getRecommendedRackDims(zArea);
+                return (
+                  <div className="flex items-center justify-between gap-2 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+                    <span>
+                      Rekomendasi stok ({rec.count} item): <strong>{rec.boxes} Kotak × {rec.tiers} Tingkat</strong> ({rec.w}×{rec.h})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setZBoxes(rec.boxes);
+                        setZTiers(rec.tiers);
+                        if (zH > zW) {
+                          setZW(1);
+                          setZH(rec.boxes);
+                        } else {
+                          setZW(rec.w);
+                          setZH(1);
+                        }
+                      }}
+                      className="shrink-0 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                    >
+                      Gunakan Rekomendasi
+                    </button>
+                  </div>
+                );
+              })()}
 
               <label className="block">
                 <span className="mb-0.5 block font-medium text-slate-700 dark:text-slate-300">Label / Nama</span>
@@ -1342,7 +1825,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                   <input
                     type="number"
                     min={0}
-                    max={layout.cols - 1}
+                    max={Math.max(layout.cols - 1, zX)}
                     value={zX}
                     onChange={(e) => setZX(Number(e.target.value))}
                     className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
@@ -1353,7 +1836,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                   <input
                     type="number"
                     min={0}
-                    max={layout.rows - 1}
+                    max={Math.max(layout.rows - 1, zY)}
                     value={zY}
                     onChange={(e) => setZY(Number(e.target.value))}
                     className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
@@ -1364,7 +1847,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                   <input
                     type="number"
                     min={1}
-                    max={layout.cols}
+                    max={60}
                     value={zW}
                     onChange={(e) => setZW(Number(e.target.value))}
                     className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
@@ -1375,7 +1858,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                   <input
                     type="number"
                     min={1}
-                    max={layout.rows}
+                    max={40}
                     value={zH}
                     onChange={(e) => setZH(Number(e.target.value))}
                     className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
@@ -1384,29 +1867,52 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
               </div>
 
               {zKind === 'rack' && (
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="block">
-                    <span className="mb-0.5 block text-slate-600 dark:text-slate-400">Jml Kotak (1–8)</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={8}
-                      value={zBoxes}
-                      onChange={(e) => setZBoxes(Number(e.target.value))}
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="mb-0.5 block text-slate-600 dark:text-slate-400">Jml Tingkat (1–10)</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={10}
-                      value={zTiers}
-                      onChange={(e) => setZTiers(Number(e.target.value))}
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
-                    />
-                  </label>
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block">
+                      <span className="mb-0.5 block text-slate-600 dark:text-slate-400">Jml Kotak (1–20)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={zBoxes}
+                        onChange={(e) => setZBoxes(Number(e.target.value))}
+                        className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-0.5 block text-slate-600 dark:text-slate-400">Jml Tingkat (1–15)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={15}
+                        value={zTiers}
+                        onChange={(e) => setZTiers(Number(e.target.value))}
+                        className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setZBoxOrder((prev) => (prev === 'reverse' ? 'normal' : 'reverse'))}
+                      className="inline-flex h-8 items-center justify-center gap-1.5 rounded border border-slate-300 bg-slate-50 px-2 text-[11px] font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      <ArrowLeftRight className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      Urutan: {zBoxOrder === 'reverse' ? 'N → 1 (Kanan/Bawah)' : '1 → N (Kiri/Atas)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setZW(zH);
+                        setZH(zW);
+                      }}
+                      className="inline-flex h-8 items-center justify-center gap-1.5 rounded border border-slate-300 bg-slate-50 px-2 text-[11px] font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      <RotateCw className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      Putar 90° ({zW}×{zH} → {zH}×{zW})
+                    </button>
+                  </div>
                 </div>
               )}
 
