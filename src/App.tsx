@@ -215,6 +215,19 @@ function loadSavedSettings(): AppSettings {
       }
     }
 
+    // One-time v7 migration: updated snap_ring, fastener (head type + interlock, no head dia), pin_key (pin template), hose_tubing (OD only required), and syn_selang (tubing/tube/hose)
+    if (savedVer < 7) {
+      const v7DimIds = new Set(['snap_ring', 'fastener', 'pin_key', 'hose_tubing']);
+      const v7Defaults = new Map(DEFAULT_DIMENSION_TYPES.filter((d) => v7DimIds.has(d.id)).map((d) => [d.id, d]));
+      migratedDimTypes = migratedDimTypes.map((dt) => (v7Defaults.has(dt.id) ? v7Defaults.get(dt.id)! : dt));
+      resolvedSynonyms = resolvedSynonyms.map((syn) => {
+        if (syn.id !== 'syn_selang') return syn;
+        const existing = new Set(syn.terms.map((t) => t.trim().toLowerCase()));
+        ['tubing', 'tube', 'hose'].forEach((t) => existing.add(t));
+        return { ...syn, label: syn.label === 'Selang' ? 'Selang / Tubing' : syn.label, terms: Array.from(existing) };
+      });
+    }
+
     const baseWarehouseLayout =
       parsed.warehouseLayout?.zones?.length &&
       !(

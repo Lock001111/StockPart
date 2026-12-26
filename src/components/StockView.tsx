@@ -237,6 +237,7 @@ export const StockView: React.FC<StockViewProps> = ({
 
   // Restore scroll position once when returning via Back button (#6)
   const didRestoreScrollRef = useRef(false);
+  const prevPageRef = useRef(safePage);
   useEffect(() => {
     if (didRestoreScrollRef.current) return;
     if (initialScrollTop > 0 && scrollWrapRef.current) {
@@ -250,6 +251,17 @@ export const StockView: React.FC<StockViewProps> = ({
     }
     didRestoreScrollRef.current = true;
   }, [initialScrollTop]);
+
+  // Reset scroll to top whenever user changes pagination page
+  useEffect(() => {
+    if (prevPageRef.current !== safePage) {
+      prevPageRef.current = safePage;
+      if (scrollWrapRef.current) {
+        scrollWrapRef.current.scrollTop = 0;
+      }
+      onScrollTopChange?.(0);
+    }
+  }, [safePage, onScrollTopChange]);
 
   // Detect matching Dimension Type for subtle Defined Search annotation
   const detectDimType = useCallback(

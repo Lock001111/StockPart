@@ -46,26 +46,21 @@ export function extractDimensionTuples(text: string): string[] {
   return tuples;
 }
 
-/** Build fast search index string for a spare part */
+/** Build fast search index string for a spare part (excludes saldo & lokasi; kode & machineCode only when enabled) */
 export function buildPartSearchBlob(
   part: SparePart,
   machine: Machine | undefined,
   includeHashtags: boolean,
   includeNotes: boolean,
+  includeCodeAndMachine = true,
 ): string {
-  const pieces = [
-    part.kode,
-    part.machineCode,
+  const pieces: string[] = [
     part.namaBarang,
-    part.satuan,
-    part.saldoRaw,
-    part.lokasi,
-    part.relocationNote || '',
-    part.kategori,
-    machine?.name || '',
     machine?.location || '',
-    machine?.category || '',
   ];
+  if (includeCodeAndMachine) {
+    pieces.push(part.kode, part.machineCode);
+  }
   if (includeHashtags) {
     pieces.push(...part.hashtags, ...(machine?.hashtags || []));
   }
@@ -470,15 +465,26 @@ export function filterAndSortParts(
       }
     }
 
-    // 2. Global search query
+    // 2. Global search query (kode & machineCode only included when query has NO letters and contains digits)
     if (hasGlobalQ) {
-      const rawBlob = buildPartSearchBlob(part, machine, includeHashtags, includeNotes);
+      const hasLetters = /[a-zA-Z]/.test(trimmedQ);
+      const includeCodeAndMachine = !hasLetters && /\d/.test(trimmedQ);
+      const rawBlob = buildPartSearchBlob(
+        part,
+        machine,
+        includeHashtags,
+        includeNotes,
+        includeCodeAndMachine,
+      );
       const canBlob = canonicalizeDimensions(rawBlob);
 
       if (engineMode === 'defined') {
         // STRICT ORDER: dimension tuple positions MUST match identically!
         if (qDimTuples.length > 0) {
-          const dimPieces = [part.namaBarang, part.kode, part.kategori];
+          const dimPieces = [part.namaBarang];
+          if (includeCodeAndMachine) {
+            dimPieces.push(part.kode, part.machineCode);
+          }
           if (includeHashtags) {
             dimPieces.push(...part.hashtags, ...(machine?.hashtags || []));
           }

@@ -354,30 +354,57 @@ function buildPartGroup(
     mesh.receiveShadow = true;
     group.add(mesh);
   } else if (template === 'fastener') {
-    // Hex bolt with threaded-style shank
-    const shankR = Math.max(0.2, Math.min(0.45, (safeId / 2) * (3.0 / Math.max(safeW, safeOd, 20))));
-    const shankL = Math.max(1.4, Math.min(2.8, safeW * (2.6 / Math.max(safeW, 25))));
+    // Hex bolt built coaxially along X-axis so the hex head faces are perpendicular to the thread axis
+    const shankR = Math.max(0.2, Math.min(0.45, (safeId / 2) * (2.6 / Math.max(safeW, safeId * 3, 18))));
+    const shankL = Math.max(1.5, Math.min(2.8, safeW * (2.4 / Math.max(safeW, 25))));
     const headR = shankR * 1.75;
     const headH = shankR * 1.25;
+    const axisY = headR + 0.05;
+    const startX = -(headH + shankL) / 2;
+
     const head = new THREE.Mesh(new THREE.CylinderGeometry(headR, headR, headH, 6), steelMat);
-    head.position.y = headH / 2;
+    head.rotation.z = Math.PI / 2; // Align cylinder/hex axis coaxially with shank (X-axis)
+    head.position.set(startX + headH / 2, axisY, 0);
     head.castShadow = true;
+    head.receiveShadow = true;
     group.add(head);
+
     const shank = new THREE.Mesh(new THREE.CylinderGeometry(shankR, shankR, shankL, 32), chromeMat);
     shank.rotation.z = Math.PI / 2;
-    shank.position.set(shankL / 2 + headR * 0.2, headH / 2, 0);
+    shank.position.set(startX + headH + shankL / 2, axisY, 0);
     shank.castShadow = true;
+    shank.receiveShadow = true;
     group.add(shank);
-    group.rotation.z = Math.PI / 2;
-    group.position.set(headH / 2, 0.1, 0);
-    // Decorative thread rings along end
+
     for (let i = 0; i < 8; i++) {
-      const tRing = new THREE.Mesh(new THREE.TorusGeometry(shankR * 1.02, shankR * 0.06, 8, 24), steelMat);
+      const tRing = new THREE.Mesh(new THREE.TorusGeometry(shankR * 1.02, shankR * 0.055, 8, 24), steelMat);
       tRing.rotation.y = Math.PI / 2;
-      tRing.position.set(headR * 0.2 + shankL * (0.4 + i * 0.072), headH / 2, 0);
+      tRing.position.set(startX + headH + shankL * (0.36 + i * 0.08), axisY, 0);
       group.add(tRing);
     }
-    group.position.set(0, 0.15, 0);
+  } else if (template === 'pin') {
+    // Cylindrical dowel pin with subtle chamfered ends lying horizontally
+    const maxDim = Math.max(safeId, safeW, 10);
+    const pinR = Math.max(0.22, Math.min(0.55, (safeId / 2) * (3.2 / maxDim)));
+    const pinL = Math.max(1.6, Math.min(3.0, safeW * (2.6 / maxDim)));
+    const axisY = pinR + 0.06;
+
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(pinR, pinR, pinL * 0.88, 32), chromeMat);
+    body.rotation.z = Math.PI / 2;
+    body.position.set(0, axisY, 0);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+
+    const capL = new THREE.Mesh(new THREE.CylinderGeometry(pinR * 0.78, pinR, pinL * 0.06, 32), steelMat);
+    capL.rotation.z = Math.PI / 2;
+    capL.position.set(-pinL * 0.47, axisY, 0);
+    group.add(capL);
+
+    const capR = new THREE.Mesh(new THREE.CylinderGeometry(pinR, pinR * 0.78, pinL * 0.06, 32), steelMat);
+    capR.rotation.z = Math.PI / 2;
+    capR.position.set(pinL * 0.47, axisY, 0);
+    group.add(capR);
   } else if (template === 'box_filter') {
     // Rectangular framed box / pleated filter or carbon brush block
     const maxDim = Math.max(safeId, safeOd, safeW, 1);

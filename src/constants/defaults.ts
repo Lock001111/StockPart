@@ -8,7 +8,7 @@ import type {
 } from '../types';
 
 export const SEED_VERSION = 1;
-export const SETTINGS_VERSION = 6;
+export const SETTINGS_VERSION = 7;
 
 export const DEFAULT_COLOR_RULES: ColorRule[] = [
   {
@@ -336,7 +336,7 @@ export const DEFAULT_SEARCH_SYNONYMS: SearchSynonymGroup[] = [
   { id: 'syn_stopkontak', label: 'Stop Kontak', terms: ['stop kontak', 'stopkontak'], enabled: true },
   { id: 'syn_saklar', label: 'Saklar', terms: ['saklar', 'sakelar'], enabled: true },
   { id: 'syn_oli', label: 'Oli', terms: ['oli', 'olie'], enabled: true },
-  { id: 'syn_selang', label: 'Selang', terms: ['selang', 'slang'], enabled: true },
+  { id: 'syn_selang', label: 'Selang / Tubing', terms: ['selang', 'slang', 'tubing', 'tube', 'hose'], enabled: true },
   { id: 'syn_matabor', label: 'Mata Bor', terms: ['mata bor', 'matabor'], enabled: true },
   { id: 'syn_batu_gerinda', label: 'Batu Gerinda', terms: ['batu gerinda', 'batu grenda'], enabled: true },
   { id: 'syn_roda_caster', label: 'Roda Caster', terms: ['roda caster', 'roda coster'], enabled: true },
@@ -570,15 +570,15 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
     keywords: ['snap ring', 'snapring', 'circlip', 'e-ring'],
     params: [
       { key: 'ID', label: 'Diameter Poros / Lubang (d/D)', shortLabel: 'd/D', unit: 'mm', role: 'id', inputType: 'number', required: true },
-      { key: 'OD', label: 'Diameter Luar Cincin (OD)', shortLabel: 'OD', unit: 'mm', role: 'od', inputType: 'number', required: true },
-      { key: 'W', label: 'Tebal (s)', shortLabel: 's', unit: 'mm', role: 'width', inputType: 'number', required: true },
+      { key: 'OD', label: 'Diameter Luar Cincin (OD)', shortLabel: 'OD', unit: 'mm', role: 'od', inputType: 'number', required: false },
+      { key: 'W', label: 'Tebal (s)', shortLabel: 's', unit: 'mm', role: 'width', inputType: 'number', required: false },
       { key: 'TYPE', label: 'Tipe', shortLabel: 'Tipe', unit: '', role: 'spec', inputType: 'select', options: ['S (External DIN 471)', 'H (Internal DIN 472)', 'E (E-Clip DIN 6799)'], required: false },
     ],
-    dimensionOrder: ['ID', 'OD', 'W'],
+    dimensionOrder: ['ID'],
     autoCalcMode: 'none',
     autoParamKey: null,
     sampleValues: { ID: 20, OD: 26, W: 1.2 },
-    notes: 'S = Eksternal (poros, DIN 471), H = Internal (lubang, DIN 472), E = E-Ring (DIN 6799).',
+    notes: 'OD & Tebal opsional. S = Eksternal (poros, DIN 471), H = Internal (lubang, DIN 472), E = E-Ring (DIN 6799).',
   },
   {
     id: 'spring',
@@ -606,26 +606,27 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
     template: 'fastener',
     keywords: ['baut', 'bolt', 'screw', 'mur', 'dinabolt', 'ring plat', 'as drat'],
     params: [
-      { key: 'ID', label: 'Diameter Ulir (M / mm)', shortLabel: 'M', unit: 'mm', role: 'id', inputType: 'number', required: true },
-      { key: 'OD', label: 'Diameter Kepala / Kunci', shortLabel: 'Kepala', unit: 'mm', role: 'od', inputType: 'number', required: true },
-      { key: 'W', label: 'Panjang (L)', shortLabel: 'L', unit: 'mm', role: 'width', inputType: 'number', required: true },
+      { key: 'HEAD_TYPE', label: 'Tipe Kepala Baut', shortLabel: 'Kepala', unit: '', role: 'spec', inputType: 'select', options: ['Hexagon', 'L (Socket Cap)', '+ (Phillips)', '- (Slotted)', 'Verseng (Countersunk)', 'Flange', 'Lainnya'], required: false },
+      { key: 'ID', label: 'Diameter Ulir (M / mm)', shortLabel: 'M', unit: 'mm', role: 'id', inputType: 'number', placeholder: 'cth: 8', required: true },
+      { key: 'KEY_SIZE', label: 'Ukuran Kunci / L', shortLabel: 'Kunci/L', unit: '', role: 'spec', inputType: 'text', placeholder: 'cth: 13 atau L6', required: false },
+      { key: 'W', label: 'Panjang (L)', shortLabel: 'L', unit: 'mm', role: 'width', inputType: 'number', placeholder: 'opsional', required: false },
       { key: 'MAT', label: 'Material', shortLabel: 'Mat.', unit: '', role: 'spec', inputType: 'select', options: ['SS304', 'SS316', 'Baja Hitam', 'Galvanis', 'Kuningan'], required: false },
     ],
-    dimensionOrder: ['ID', 'W'],
+    dimensionOrder: ['ID'],
     autoCalcMode: 'none',
     autoParamKey: null,
-    sampleValues: { ID: 8, OD: 13, W: 30 },
-    notes: 'Contoh baut M8 × 30 mm (kunci 13 / L6 mm).',
+    sampleValues: { ID: 8, W: 30 },
+    notes: 'Diameter Ulir (M) & Ukuran Kunci/L saling terhubung otomatis (standar ISO metrik). Panjang (L) opsional.',
   },
   {
     id: 'pin_key',
     name: 'Pin Tirus / Dowel / Spie',
     category: 'mechanical',
-    template: 'fastener',
+    template: 'pin',
     keywords: ['dowel pin', 'pin tirus', 'taper pin', 'spie', 'parallel key', 'split pin', 'pin belah'],
     params: [
       { key: 'ID', label: 'Diameter / Lebar (D/W)', shortLabel: 'D/W', unit: 'mm', role: 'id', inputType: 'number', required: true },
-      { key: 'OD', label: 'Tinggi / Kepala (H)', shortLabel: 'H', unit: 'mm', role: 'od', inputType: 'number', required: true },
+      { key: 'OD', label: 'Tinggi Spie (H)', shortLabel: 'H', unit: 'mm', role: 'od', inputType: 'number', placeholder: 'opsional utk pin bulat', required: false },
       { key: 'W', label: 'Panjang (L)', shortLabel: 'L', unit: 'mm', role: 'width', inputType: 'number', required: true },
     ],
     dimensionOrder: ['ID', 'W'],
@@ -743,18 +744,18 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
     name: 'Selang / Tubing / Pipa',
     category: 'mechanical',
     template: 'bushing',
-    keywords: ['selang', 'slang', 'hose', 'tubing', 'pipa', 'pu tube', 'ptfe tube'],
+    keywords: ['selang', 'slang', 'hose', 'tubing', 'tube', 'pipa', 'pu tube', 'ptfe tube'],
     params: [
-      { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id', inputType: 'number', required: true },
       { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od', inputType: 'number', required: true },
-      { key: 'W', label: 'Panjang / Tebal (L/T)', shortLabel: 'L/T', unit: 'mm', role: 'width', inputType: 'number', required: true },
+      { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id', inputType: 'number', placeholder: 'opsional', required: false },
+      { key: 'W', label: 'Panjang / Tebal (L/T)', shortLabel: 'L/T', unit: 'mm', role: 'width', inputType: 'number', placeholder: 'opsional', required: false },
       { key: 'MAT', label: 'Material', shortLabel: 'Mat.', unit: '', role: 'spec', inputType: 'select', options: ['PU', 'PTFE', 'Nylon', 'Silicone', 'PVC', 'SS304', 'Karet'], required: false },
     ],
-    dimensionOrder: ['ID', 'OD'],
+    dimensionOrder: ['OD'],
     autoCalcMode: 'none',
     autoParamKey: null,
     sampleValues: { ID: 5.5, OD: 8, W: 100 },
-    notes: 'Contoh selang PU 8×5.5 mm (OD 8, ID 5.5).',
+    notes: 'Cukup isi OD (ID & Tebal/Panjang opsional). Contoh selang PU OD 8 mm (ID 5.5 mm).',
   },
   {
     id: 'clamp',

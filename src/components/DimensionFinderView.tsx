@@ -30,6 +30,8 @@ import {
   autoDetectStandardCode,
   convertInchMm,
   findEquivalentParts,
+  formatBoltKeySize,
+  lookupBoltThreadFromKey,
   type AutoDetectedStandard,
 } from '../lib/partIntelligence';
 import { extractDimensionTuples, filterAndSortParts } from '../lib/searchEngine';
@@ -120,6 +122,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     () =>
       !!activeType &&
       (activeType.category === 'electrical' ||
+        activeType.category === 'custom' ||
         activeType.category === 'other' ||
         activeType.template === 'electrical' ||
         activeType.template === 'generic'),
@@ -189,7 +192,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   // Add Part modal (#11, #5)
   const [showAddPart, setShowAddPart] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newCategory, setNewCategory] = useState<'mechanical' | 'electrical'>('mechanical');
+  const [newCategory, setNewCategory] = useState<'mechanical' | 'electrical' | 'custom'>('mechanical');
   const [newTemplate, setNewTemplate] = useState<DimTemplate>('lip_seal');
   const [newKeywords, setNewKeywords] = useState('');
   const [newAutoMode, setNewAutoMode] = useState<'none' | 'torus'>('none');
@@ -408,20 +411,38 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       return Number.isFinite(n) && n > 0 ? n : null;
     };
 
-    const pId = activeType.params.find((p) => p.role === 'id')?.key || 'ID';
-    const pOd = activeType.params.find((p) => p.role === 'od')?.key || 'OD';
-    const pCs = activeType.params.find((p) => p.role === 'cs')?.key;
-    const pW = activeType.params.find((p) => p.role === 'width')?.key;
+    const pIdDef = activeType.params.find((p) => p.role === 'id');
+    const pOdDef = activeType.params.find((p) => p.role === 'od');
+    const pCsDef = activeType.params.find((p) => p.role === 'cs');
+    const pWDef = activeType.params.find((p) => p.role === 'width');
 
-    let idVal = numOf(pId);
-    let odVal = numOf(pOd);
+    const pId = pIdDef?.key || '';
+    const pOd = pOdDef?.key || '';
+    const pCs = pCsDef?.key;
+    const pW = pWDef?.key;
+
+    const rawId = pId ? numOf(pId) : null;
+    const rawOd = pOd ? numOf(pOd) : null;
+    let idVal = rawId;
+    let odVal = rawOd;
     let csVal = pCs ? numOf(pCs) : null;
     let wVal = pW ? numOf(pW) : null;
     let error = '';
 
+    const isConcentricTemplate =
+      activeType.template === 'torus' ||
+      activeType.template === 'lip_seal' ||
+      activeType.template === 'oil_seal' ||
+      activeType.template === 'rod_seal' ||
+      activeType.template === 'bearing' ||
+      activeType.template === 'bushing' ||
+      activeType.template === 'snap_ring' ||
+      activeType.template === 'disc' ||
+      activeType.template === 'custom';
+
     const autoKey = activeType.autoCalcMode === 'torus' ? activeType.autoParamKey : null;
 
-    if (autoKey && pCs) {
+    if (autoKey && pCs && pId && pOd) {
       // Auto-calculate ONLY the user-selected parameter
       if (autoKey === pOd && idVal !== null && csVal !== null) {
         odVal = Number((idVal + 2 * csVal).toFixed(3));
@@ -437,19 +458,21 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       odVal = odVal ?? Number((idVal + 2 * csVal).toFixed(3));
       wVal = wVal ?? csVal;
     } else {
-      // NO automatic calculation — every field comes directly from user input (falling back to sample for preview only)
-      idVal = idVal ?? activeType.sampleValues[pId] ?? 40;
-      odVal = odVal ?? activeType.sampleValues[pOd] ?? 50;
+      // Validate OD > ID ONLY when BOTH params exist on this part type, it's concentric, and user typed both
+      if (isConcentricTemplate && pIdDef && pOdDef && rawId !== null && rawOd !== null && rawOd <= rawId) {
+        error = 'Diameter Luar (OD) harus lebih besar dari Diameter Dalam (ID).';
+      }
+      idVal = idVal ?? (pId ? activeType.sampleValues[pId] : undefined) ?? 15;
+      odVal = odVal ?? (pOd ? activeType.sampleValues[pOd] : undefined) ?? 30;
       wVal = wVal ?? (pW ? activeType.sampleValues[pW] ?? 25 : 10);
-      if (odVal <= idVal) error = 'Diameter Luar (OD) harus lebih besar dari Diameter Dalam (ID).';
       if (pCs) {
-        csVal = csVal ?? activeType.sampleValues[pCs] ?? Number(((odVal - idVal) / 2).toFixed(3));
+        csVal = csVal ?? activeType.sampleValues[pCs] ?? Math.max(0.5, Number(((odVal - idVal) / 2).toFixed(3)));
       }
     }
 
     activeType.params.forEach((p) => {
-      if (p.key === pId) vals[p.key] = idVal!;
-      else if (p.key === pOd) vals[p.key] = odVal!;
+      if (pId && p.key === pId) vals[p.key] = idVal!;
+      else if (pOd && p.key === pOd) vals[p.key] = odVal!;
       else if (pCs && p.key === pCs) vals[p.key] = csVal ?? 2;
       else if (pW && p.key === pW) vals[p.key] = wVal ?? 10;
       else vals[p.key] = numOf(p.key) ?? activeType.sampleValues[p.key] ?? 0;
@@ -457,7 +480,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
     return {
       id: idVal ?? 15,
-      od: odVal ?? 19,
+      od: odVal ?? 30,
       cs: csVal ?? Math.max(1, (odVal! - idVal!) / 2),
       width: wVal ?? 10,
       values: vals,
@@ -547,51 +570,105 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     return effectiveOrder.map((k) => parsePositive(inputs[k]) ?? 0).join('x');
   }, [areParamsComplete, isElectricalOrGeneric, activeType, filledSpecPairs, autoTargetKey, computed.values, effectiveOrder, inputs]);
 
+  // Build readable part-name + parameter search query (always includes searched part name/alias!)
+  const searchPartLabel = useMemo(() => {
+    if (!activeType) return '';
+    const rawQ = quickQuery.trim();
+    if (rawQ) {
+      const qLower = normalizeDashes(rawQ).toLowerCase();
+      const matchedTerm = getTypeSearchTerms(activeType).find(
+        (t) => t.length >= 2 && (qLower === t || qLower.includes(t)),
+      );
+      if (matchedTerm) return rawQ;
+    }
+    return activeType.name;
+  }, [activeType, quickQuery, searchSynonyms]);
+
   // Search results ONLY appear when all required parameters are complete and valid
   const effectiveMatchQuery = useMemo(() => {
     if (!areParamsComplete || !queryTuple) return '';
+    const baseName = searchPartLabel || activeType?.name || '';
     if (isElectricalOrGeneric && activeType) {
-      return `${activeType.name} ${queryTuple}`.trim();
+      return `${baseName} ${queryTuple}`.trim();
     }
-    return queryTuple.replace(/x/g, ' x ');
-  }, [areParamsComplete, isElectricalOrGeneric, activeType, queryTuple]);
+    if (activeType?.id === 'fastener') {
+      const mVal = parsePositive(inputs.ID);
+      const lenVal = parsePositive(inputs.W);
+      const mat = (inputs.MAT || '').trim();
+      const partsArr = [baseName];
+      if (mVal) partsArr.push(`M${mVal}`);
+      if (lenVal) partsArr.push(String(lenVal));
+      if (mat) partsArr.push(mat);
+      return partsArr.join(' ').trim();
+    }
+    const tupleDisp = queryTuple.includes('x') ? queryTuple.replace(/x/g, ' x ') : queryTuple;
+    return `${baseName} ${tupleDisp}`.trim();
+  }, [areParamsComplete, queryTuple, searchPartLabel, isElectricalOrGeneric, activeType, inputs]);
 
   const liveMatches = useMemo(() => {
-    if (!areParamsComplete || !effectiveMatchQuery) return [];
-    if (isElectricalOrGeneric && activeType) {
-      const kwList = Array.from(
-        new Set([
-          ...activeType.keywords.map((k) => normalizeDashes(k).trim().toLowerCase()).filter((k) => k.length >= 2),
-          normalizeDashes(activeType.name).trim().toLowerCase(),
-        ]),
-      );
-      // Include enabled user synonyms that share any keyword with this type
-      if (searchSynonyms) {
-        for (const grp of searchSynonyms) {
-          if (!grp.enabled) continue;
-          const terms = grp.terms.map((t) => normalizeDashes(t).trim().toLowerCase()).filter((t) => t.length >= 2);
-          if (terms.some((t) => kwList.includes(t))) {
-            terms.forEach((t) => {
-              if (!kwList.includes(t)) kwList.push(t);
-            });
-          }
+    if (!areParamsComplete || !effectiveMatchQuery || !activeType) return [];
+    const kwList = Array.from(
+      new Set([
+        ...activeType.keywords.map((k) => normalizeDashes(k).trim().toLowerCase()).filter((k) => k.length >= 2),
+        normalizeDashes(activeType.name).trim().toLowerCase(),
+        ...(quickQuery.trim().length >= 2 ? [normalizeDashes(quickQuery).trim().toLowerCase()] : []),
+      ]),
+    );
+    // Include enabled user synonyms that share any keyword with this type
+    if (searchSynonyms) {
+      for (const grp of searchSynonyms) {
+        if (!grp.enabled) continue;
+        const terms = grp.terms.map((t) => normalizeDashes(t).trim().toLowerCase()).filter((t) => t.length >= 2);
+        if (terms.some((t) => kwList.includes(t))) {
+          terms.forEach((t) => {
+            if (!kwList.includes(t)) kwList.push(t);
+          });
         }
       }
+    }
+
+    const matchesPartAlias = (p: SparePart) => {
+      const machine = machineMap.get(p.machineCode);
+      const pieces = [p.namaBarang];
+      if (includeHashtags) pieces.push(...p.hashtags, ...(machine?.hashtags || []));
+      if (includeNotes) pieces.push(...p.notes.map((n) => n.text));
+      const blob = normalizeDashes(pieces.join(' ')).toLowerCase();
+      const blobCompact = blob.replace(/[\s\-_]+/g, '');
+      const kwOk = kwList.some(
+        (kw) => blob.includes(kw) || blobCompact.includes(kw.replace(/[\s\-_]+/g, '')),
+      );
+      return { kwOk, blob, blobCompact };
+    };
+
+    // For electrical/custom/generic specs OR single/optional mechanical specs (e.g. bolt, snap ring, tubing)
+    const useSpecFilter =
+      isElectricalOrGeneric ||
+      activeType.id === 'fastener' ||
+      !queryTuple.includes('x');
+
+    if (useSpecFilter) {
       return parts.filter((p) => {
         if (inStockOnly && !(p.saldo !== null && p.saldo > 0)) return false;
-        const machine = machineMap.get(p.machineCode);
-        const pieces = [p.namaBarang, p.kode, p.kategori];
-        if (includeHashtags) pieces.push(...p.hashtags, ...(machine?.hashtags || []));
-        if (includeNotes) pieces.push(...p.notes.map((n) => n.text));
-        const blob = normalizeDashes(pieces.join(' ')).toLowerCase();
-        const blobCompact = blob.replace(/[\s\-_]+/g, '');
-        // Must match the component type keyword (or synonym)
-        const kwOk = kwList.some(
-          (kw) => blob.includes(kw) || blobCompact.includes(kw.replace(/[\s\-_]+/g, '')),
-        );
+        const { kwOk, blob, blobCompact } = matchesPartAlias(p);
         if (!kwOk) return false;
-        // Every filled spec parameter must match inside the enabled fields
+        // Every filled parameter (skip KEY_SIZE/HEAD_TYPE auto-helper when matching free-text inventory if empty)
         return filledSpecPairs.every(({ param, raw }) => {
+          if (activeType.id === 'fastener' && param.key === 'ID') {
+            const mNum = raw.replace(/,/g, '.').trim();
+            const escM = mNum.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            return new RegExp(`(^|[^a-z0-9])m\\s*${escM}(?![0-9.,])`, 'i').test(blob);
+          }
+          if (activeType.id === 'fastener' && param.key === 'HEAD_TYPE') {
+            const ht = raw.toLowerCase();
+            if (ht.includes('hexagon')) return /\bhex/i.test(blob);
+            if (ht.includes('socket')) return /\b(socket|baut\s*l|cap\s*l|\bl\b)/i.test(blob);
+            if (ht.includes('verseng')) return /(verseng|countersunk|cs\b)/i.test(blob);
+            if (ht.includes('flange')) return /flange/i.test(blob);
+            return true;
+          }
+          if (activeType.id === 'fastener' && param.key === 'KEY_SIZE') {
+            return true; // interlock helper for user reference; don't exclude inventory items that omit wrench size
+          }
           const valNorm = normalizeDashes(raw).toLowerCase();
           const valCompact = valNorm.replace(/[\s\-_]+/g, '');
           if ((param.inputType || 'number') === 'number') {
@@ -608,29 +685,34 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       });
     }
 
+    // Mechanical multi-dimension tuple search: MUST match part name/alias AND exact ordered dimension tuple!
+    const tupleOnlyQuery = queryTuple.replace(/x/g, ' x ');
     return filterAndSortParts(
       parts,
       machineMap,
       {
-        query: effectiveMatchQuery,
+        query: tupleOnlyQuery,
         engineMode: 'defined',
         matchMode: 'and',
         inStockOnly,
         includeHashtags,
         includeNotes,
-        activePartTypeId: activeType?.id || dimensionTypes[0]?.id || '',
+        activePartTypeId: activeType.id,
         columnFilters: { ...EMPTY_COLUMN_FILTERS },
       },
       'kode',
       'asc',
       dimensionTypes,
       searchSynonyms,
-    );
+    ).filter((p) => matchesPartAlias(p).kwOk);
   }, [
     areParamsComplete,
     effectiveMatchQuery,
     isElectricalOrGeneric,
     activeType,
+    queryTuple,
+    quickQuery,
+    inputs,
     filledSpecPairs,
     parts,
     machineMap,
@@ -895,8 +977,8 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean),
     );
-    const isElec = newCategory === 'electrical';
-    const params: DimParamDef[] = isElec
+    const isNonCad = newCategory === 'electrical' || newCategory === 'custom';
+    const params: DimParamDef[] = isNonCad
       ? [
           { key: 'SPEC1', label: 'Spesifikasi Utama', shortLabel: 'Utama', unit: '', role: 'spec', inputType: 'text', placeholder: 'cth: 2.2 kW / 16A / NPN', required: true },
           { key: 'BRAND', label: 'Merk', shortLabel: 'Merk', unit: '', role: 'spec', inputType: 'text', placeholder: 'cth: Schneider, Omron', required: false },
@@ -916,13 +998,13 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       id,
       name,
       category: newCategory,
-      template: isElec ? 'electrical' : newTemplate,
+      template: newCategory === 'electrical' ? 'electrical' : newCategory === 'custom' ? 'generic' : newTemplate,
       keywords: kwList,
       params,
-      dimensionOrder: isElec ? [] : newTemplate === 'torus' ? ['CS', 'ID'] : ['ID', 'OD', 'W'],
-      autoCalcMode: isElec ? 'none' : newAutoMode,
-      autoParamKey: !isElec && newAutoMode === 'torus' ? 'OD' : null,
-      sampleValues: isElec ? {} : newTemplate === 'torus' ? { CS: 3, ID: 20, OD: 26 } : { ID: 30, OD: 50, W: 10 },
+      dimensionOrder: isNonCad ? [] : newTemplate === 'torus' ? ['CS', 'ID'] : ['ID', 'OD', 'W'],
+      autoCalcMode: isNonCad ? 'none' : newAutoMode,
+      autoParamKey: !isNonCad && newAutoMode === 'torus' ? 'OD' : null,
+      sampleValues: isNonCad ? {} : newTemplate === 'torus' ? { CS: 3, ID: 20, OD: 26 } : { ID: 30, OD: 50, W: 10 },
     };
     onUpdateDimensionTypes([...dimensionTypes, created]);
     setMatchedTypeId(id);
@@ -1255,7 +1337,37 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   activeType.autoCalcMode === 'torus' &&
                   activeType.autoParamKey === p.key;
                 const inputType = p.inputType || 'number';
-                const isOptional = isElectricalOrGeneric && p.required === false;
+                const isOptional = p.required === false;
+
+                const updateParamWithInterlock = (val: string) => {
+                  setInputs((prev) => {
+                    const next = { ...prev, [p.key]: val };
+                    // ISO metric bolt interlock: thread M ↔ wrench / L key size
+                    if (activeType?.id === 'fastener') {
+                      if (p.key === 'ID') {
+                        const mNum = Number.parseFloat(val.trim().replace(',', '.'));
+                        if (Number.isFinite(mNum) && mNum > 0) {
+                          const keyStr = formatBoltKeySize(mNum, prev.HEAD_TYPE);
+                          if (keyStr) next.KEY_SIZE = keyStr;
+                        } else if (!val.trim()) {
+                          next.KEY_SIZE = '';
+                        }
+                      } else if (p.key === 'KEY_SIZE') {
+                        const mFound = lookupBoltThreadFromKey(val, prev.HEAD_TYPE);
+                        if (mFound !== null) {
+                          next.ID = String(mFound);
+                        }
+                      } else if (p.key === 'HEAD_TYPE') {
+                        const mNum = Number.parseFloat((prev.ID || '').trim().replace(',', '.'));
+                        if (Number.isFinite(mNum) && mNum > 0) {
+                          const keyStr = formatBoltKeySize(mNum, val);
+                          if (keyStr) next.KEY_SIZE = keyStr;
+                        }
+                      }
+                    }
+                    return next;
+                  });
+                };
 
                 return (
                   <label key={p.key} className="block">
@@ -1273,7 +1385,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                       {inputType === 'select' ? (
                         <select
                           value={rawVal}
-                          onChange={(e) => setInputs((prev) => ({ ...prev, [p.key]: e.target.value }))}
+                          onChange={(e) => updateParamWithInterlock(e.target.value)}
                           className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                         >
                           <option value="">-- {isOptional ? 'Semua' : 'Pilih'} --</option>
@@ -1298,7 +1410,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                             readOnly={isAutoTarget}
                             onChange={(e) => {
                               if (isAutoTarget) return;
-                              setInputs((prev) => ({ ...prev, [p.key]: e.target.value }));
+                              updateParamWithInterlock(e.target.value);
                             }}
                             placeholder={isAutoTarget ? 'Otomatis' : p.placeholder || ''}
                             className={`h-8 w-full rounded-md border px-2.5 text-xs focus:border-blue-600 focus:outline-none ${
@@ -1381,23 +1493,23 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                 )}
                 <button
                   type="button"
-                  disabled={!areParamsComplete || !queryTuple}
+                  disabled={!areParamsComplete || !effectiveMatchQuery}
                   onClick={() =>
                     onSearchInStock(
                       activeType?.id || dimensionTypes[0]?.id || '',
-                      isElectricalOrGeneric ? effectiveMatchQuery : queryTuple,
+                      effectiveMatchQuery,
                       {
                         inStockOnly,
                         includeHashtags,
                         includeNotes,
-                        isSmart: isElectricalOrGeneric,
+                        isSmart: true,
                       },
                     )
                   }
                   className="inline-flex h-8 items-center gap-1.5 rounded-md bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
                 >
                   <Search className="h-3.5 w-3.5" />
-                  Cari Stok{queryTuple ? ` (${isElectricalOrGeneric ? queryTuple : queryTuple.replace(/x/g, '×')})` : ''}
+                  Cari Stok{effectiveMatchQuery ? ` (${effectiveMatchQuery})` : ''}
                 </button>
                 {activeType && !isElectricalOrGeneric && (
                   <>
@@ -1527,7 +1639,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                         inStockOnly,
                         includeHashtags,
                         includeNotes,
-                        isSmart: isElectricalOrGeneric,
+                        isSmart: true,
                       },
                     )
                   }
@@ -1862,22 +1974,143 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                     </g>
                   </>
                 ) : activeType.template === 'fastener' ? (
-                  <>
-                    <g transform="translate(180, 110)">
-                      <rect x="-105" y="-34" width="38" height="68" rx="4" fill="#94A3B8" fillOpacity="0.45" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
-                      <rect x="-67" y="-18" width="165" height="36" rx="2" fill="#2563EB" fillOpacity="0.2" stroke="#2563EB" strokeWidth="2" />
-                      {Array.from({ length: 10 }).map((_, i) => (
-                        <line key={i} x1={2 + i * 9} y1="-18" x2={-2 + i * 9} y2="18" stroke="#1D4ED8" strokeWidth="1.2" />
-                      ))}
-                      <line x1="-67" y1="-44" x2="98" y2="-44" stroke="#1D4ED8" strokeWidth="1.2" />
-                      <text x="15" y="-52" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
-                        Panjang (L) {computed.width} mm
-                      </text>
-                      <text x="15" y="42" textAnchor="middle" className="fill-slate-700 dark:fill-slate-300 font-mono text-[10px] font-semibold">
-                        Ulir/Ø {computed.id} mm · Kepala/Kunci {computed.od} mm
-                      </text>
-                    </g>
-                  </>
+                  (() => {
+                    const headType = (inputs.HEAD_TYPE || 'Hexagon').toLowerCase();
+                    const isSocket = headType.includes('socket') || headType.startsWith('l ');
+                    const isCs = headType.includes('verseng');
+                    const isPhillips = headType.includes('phillips') || headType.includes('+');
+                    const isSlotted = headType.includes('slotted') || headType.includes('-');
+                    const isFlange = headType.includes('flange');
+                    const keyLabel = (inputs.KEY_SIZE || formatBoltKeySize(computed.id, inputs.HEAD_TYPE) || '').trim();
+                    const lenEntered = parsePositive(inputs.W);
+                    return (
+                      <>
+                        {/* Side View: head axis strictly perpendicular to flat wrench faces, coaxial with threaded shank */}
+                        <g transform="translate(135, 108)">
+                          <line x1="-102" y1="0" x2="108" y2="0" stroke="#64748B" strokeWidth="0.9" strokeDasharray="5,4" />
+                          {isCs ? (
+                            <polygon points="-85,-32 -52,-15 -52,15 -85,32" fill="#94A3B8" fillOpacity="0.45" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                          ) : isSocket ? (
+                            <>
+                              <rect x="-86" y="-26" width="34" height="52" rx="3" fill="#94A3B8" fillOpacity="0.45" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                              <rect x="-86" y="-11" width="16" height="22" fill="none" stroke="#1D4ED8" strokeWidth="1.2" strokeDasharray="3,2" />
+                            </>
+                          ) : isFlange ? (
+                            <>
+                              <rect x="-84" y="-26" width="24" height="52" rx="2" fill="#94A3B8" fillOpacity="0.45" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                              <line x1="-84" y1="-13" x2="-60" y2="-13" stroke="#334155" strokeWidth="1.3" className="dark:stroke-slate-300" />
+                              <line x1="-84" y1="13" x2="-60" y2="13" stroke="#334155" strokeWidth="1.3" className="dark:stroke-slate-300" />
+                              <rect x="-60" y="-36" width="8" height="72" rx="2" fill="#94A3B8" fillOpacity="0.55" stroke="#334155" strokeWidth="1.8" className="dark:stroke-slate-300" />
+                            </>
+                          ) : isPhillips || isSlotted ? (
+                            <path d="M -52,-26 L -70,-26 A 26,26 0 0,0 -70,26 L -52,26 Z" fill="#94A3B8" fillOpacity="0.45" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                          ) : (
+                            /* Standard Hex Head side view showing 3 flat facets perpendicular to shank axis */
+                            <>
+                              <rect x="-84" y="-32" width="32" height="64" rx="2" fill="#94A3B8" fillOpacity="0.45" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                              <line x1="-84" y1="-16" x2="-52" y2="-16" stroke="#334155" strokeWidth="1.4" className="dark:stroke-slate-300" />
+                              <line x1="-84" y1="16" x2="-52" y2="16" stroke="#334155" strokeWidth="1.4" className="dark:stroke-slate-300" />
+                            </>
+                          )}
+                          {/* Threaded shank coaxial with head */}
+                          <rect x="-52" y="-15" width="146" height="30" rx="2" fill="#2563EB" fillOpacity="0.2" stroke="#2563EB" strokeWidth="2" />
+                          {Array.from({ length: 11 }).map((_, i) => (
+                            <line key={i} x1={-6 + i * 9} y1="-15" x2={-10 + i * 9} y2="15" stroke="#1D4ED8" strokeWidth="1.2" />
+                          ))}
+                          <line x1="-52" y1="-44" x2="94" y2="-44" stroke="#1D4ED8" strokeWidth="1.2" />
+                          <text x="21" y="-51" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                            {lenEntered ? `Panjang (L) ${lenEntered} mm` : 'Panjang (L) Opsional'}
+                          </text>
+                          <text x="12" y="54" textAnchor="middle" className="fill-slate-700 dark:fill-slate-300 font-mono text-[10px] font-semibold">
+                            Ulir M{computed.id}{keyLabel ? ` · Kunci/L: ${keyLabel}` : ''}
+                          </text>
+                        </g>
+
+                        {/* Front/End Axial View looking straight along the bolt axis */}
+                        <g transform="translate(310, 108)">
+                          <text x="0" y="-52" textAnchor="middle" className="fill-slate-500 font-sans text-[9px]">
+                            Tampak Kepala
+                          </text>
+                          {isSocket ? (
+                            <>
+                              <circle r="32" fill="#94A3B8" fillOpacity="0.4" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                              <polygon points="16,0 8,13.9 -8,13.9 -16,0 -8,-13.9 8,-13.9" fill={isDark ? '#020617' : '#F8FAFC'} stroke="#1D4ED8" strokeWidth="2" />
+                            </>
+                          ) : isCs ? (
+                            <>
+                              <circle r="32" fill="#94A3B8" fillOpacity="0.4" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                              <polygon points="14,0 7,12.1 -7,12.1 -14,0 -7,-12.1 7,-12.1" fill={isDark ? '#020617' : '#F8FAFC'} stroke="#1D4ED8" strokeWidth="1.8" />
+                            </>
+                          ) : isPhillips ? (
+                            <>
+                              <circle r="32" fill="#94A3B8" fillOpacity="0.4" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                              <path d="M -5,-18 L 5,-18 L 5,-5 L 18,-5 L 18,5 L 5,5 L 5,18 L -5,18 L -5,5 L -18,5 L -18,-5 L -5,-5 Z" fill={isDark ? '#020617' : '#F8FAFC'} stroke="#1D4ED8" strokeWidth="1.6" />
+                            </>
+                          ) : isSlotted ? (
+                            <>
+                              <circle r="32" fill="#94A3B8" fillOpacity="0.4" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                              <rect x="-26" y="-4" width="52" height="8" fill={isDark ? '#020617' : '#F8FAFC'} stroke="#1D4ED8" strokeWidth="1.5" />
+                            </>
+                          ) : (
+                            <>
+                              {isFlange && (
+                                <circle r="38" fill="#94A3B8" fillOpacity="0.22" stroke="#64748B" strokeWidth="1.2" />
+                              )}
+                              <polygon points="32,0 16,27.7 -16,27.7 -32,0 -16,-27.7 16,-27.7" fill="#94A3B8" fillOpacity="0.45" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                              <circle r="14" fill="none" stroke="#2563EB" strokeWidth="1.3" strokeDasharray="3,2" />
+                            </>
+                          )}
+                          {keyLabel && (
+                            <text x="0" y="54" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[9px] font-semibold">
+                              {keyLabel}
+                            </text>
+                          )}
+                        </g>
+                      </>
+                    );
+                  })()
+                ) : activeType.template === 'pin' ? (
+                  (() => {
+                    const hasHeight = parsePositive(inputs.OD) !== null;
+                    return (
+                      <>
+                        {/* Side view: cylindrical dowel/taper pin OR rectangular parallel key (spie) */}
+                        <g transform="translate(135, 108)">
+                          <line x1="-100" y1="0" x2="100" y2="0" stroke="#64748B" strokeWidth="0.9" strokeDasharray="5,4" />
+                          {hasHeight ? (
+                            <rect x="-82" y="-22" width="164" height="44" rx="16" fill="#2563EB" fillOpacity="0.2" stroke="#2563EB" strokeWidth="2" />
+                          ) : (
+                            <>
+                              <path d="M -78,-18 L 78,-18 L 86,-11 L 86,11 L 78,18 L -78,18 L -86,11 L -86,-11 Z" fill="#94A3B8" fillOpacity="0.38" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                              <line x1="-78" y1="-18" x2="-78" y2="18" stroke="#334155" strokeWidth="1.2" className="dark:stroke-slate-300" />
+                              <line x1="78" y1="-18" x2="78" y2="18" stroke="#334155" strokeWidth="1.2" className="dark:stroke-slate-300" />
+                            </>
+                          )}
+                          <line x1="-86" y1="-36" x2="86" y2="-36" stroke="#1D4ED8" strokeWidth="1.2" />
+                          <text x="0" y="-44" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                            Panjang (L) {computed.width} mm
+                          </text>
+                          <text x="0" y="44" textAnchor="middle" className="fill-slate-700 dark:fill-slate-300 font-mono text-[10px] font-semibold">
+                            {hasHeight ? `Spie: L ${computed.id} × T ${computed.od} mm` : `Dowel Pin: Ø ${computed.id} mm`}
+                          </text>
+                        </g>
+                        {/* Cross-section end view */}
+                        <g transform="translate(306, 108)">
+                          <text x="0" y="-50" textAnchor="middle" className="fill-slate-500 font-sans text-[9px]">
+                            Penampang
+                          </text>
+                          {hasHeight ? (
+                            <rect x="-24" y="-20" width="48" height="40" rx="2" fill="#2563EB" fillOpacity="0.22" stroke="#2563EB" strokeWidth="2" />
+                          ) : (
+                            <circle r="24" fill="#94A3B8" fillOpacity="0.4" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                          )}
+                          <text x="0" y="44" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[9px] font-semibold">
+                            {hasHeight ? `${computed.id}×${computed.od}` : `Ø ${computed.id}`}
+                          </text>
+                        </g>
+                      </>
+                    );
+                  })()
                 ) : activeType.template === 'box_filter' ? (
                   <>
                     <g transform="translate(120, 110)">
@@ -2096,8 +2329,22 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                     ? `Cari online, mis. ${activeType.name} ${queryTuple.replace(/x/g, 'x')} mm`
                     : 'Cari referensi online (cth: O-ring ISO 3601, lip seal, 6204 bearing)'
                 }
-                className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-7 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
               />
+              {(onlineQuery || onlineResults.length > 0 || onlineError) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnlineQuery('');
+                    setOnlineResults([]);
+                    setOnlineError('');
+                  }}
+                  title="Reset pencarian online"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -2367,10 +2614,13 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                 <select
                   value={newCategory}
                   onChange={(e) => {
-                    const cat = e.target.value as 'mechanical' | 'electrical';
+                    const cat = e.target.value as 'mechanical' | 'electrical' | 'custom';
                     setNewCategory(cat);
                     if (cat === 'electrical') {
                       setNewTemplate('electrical');
+                      setNewAutoMode('none');
+                    } else if (cat === 'custom') {
+                      setNewTemplate('generic');
                       setNewAutoMode('none');
                     } else {
                       setNewTemplate('lip_seal');
@@ -2378,8 +2628,9 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   }}
                   className="h-9 w-full rounded border border-slate-300 bg-white px-2.5 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 >
-                  <option value="mechanical">Mekanis (Skematik 2D/3D mm)</option>
-                  <option value="electrical">Elektrik / Umum (Parameter Spesifikasi)</option>
+                  <option value="mechanical">Mekanik (Skematik 2D/3D mm)</option>
+                  <option value="electrical">Elektrik (Parameter Spesifikasi)</option>
+                  <option value="custom">Kustom / Umum (Parameter Spesifikasi)</option>
                 </select>
               </label>
               {newCategory === 'mechanical' && (
@@ -2402,7 +2653,8 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                     <option value="belt">V-Belt / Timing Belt</option>
                     <option value="snap_ring">Snap Ring / Circlip</option>
                     <option value="spring">Spring / Pegas</option>
-                    <option value="fastener">Baut / Pin</option>
+                    <option value="fastener">Baut (Hexagon / L / + / - / Verseng)</option>
+                    <option value="pin">Pin Dowel / Tirus / Spie</option>
                     <option value="box_filter">Filter Kotak / Carbon Brush</option>
                     <option value="heater">Heater Cartridge</option>
                     <option value="disc">Batu Gerinda / Disc</option>

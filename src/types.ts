@@ -108,6 +108,7 @@ export type DimTemplate =
   | 'snap_ring'
   | 'spring'
   | 'fastener'
+  | 'pin'
   | 'box_filter'
   | 'heater'
   | 'disc'
@@ -144,8 +145,8 @@ export interface SearchSynonymGroup {
 export interface PartDimensionType {
   id: string;
   name: string;
-  /** Component family category so electrical/generic parts use spec cards instead of 2D/3D ring schematics */
-  category?: 'mechanical' | 'electrical' | 'other';
+  /** Component family category so electrical/custom parts are cleanly separated from mechanical schematics */
+  category?: 'mechanical' | 'electrical' | 'custom' | 'other';
   template: DimTemplate;
   keywords: string[];
   params: DimParamDef[];

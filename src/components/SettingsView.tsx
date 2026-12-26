@@ -226,6 +226,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<SettingTab>(requestedTab || 'dimensions');
   const [expandedDimId, setExpandedDimId] = useState<string | null>(null);
+  const [synSearch, setSynSearch] = useState('');
+  const [synStatusFilter, setSynStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
+  const [synGroupFilter, setSynGroupFilter] = useState<string>('all');
+  const [collapsedSynGroups, setCollapsedSynGroups] = useState<Record<string, boolean>>({});
+  const [dimSearch, setDimSearch] = useState('');
+  const [dimCatFilter, setDimCatFilter] = useState<'all' | 'mechanical' | 'electrical' | 'custom'>('all');
+  const [collapsedDimGroups, setCollapsedDimGroups] = useState<Record<string, boolean>>({});
   const [showColorNotice, setShowColorNotice] = useState(false);
 
   // Format Kode & Lokasi state
@@ -268,6 +275,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [logPage, setLogPage] = useState(1);
   const [logPageSize, setLogPageSize] = useState<number>(settings.defaultPageSize || 25);
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
+  const mainScrollRef = useRef<HTMLDivElement | null>(null);
+  const logScrollRef = useRef<HTMLDivElement | null>(null);
+  const prevLogPageRef = useRef(logPage);
+  const prevFormatPageRef = useRef(formatPage);
+
+  useEffect(() => {
+    if (prevLogPageRef.current !== logPage) {
+      prevLogPageRef.current = logPage;
+      if (logScrollRef.current) logScrollRef.current.scrollTop = 0;
+      if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
+    }
+  }, [logPage]);
+
+  useEffect(() => {
+    if (prevFormatPageRef.current !== formatPage) {
+      prevFormatPageRef.current = formatPage;
+      if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
+    }
+  }, [formatPage]);
 
   useEffect(() => {
     if (requestedTab) {
@@ -623,7 +649,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newColorHex, setNewColorHex] = useState('#0D9488');
   const [hexDraftByRule, setHexDraftByRule] = useState<Record<string, string>>({});
   const [newTypeName, setNewTypeName] = useState('');
-  const [newTypeCategory, setNewTypeCategory] = useState<'mechanical' | 'electrical'>('mechanical');
+  const [newTypeCategory, setNewTypeCategory] = useState<'mechanical' | 'electrical' | 'custom'>('mechanical');
   const [newTypeTemplate, setNewTypeTemplate] = useState<DimTemplate>('lip_seal');
   const [newTypeKeywords, setNewTypeKeywords] = useState('');
   const [newSynLabel, setNewSynLabel] = useState('');
@@ -908,14 +934,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean),
     );
-    const isElec = newTypeCategory === 'electrical';
+    const isNonCad = newTypeCategory === 'electrical' || newTypeCategory === 'custom';
     const newType: PartDimensionType = {
       id,
       name,
       category: newTypeCategory,
-      template: isElec ? 'electrical' : newTypeTemplate,
+      template: newTypeCategory === 'electrical' ? 'electrical' : newTypeCategory === 'custom' ? 'generic' : newTypeTemplate,
       keywords: kwList,
-      params: isElec
+      params: isNonCad
         ? [
             { key: 'SPEC1', label: 'Spesifikasi Utama', shortLabel: 'Utama', unit: '', role: 'spec', inputType: 'text', placeholder: 'cth: 2.2 kW / 16A / NPN', required: true },
             { key: 'BRAND', label: 'Merk', shortLabel: 'Merk', unit: '', role: 'spec', inputType: 'text', placeholder: 'cth: Schneider, Omron', required: false },
@@ -931,10 +957,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od', inputType: 'number', required: true },
               { key: 'W', label: 'Tebal / Lebar (T)', shortLabel: 'T', unit: 'mm', role: 'width', inputType: 'number', required: true },
             ],
-      dimensionOrder: isElec ? [] : newTypeTemplate === 'torus' ? ['CS', 'ID'] : ['ID', 'OD', 'W'],
-      autoCalcMode: isElec ? 'none' : newTypeTemplate === 'torus' ? 'torus' : 'none',
-      autoParamKey: !isElec && newTypeTemplate === 'torus' ? 'OD' : null,
-      sampleValues: isElec ? {} : newTypeTemplate === 'torus' ? { CS: 3, ID: 20, OD: 26 } : { ID: 30, OD: 50, W: 10 },
+      dimensionOrder: isNonCad ? [] : newTypeTemplate === 'torus' ? ['CS', 'ID'] : ['ID', 'OD', 'W'],
+      autoCalcMode: isNonCad ? 'none' : newTypeTemplate === 'torus' ? 'torus' : 'none',
+      autoParamKey: !isNonCad && newTypeTemplate === 'torus' ? 'OD' : null,
+      sampleValues: isNonCad ? {} : newTypeTemplate === 'torus' ? { CS: 3, ID: 20, OD: 26 } : { ID: 30, OD: 50, W: 10 },
     };
     onUpdateSettings({ dimensionTypes: [...settings.dimensionTypes, newType] });
     setNewTypeName('');
@@ -1088,7 +1114,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </aside>
 
       {/* Main Content Area — fills remaining viewport width cleanly */}
-      <div className="min-h-0 flex-1 overflow-y-auto pb-20 md:pb-4">
+      <div ref={mainScrollRef} className="min-h-0 flex-1 overflow-y-auto pb-20 md:pb-4">
         <div className="space-y-4">
           {/* TAB 1: TAMPILAN & PWA */}
           {activeTab === 'appearance' && (
@@ -1433,76 +1459,195 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   Aktifkan grup kata agar mencari <strong>1 kata</strong> (mis. <code className="font-mono">oring</code>) ikut menampilkan kata yang disamakan (mis. <code className="font-mono">o-ring</code>, <code className="font-mono">o ring</code>) baik pada mode <strong>OR</strong> maupun <strong>AND</strong>.
                 </p>
 
-                <div className="mt-3 space-y-2">
-                  {searchSynonyms.length === 0 ? (
-                    <p className="py-2 text-[11px] italic text-slate-500 dark:text-slate-400">
-                      Belum ada daftar penyamaan nama. Tambahkan di bawah ini.
-                    </p>
-                  ) : (
-                    searchSynonyms.map((grp) => (
-                      <div
-                        key={grp.id}
-                        className={`flex flex-wrap items-center gap-2 rounded-md border p-2.5 transition-colors ${
-                          grp.enabled
-                            ? 'border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-950/60'
-                            : 'border-slate-200/70 bg-slate-100/60 opacity-70 dark:border-slate-800/60 dark:bg-slate-900/40'
-                        }`}
-                      >
-                        <label
-                          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5"
-                          title={grp.enabled ? 'Aktif — klik untuk nonaktifkan' : 'Nonaktif — klik untuk aktifkan'}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={grp.enabled}
-                            onChange={(e) => updateSynonymGroup(grp.id, { enabled: e.target.checked })}
-                            className="h-4 w-4 accent-blue-600"
-                          />
-                        </label>
-                        <input
-                          type="text"
-                          value={grp.label || ''}
-                          onChange={(e) => updateSynonymGroup(grp.id, { label: e.target.value })}
-                          placeholder="Label"
-                          className="h-8 w-32 shrink-0 rounded border border-slate-300 bg-white px-2 font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                        />
-                        <input
-                          type="text"
-                          value={synTermsDraftById[grp.id] ?? grp.terms.join(', ')}
-                          onChange={(e) => {
-                            const rawVal = e.target.value;
-                            setSynTermsDraftById((prev) => ({ ...prev, [grp.id]: rawVal }));
-                            const nextTerms = Array.from(
-                              new Set(
-                                rawVal
-                                  .split(',')
-                                  .map((t) => t.trim().toLowerCase())
-                                  .filter((t) => t.length >= 2),
-                              ),
+                <div className="mt-3 space-y-2.5">
+                  {(() => {
+                    const SYN_GROUPS: { key: string; label: string }[] = [
+                      { key: 'seal_bearing', label: 'Seal & Bearing' },
+                      { key: 'mech', label: 'Mekanik & Transmisi' },
+                      { key: 'piping', label: 'Piping, Selang & Valve' },
+                      { key: 'electric', label: 'Elektrik & Sensor' },
+                      { key: 'custom', label: 'Kustom / Lainnya' },
+                    ];
+                    const classifySyn = (g: SearchSynonymGroup): string => {
+                      const hay = `${g.id} ${g.label || ''} ${g.terms.join(' ')}`.toLowerCase();
+                      if (/(oring|o-ring|lip seal|oil seal|mech.*seal|bearing|laher|pillow block|snap ring|circlip)/.test(hay)) return 'seal_bearing';
+                      if (/(contactor|kontaktor|overload|relay|inverter|vfd|mcb|fuse|sekring|capacitor|kapasitor|trafo|thermo|proximity|encoder|potensio|steker|stop ?kontak|saklar|accu|aki|baterai|battery)/.test(hay)) return 'electric';
+                      if (/(flange|flendes|elbow|ferrule|nipple|neple|water ?mur|solenoid|steam ?trap|tusson|klem|clamp|selang|slang|tubing|tube|hose|oli|olie)/.test(hay)) return 'piping';
+                      if (/(belt|spring|pegas|carbon brush|brostel|spie|parallel key|baut|bolt|kopling|coupling|mata bor|gerinda|caster|pressure gauge)/.test(hay)) return 'mech';
+                      return 'custom';
+                    };
+                    const qSyn = synSearch.trim().toLowerCase();
+                    const filteredSyns = searchSynonyms.filter((grp) => {
+                      if (synStatusFilter === 'enabled' && !grp.enabled) return false;
+                      if (synStatusFilter === 'disabled' && grp.enabled) return false;
+                      const gk = classifySyn(grp);
+                      if (synGroupFilter !== 'all' && gk !== synGroupFilter) return false;
+                      if (qSyn) {
+                        const hay = `${grp.label || ''} ${grp.terms.join(' ')}`.toLowerCase();
+                        if (!hay.includes(qSyn)) return false;
+                      }
+                      return true;
+                    });
+                    const allCollapsed = SYN_GROUPS.every((g) => !!collapsedSynGroups[g.key]);
+
+                    return (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50/70 p-2 dark:border-slate-800 dark:bg-slate-950/50">
+                          <div className="relative min-w-[180px] flex-1">
+                            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                            <input
+                              type="text"
+                              value={synSearch}
+                              onChange={(e) => setSynSearch(e.target.value)}
+                              placeholder="Cari grup / kata sinonim..."
+                              className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-7 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                            />
+                            {synSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setSynSearch('')}
+                                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          <select
+                            value={synGroupFilter}
+                            onChange={(e) => setSynGroupFilter(e.target.value)}
+                            className="h-8 rounded border border-slate-300 bg-white px-2 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                          >
+                            <option value="all">Semua Grup</option>
+                            {SYN_GROUPS.map((g) => (
+                              <option key={g.key} value={g.key}>{g.label}</option>
+                            ))}
+                          </select>
+                          <select
+                            value={synStatusFilter}
+                            onChange={(e) => setSynStatusFilter(e.target.value as 'all' | 'enabled' | 'disabled')}
+                            className="h-8 rounded border border-slate-300 bg-white px-2 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                          >
+                            <option value="all">Semua Status</option>
+                            <option value="enabled">Aktif</option>
+                            <option value="disabled">Nonaktif</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next: Record<string, boolean> = {};
+                              SYN_GROUPS.forEach((g) => {
+                                next[g.key] = !allCollapsed;
+                              });
+                              setCollapsedSynGroups(next);
+                            }}
+                            className="h-8 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                          >
+                            {allCollapsed ? 'Buka Semua' : 'Tutup Semua'}
+                          </button>
+                        </div>
+
+                        {filteredSyns.length === 0 ? (
+                          <p className="py-2 text-[11px] italic text-slate-500 dark:text-slate-400">
+                            {searchSynonyms.length === 0
+                              ? 'Belum ada daftar penyamaan nama. Tambahkan di bawah ini.'
+                              : 'Tidak ada sinonim yang cocok dengan filter/pencarian.'}
+                          </p>
+                        ) : (
+                          SYN_GROUPS.map((sg) => {
+                            const items = filteredSyns.filter((grp) => classifySyn(grp) === sg.key);
+                            if (items.length === 0) return null;
+                            const isCol = !qSyn && !!collapsedSynGroups[sg.key];
+                            return (
+                              <div key={sg.key} className="overflow-hidden rounded-md border border-slate-200 dark:border-slate-800">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCollapsedSynGroups((prev) => ({ ...prev, [sg.key]: !prev[sg.key] }))
+                                  }
+                                  className="flex w-full items-center justify-between bg-slate-100/80 px-3 py-1.5 text-left text-[11px] font-semibold text-slate-800 hover:bg-slate-200/70 dark:bg-slate-800/70 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                                >
+                                  <span className="inline-flex items-center gap-1.5">
+                                    {isCol ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                                    {sg.label}
+                                  </span>
+                                  <span className="font-mono text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                    {items.length} grup
+                                  </span>
+                                </button>
+                                {!isCol && (
+                                  <div className="space-y-1.5 bg-white p-2 dark:bg-slate-900">
+                                    {items.map((grp) => (
+                                      <div
+                                        key={grp.id}
+                                        className={`flex flex-wrap items-center gap-2 rounded-md border p-2 transition-colors ${
+                                          grp.enabled
+                                            ? 'border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-950/60'
+                                            : 'border-slate-200/70 bg-slate-100/60 opacity-70 dark:border-slate-800/60 dark:bg-slate-900/40'
+                                        }`}
+                                      >
+                                        <label
+                                          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5"
+                                          title={grp.enabled ? 'Aktif — klik untuk nonaktifkan' : 'Nonaktif — klik untuk aktifkan'}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            checked={grp.enabled}
+                                            onChange={(e) => updateSynonymGroup(grp.id, { enabled: e.target.checked })}
+                                            className="h-4 w-4 accent-blue-600"
+                                          />
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={grp.label || ''}
+                                          onChange={(e) => updateSynonymGroup(grp.id, { label: e.target.value })}
+                                          placeholder="Label"
+                                          className="h-8 w-36 shrink-0 rounded border border-slate-300 bg-white px-2 font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                        />
+                                        <input
+                                          type="text"
+                                          value={synTermsDraftById[grp.id] ?? grp.terms.join(', ')}
+                                          onChange={(e) => {
+                                            const rawVal = e.target.value;
+                                            setSynTermsDraftById((prev) => ({ ...prev, [grp.id]: rawVal }));
+                                            const nextTerms = Array.from(
+                                              new Set(
+                                                rawVal
+                                                  .split(',')
+                                                  .map((t) => t.trim().toLowerCase())
+                                                  .filter((t) => t.length >= 2),
+                                              ),
+                                            );
+                                            updateSynonymGroup(grp.id, { terms: nextTerms });
+                                          }}
+                                          onBlur={() => {
+                                            setSynTermsDraftById((prev) => {
+                                              const next = { ...prev };
+                                              delete next[grp.id];
+                                              return next;
+                                            });
+                                          }}
+                                          placeholder="Pisahkan dengan koma (cth: oring, o-ring, o ring)"
+                                          className="h-8 min-w-[180px] flex-1 rounded border border-slate-300 bg-white px-2.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                        />
+                                        <IconBtn
+                                          size="sm"
+                                          tone="danger"
+                                          tooltip="Hapus grup sinonim"
+                                          onClick={() => deleteSynonymGroup(grp.id)}
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </IconBtn>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
                             );
-                            updateSynonymGroup(grp.id, { terms: nextTerms });
-                          }}
-                          onBlur={() => {
-                            setSynTermsDraftById((prev) => {
-                              const next = { ...prev };
-                              delete next[grp.id];
-                              return next;
-                            });
-                          }}
-                          placeholder="Pisahkan dengan koma (cth: oring, o-ring, o ring)"
-                          className="h-8 min-w-[180px] flex-1 rounded border border-slate-300 bg-white px-2.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                        />
-                        <IconBtn
-                          size="sm"
-                          tone="danger"
-                          tooltip="Hapus grup sinonim"
-                          onClick={() => deleteSynonymGroup(grp.id)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </IconBtn>
-                      </div>
-                    ))
-                  )}
+                          })
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
 
                 <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
@@ -1547,14 +1692,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </p>
               </div>
 
-              <div className="space-y-2">
-                {settings.dimensionTypes.map((dt) => {
+              <div className="space-y-2.5">
+                {(() => {
+                  const DIM_GROUPS: { key: 'mechanical' | 'electrical' | 'custom'; label: string }[] = [
+                    { key: 'mechanical', label: 'Mekanik (Skematik 2D/3D)' },
+                    { key: 'electrical', label: 'Elektrik' },
+                    { key: 'custom', label: 'Kustom / Umum' },
+                  ];
+                  const classifyDim = (dt: PartDimensionType): 'mechanical' | 'electrical' | 'custom' => {
+                    if (dt.category === 'electrical' || dt.template === 'electrical') return 'electrical';
+                    if (dt.category === 'custom' || dt.category === 'other' || (!dt.category && dt.template === 'generic')) return 'custom';
+                    return 'mechanical';
+                  };
+                  const qDim = dimSearch.trim().toLowerCase();
+                  const filteredDims = settings.dimensionTypes.filter((dt) => {
+                    const cat = classifyDim(dt);
+                    if (dimCatFilter !== 'all' && cat !== dimCatFilter) return false;
+                    if (qDim) {
+                      const hay = `${dt.name} ${dt.keywords.join(' ')} ${dt.params.map((p) => p.label).join(' ')}`.toLowerCase();
+                      if (!hay.includes(qDim)) return false;
+                    }
+                    return true;
+                  });
+                  const allDimCollapsed = DIM_GROUPS.every((g) => !!collapsedDimGroups[g.key]);
+
+                  const renderDimCard = (dt: PartDimensionType) => {
                   const isOpen = expandedDimId === dt.id;
-                  const isElec =
-                    dt.category === 'electrical' ||
-                    dt.category === 'other' ||
-                    dt.template === 'electrical' ||
-                    dt.template === 'generic';
+                  const catKey = classifyDim(dt);
+                  const isElec = catKey !== 'mechanical';
                   const pDraft = paramDraft[dt.id] || {
                     label: '',
                     short: '',
@@ -1580,12 +1745,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           </span>
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                              isElec
+                              catKey === 'electrical'
                                 ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                                : 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                                : catKey === 'custom'
+                                  ? 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300'
+                                  : 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
                             }`}
                           >
-                            {isElec ? 'Elektrik / Umum' : 'Mekanis'}
+                            {catKey === 'electrical' ? 'Elektrik' : catKey === 'custom' ? 'Kustom' : 'Mekanik'}
                           </span>
                           {!isElec && dt.dimensionOrder.length > 0 ? (
                             <span className="font-mono text-[11px] text-blue-700 dark:text-blue-300">
@@ -1913,7 +2080,93 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       )}
                     </div>
                   );
-                })}
+                  };
+
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50/70 p-2 dark:border-slate-800 dark:bg-slate-950/50">
+                        <div className="relative min-w-[180px] flex-1">
+                          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="text"
+                            value={dimSearch}
+                            onChange={(e) => setDimSearch(e.target.value)}
+                            placeholder="Cari tipe part / alias / parameter..."
+                            className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-7 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                          />
+                          {dimSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setDimSearch('')}
+                              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <select
+                          value={dimCatFilter}
+                          onChange={(e) => setDimCatFilter(e.target.value as 'all' | 'mechanical' | 'electrical' | 'custom')}
+                          className="h-8 rounded border border-slate-300 bg-white px-2 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                        >
+                          <option value="all">Semua Kategori</option>
+                          <option value="mechanical">Mekanik</option>
+                          <option value="electrical">Elektrik</option>
+                          <option value="custom">Kustom / Umum</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next: Record<string, boolean> = {};
+                            DIM_GROUPS.forEach((g) => {
+                              next[g.key] = !allDimCollapsed;
+                            });
+                            setCollapsedDimGroups(next);
+                          }}
+                          className="h-8 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                        >
+                          {allDimCollapsed ? 'Buka Semua' : 'Tutup Semua'}
+                        </button>
+                      </div>
+
+                      {filteredDims.length === 0 ? (
+                        <p className="py-2 text-[11px] italic text-slate-500 dark:text-slate-400">
+                          Tidak ada tipe part yang cocok dengan filter/pencarian.
+                        </p>
+                      ) : (
+                        DIM_GROUPS.map((dg) => {
+                          const items = filteredDims.filter((dt) => classifyDim(dt) === dg.key);
+                          if (items.length === 0) return null;
+                          const isCol = !qDim && !!collapsedDimGroups[dg.key];
+                          return (
+                            <div key={dg.key} className="overflow-hidden rounded-md border border-slate-200 dark:border-slate-800">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCollapsedDimGroups((prev) => ({ ...prev, [dg.key]: !prev[dg.key] }))
+                                }
+                                className="flex w-full items-center justify-between bg-slate-100/80 px-3 py-1.5 text-left text-[11px] font-semibold text-slate-800 hover:bg-slate-200/70 dark:bg-slate-800/70 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <span className="inline-flex items-center gap-1.5">
+                                  {isCol ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                                  {dg.label}
+                                </span>
+                                <span className="font-mono text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                  {items.length} tipe
+                                </span>
+                              </button>
+                              {!isCol && (
+                                <div className="space-y-2 bg-white p-2 dark:bg-slate-900">
+                                  {items.map(renderDimCard)}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
@@ -1934,14 +2187,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <select
                   value={newTypeCategory}
                   onChange={(e) => {
-                    const cat = e.target.value as 'mechanical' | 'electrical';
+                    const cat = e.target.value as 'mechanical' | 'electrical' | 'custom';
                     setNewTypeCategory(cat);
-                    setNewTypeTemplate(cat === 'electrical' ? 'electrical' : 'lip_seal');
+                    setNewTypeTemplate(
+                      cat === 'electrical' ? 'electrical' : cat === 'custom' ? 'generic' : 'lip_seal',
+                    );
                   }}
                   className="h-9 rounded border border-slate-300 bg-white px-2.5 dark:border-slate-700 dark:bg-slate-950"
                 >
-                  <option value="mechanical">Mekanis (2D/3D)</option>
-                  <option value="electrical">Elektrik / Umum</option>
+                  <option value="mechanical">Mekanik (2D/3D)</option>
+                  <option value="electrical">Elektrik</option>
+                  <option value="custom">Kustom / Umum</option>
                 </select>
                 {newTypeCategory === 'mechanical' && (
                   <select
@@ -1951,8 +2207,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   >
                     <option value="lip_seal">Model 3D Lip Seal</option>
                     <option value="oil_seal">Model 3D Oil Seal</option>
+                    <option value="rod_seal">Model 3D Rod / Wiper Seal</option>
                     <option value="torus">Model 3D O-Ring</option>
                     <option value="bearing">Model 3D Bearing</option>
+                    <option value="bushing">Model 3D Bushing / Tubing</option>
+                    <option value="belt">Model 3D Belt</option>
+                    <option value="snap_ring">Model 3D Snap Ring</option>
+                    <option value="spring">Model 3D Spring</option>
+                    <option value="fastener">Model 3D Baut</option>
+                    <option value="pin">Model 3D Pin / Spie</option>
+                    <option value="disc">Model 3D Disc / Gerinda</option>
                     <option value="custom">Model 3D Cincin Kustom</option>
                   </select>
                 )}
@@ -2857,7 +3121,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </p>
               ) : (
                 <>
-                  <div className="max-h-[420px] overflow-y-auto overflow-x-hidden rounded-md border border-slate-200 dark:border-slate-800">
+                  <div ref={logScrollRef} className="max-h-[420px] overflow-y-auto overflow-x-hidden rounded-md border border-slate-200 dark:border-slate-800">
                     <table className="w-full table-fixed border-collapse text-left text-[11px]">
                       <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
                         <tr>

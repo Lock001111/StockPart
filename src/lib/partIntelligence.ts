@@ -580,3 +580,65 @@ export function findEquivalentParts(
 
   return [];
 }
+
+// ── ISO Metric Bolt Thread (M) ↔ Wrench / Hex Key (L) Interlock ──
+export interface MetricBoltSpec {
+  thread: number; // e.g. 8 for M8
+  hexWrench: number; // Across flats for Hex Bolt (DIN 933/931), e.g. 13
+  socketKey: number; // Hex key "L" size for Socket Cap (DIN 912), e.g. 6
+}
+
+export const METRIC_BOLT_INTERLOCK: MetricBoltSpec[] = [
+  { thread: 2, hexWrench: 4, socketKey: 1.5 },
+  { thread: 2.5, hexWrench: 5, socketKey: 2 },
+  { thread: 3, hexWrench: 5.5, socketKey: 2.5 },
+  { thread: 4, hexWrench: 7, socketKey: 3 },
+  { thread: 5, hexWrench: 8, socketKey: 4 },
+  { thread: 6, hexWrench: 10, socketKey: 5 },
+  { thread: 8, hexWrench: 13, socketKey: 6 },
+  { thread: 10, hexWrench: 17, socketKey: 8 },
+  { thread: 12, hexWrench: 19, socketKey: 10 },
+  { thread: 14, hexWrench: 22, socketKey: 12 },
+  { thread: 16, hexWrench: 24, socketKey: 14 },
+  { thread: 18, hexWrench: 27, socketKey: 14 },
+  { thread: 20, hexWrench: 30, socketKey: 17 },
+  { thread: 22, hexWrench: 32, socketKey: 17 },
+  { thread: 24, hexWrench: 36, socketKey: 19 },
+  { thread: 27, hexWrench: 41, socketKey: 19 },
+  { thread: 30, hexWrench: 46, socketKey: 22 },
+  { thread: 36, hexWrench: 55, socketKey: 27 },
+];
+
+export function formatBoltKeySize(threadMm: number, headType?: string): string {
+  const spec = METRIC_BOLT_INTERLOCK.find((s) => s.thread === threadMm);
+  if (!spec) return '';
+  const ht = (headType || '').toLowerCase();
+  if (ht.includes('socket') || ht.startsWith('l ') || ht === 'l' || ht.includes('verseng')) {
+    return `L${spec.socketKey}`;
+  }
+  return String(spec.hexWrench);
+}
+
+export function lookupBoltThreadFromKey(rawKey: string, headType?: string): number | null {
+  const s = rawKey.trim().toUpperCase().replace(',', '.');
+  if (!s) return null;
+  const isL = s.startsWith('L');
+  const numStr = s.replace(/^(L|KUNCI|K)\s*/i, '').trim();
+  const n = Number.parseFloat(numStr);
+  if (!Number.isFinite(n) || n <= 0) return null;
+
+  const ht = (headType || '').toLowerCase();
+  const preferL = isL || ht.includes('socket') || ht.startsWith('l ') || ht === 'l' || ht.includes('verseng');
+
+  if (preferL) {
+    const bySocket = METRIC_BOLT_INTERLOCK.find((b) => b.socketKey === n);
+    if (bySocket) return bySocket.thread;
+    const byHex = METRIC_BOLT_INTERLOCK.find((b) => b.hexWrench === n);
+    return byHex ? byHex.thread : null;
+  }
+  const byHex = METRIC_BOLT_INTERLOCK.find((b) => b.hexWrench === n);
+  if (byHex) return byHex.thread;
+  const bySocket = METRIC_BOLT_INTERLOCK.find((b) => b.socketKey === n);
+  return bySocket ? bySocket.thread : null;
+}
+
