@@ -215,6 +215,261 @@ function buildPartGroup(
     const cage = new THREE.Mesh(cageGeo, brassMat);
     cage.position.y = h / 2;
     group.add(cage);
+  } else if (template === 'rod_seal') {
+    // Hydraulic U-cup / wiper seal with dual sealing lips
+    const radialW = Math.max(0.1, rOut - rIn);
+    const pts = [
+      new THREE.Vector2(rOut, 0),
+      new THREE.Vector2(rOut, h * 0.86),
+      new THREE.Vector2(rOut - radialW * 0.18, h),
+      new THREE.Vector2(rOut - radialW * 0.34, h * 0.38),
+      new THREE.Vector2(rIn + radialW * 0.34, h * 0.38),
+      new THREE.Vector2(rIn + radialW * 0.16, h),
+      new THREE.Vector2(rIn, h * 0.72),
+      new THREE.Vector2(rIn + radialW * 0.12, 0),
+      new THREE.Vector2(rOut, 0),
+    ];
+    const body = new THREE.Mesh(new THREE.LatheGeometry(pts, 64), new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.42, metalness: 0.15 }));
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+    const backup = new THREE.Mesh(
+      new THREE.RingGeometry(rIn + radialW * 0.08, rOut - radialW * 0.08, 48).rotateX(-Math.PI / 2),
+      rubberMat,
+    );
+    backup.position.y = 0.01;
+    group.add(backup);
+  } else if (template === 'bushing') {
+    // Bronze / DU sleeve bushing with chamfered ends
+    const radialW = Math.max(0.08, rOut - rIn);
+    const ch = Math.min(radialW * 0.2, h * 0.08);
+    const pts = [
+      new THREE.Vector2(rIn + ch, 0),
+      new THREE.Vector2(rOut - ch, 0),
+      new THREE.Vector2(rOut, ch),
+      new THREE.Vector2(rOut, h - ch),
+      new THREE.Vector2(rOut - ch, h),
+      new THREE.Vector2(rIn + ch, h),
+      new THREE.Vector2(rIn, h - ch),
+      new THREE.Vector2(rIn, ch),
+      new THREE.Vector2(rIn + ch, 0),
+    ];
+    const mesh = new THREE.Mesh(new THREE.LatheGeometry(pts, 64), brassMat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    const innerLiner = new THREE.Mesh(
+      new THREE.CylinderGeometry(rIn + 0.008, rIn + 0.008, h * 0.94, 48, 1, true),
+      lipRubberMat,
+    );
+    innerLiner.position.y = h / 2;
+    group.add(innerLiner);
+  } else if (template === 'belt') {
+    // Closed V-Belt / Timing Belt loop showing trapezoidal cross-section
+    const beltLoopR = 1.35;
+    const wVis = Math.max(0.28, Math.min(0.65, safeOd / 28));
+    const hVis = Math.max(0.18, Math.min(0.42, safeW / 28));
+    const shape = new THREE.Shape();
+    shape.moveTo(-wVis * 0.5, hVis * 0.5);
+    shape.lineTo(wVis * 0.5, hVis * 0.5);
+    shape.lineTo(wVis * 0.3, -hVis * 0.5);
+    shape.lineTo(-wVis * 0.3, -hVis * 0.5);
+    shape.closePath();
+
+    const curvePts: THREE.Vector3[] = [];
+    for (let i = 0; i < 48; i++) {
+      const a = (i / 48) * Math.PI * 2;
+      const rx = beltLoopR * 1.25;
+      const rz = beltLoopR * 0.62;
+      curvePts.push(new THREE.Vector3(Math.cos(a) * rx, hVis * 0.5 + 0.04, Math.sin(a) * rz));
+    }
+    const loopCurve = new THREE.CatmullRomCurve3(curvePts, true);
+    const ext = new THREE.ExtrudeGeometry(shape, {
+      steps: 72,
+      bevelEnabled: false,
+      extrudePath: loopCurve,
+    });
+    const mesh = new THREE.Mesh(ext, rubberMat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+
+    const cordRing = new THREE.Mesh(
+      new THREE.TorusGeometry(beltLoopR * 0.9, 0.02, 8, 64),
+      accentMat,
+    );
+    cordRing.scale.set(1.38, 0.68, 1);
+    cordRing.rotation.x = Math.PI / 2;
+    cordRing.position.y = hVis * 0.65;
+    group.add(cordRing);
+  } else if (template === 'snap_ring') {
+    // Open C-shaped circlip with lug ears
+    const thick = Math.max(0.08, Math.min(0.28, h));
+    const shape = new THREE.Shape();
+    const gap = 0.24;
+    shape.absarc(0, 0, rOut, gap, Math.PI * 2 - gap, false);
+    shape.absarc(0, 0, rIn, Math.PI * 2 - gap, gap, true);
+    shape.closePath();
+    const ext = new THREE.ExtrudeGeometry(shape, {
+      depth: thick,
+      bevelEnabled: true,
+      bevelThickness: 0.015,
+      bevelSize: 0.015,
+      bevelSegments: 2,
+    });
+    ext.rotateX(-Math.PI / 2);
+    const ring = new THREE.Mesh(ext, steelMat);
+    ring.castShadow = true;
+    ring.receiveShadow = true;
+    group.add(ring);
+
+    // Lug eyes near the gap
+    const eyeR = Math.max(0.08, (rOut - rIn) * 0.48);
+    [-1, 1].forEach((side) => {
+      const ang = side * (gap + 0.14);
+      const lug = new THREE.Mesh(new THREE.CylinderGeometry(eyeR, eyeR, thick * 1.05, 18), steelMat);
+      lug.position.set(Math.cos(ang) * (rOut + eyeR * 0.35), thick / 2, -Math.sin(ang) * (rOut + eyeR * 0.35));
+      group.add(lug);
+      const hole = new THREE.Mesh(new THREE.CylinderGeometry(eyeR * 0.42, eyeR * 0.42, thick * 1.15, 14), rubberMat);
+      hole.position.copy(lug.position);
+      group.add(hole);
+    });
+  } else if (template === 'spring') {
+    // Helical coil spring
+    const coilR = Math.max(0.28, Math.min(1.15, (rIn + rOut) / 2));
+    const wireR = Math.max(0.04, Math.min(0.14, coilR * 0.13));
+    const len = Math.max(1.2, Math.min(3.2, coilR * 2.8));
+    const turns = 7.5;
+    const pts: THREE.Vector3[] = [];
+    const steps = 140;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const a = t * turns * Math.PI * 2;
+      pts.push(new THREE.Vector3(Math.cos(a) * coilR, wireR + t * len, Math.sin(a) * coilR));
+    }
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const tube = new THREE.TubeGeometry(curve, 160, wireR, 12, false);
+    const mesh = new THREE.Mesh(tube, chromeMat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  } else if (template === 'fastener') {
+    // Hex bolt with threaded-style shank
+    const shankR = Math.max(0.2, Math.min(0.45, (safeId / 2) * (3.0 / Math.max(safeW, safeOd, 20))));
+    const shankL = Math.max(1.4, Math.min(2.8, safeW * (2.6 / Math.max(safeW, 25))));
+    const headR = shankR * 1.75;
+    const headH = shankR * 1.25;
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(headR, headR, headH, 6), steelMat);
+    head.position.y = headH / 2;
+    head.castShadow = true;
+    group.add(head);
+    const shank = new THREE.Mesh(new THREE.CylinderGeometry(shankR, shankR, shankL, 32), chromeMat);
+    shank.rotation.z = Math.PI / 2;
+    shank.position.set(shankL / 2 + headR * 0.2, headH / 2, 0);
+    shank.castShadow = true;
+    group.add(shank);
+    group.rotation.z = Math.PI / 2;
+    group.position.set(headH / 2, 0.1, 0);
+    // Decorative thread rings along end
+    for (let i = 0; i < 8; i++) {
+      const tRing = new THREE.Mesh(new THREE.TorusGeometry(shankR * 1.02, shankR * 0.06, 8, 24), steelMat);
+      tRing.rotation.y = Math.PI / 2;
+      tRing.position.set(headR * 0.2 + shankL * (0.4 + i * 0.072), headH / 2, 0);
+      group.add(tRing);
+    }
+    group.position.set(0, 0.15, 0);
+  } else if (template === 'box_filter') {
+    // Rectangular framed box / pleated filter or carbon brush block
+    const maxDim = Math.max(safeId, safeOd, safeW, 1);
+    const bx = Math.max(0.6, (safeOd / maxDim) * 2.8);
+    const bz = Math.max(0.6, (safeId / maxDim) * 2.8);
+    const by = Math.max(0.32, (safeW / maxDim) * 2.2);
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35, metalness: 0.72 });
+    const coreMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.85, metalness: 0.04 });
+    const outer = new THREE.Mesh(new THREE.BoxGeometry(bx, by, bz), frameMat);
+    outer.position.y = by / 2;
+    outer.castShadow = true;
+    outer.receiveShadow = true;
+    group.add(outer);
+    const inner = new THREE.Mesh(new THREE.BoxGeometry(bx * 0.88, by * 1.03, bz * 0.88), coreMat);
+    inner.position.y = by / 2;
+    group.add(inner);
+    const pleats = 8;
+    for (let i = 0; i < pleats; i++) {
+      const x = -bx * 0.38 + (i / (pleats - 1)) * (bx * 0.76);
+      const ridge = new THREE.Mesh(new THREE.BoxGeometry(bx * 0.04, by * 1.06, bz * 0.84), accentMat);
+      ridge.position.set(x, by / 2, 0);
+      group.add(ridge);
+    }
+  } else if (template === 'heater') {
+    // Cartridge heater cylinder with braided lead wires
+    const len = 2.8;
+    const rad = Math.max(0.18, Math.min(0.45, safeId / 30));
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad, len, 32), chromeMat);
+    tube.rotation.z = Math.PI / 2;
+    tube.position.y = rad + 0.05;
+    tube.castShadow = true;
+    group.add(tube);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(rad * 1.02, rad * 1.02, 0.22, 32), brassMat);
+    cap.rotation.z = Math.PI / 2;
+    cap.position.set(-len / 2 + 0.11, rad + 0.05, 0);
+    group.add(cap);
+    [-0.08, 0.08].forEach((zOff, idx) => {
+      const leadCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-len / 2, rad + 0.05, zOff),
+        new THREE.Vector3(-len / 2 - 0.5, rad + 0.12, zOff * 1.4),
+        new THREE.Vector3(-len / 2 - 0.9, rad - 0.05, zOff * 2.1),
+      ]);
+      const lead = new THREE.Mesh(
+        new THREE.TubeGeometry(leadCurve, 16, 0.035, 8, false),
+        new THREE.MeshStandardMaterial({ color: idx === 0 ? 0xdc2626 : 0x1e293b, roughness: 0.7 }),
+      );
+      group.add(lead);
+    });
+  } else if (template === 'disc') {
+    // Thin grinding / cutting wheel disc with steel arbor ring
+    const discH = Math.max(0.06, Math.min(0.26, h));
+    const shape = new THREE.Shape();
+    shape.absarc(0, 0, rOut, 0, Math.PI * 2, false);
+    const hole = new THREE.Path();
+    hole.absarc(0, 0, rIn, 0, Math.PI * 2, true);
+    shape.holes.push(hole);
+    const ext = new THREE.ExtrudeGeometry(shape, { depth: discH, bevelEnabled: false });
+    ext.rotateX(-Math.PI / 2);
+    const wheel = new THREE.Mesh(ext, new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.92, metalness: 0.1 }));
+    wheel.castShadow = true;
+    wheel.receiveShadow = true;
+    group.add(wheel);
+    const arbor = new THREE.Mesh(new THREE.RingGeometry(rIn, rIn + (rOut - rIn) * 0.16, 40).rotateX(-Math.PI / 2), steelMat);
+    arbor.position.y = discH + 0.005;
+    group.add(arbor);
+  } else if (template === 'cable') {
+    // Cutaway multi-core insulated cable
+    const len = 2.6;
+    const jacketR = 0.65;
+    const cores = Math.max(1, Math.min(5, Math.round(safeW)));
+    const jacket = new THREE.Mesh(new THREE.CylinderGeometry(jacketR, jacketR, len * 0.72, 36), rubberMat);
+    jacket.rotation.z = Math.PI / 2;
+    jacket.position.set(-len * 0.14, jacketR + 0.02, 0);
+    jacket.castShadow = true;
+    group.add(jacket);
+    const coreColors = [0x2563eb, 0x92400e, 0xeab308, 0x475569, 0x16a34a];
+    for (let i = 0; i < cores; i++) {
+      const ang = (i / cores) * Math.PI * 2;
+      const dist = cores === 1 ? 0 : jacketR * 0.42;
+      const cr = cores === 1 ? jacketR * 0.55 : jacketR * 0.25;
+      const ins = new THREE.Mesh(
+        new THREE.CylinderGeometry(cr, cr, len * 0.28, 20),
+        new THREE.MeshStandardMaterial({ color: coreColors[i % coreColors.length], roughness: 0.55 }),
+      );
+      ins.rotation.z = Math.PI / 2;
+      ins.position.set(len * 0.28, jacketR + 0.02 + Math.sin(ang) * dist, Math.cos(ang) * dist);
+      group.add(ins);
+      const cu = new THREE.Mesh(new THREE.CylinderGeometry(cr * 0.55, cr * 0.55, len * 0.14, 16), brassMat);
+      cu.rotation.z = Math.PI / 2;
+      cu.position.set(len * 0.46, jacketR + 0.02 + Math.sin(ang) * dist, Math.cos(ang) * dist);
+      group.add(cu);
+    }
   } else {
     // Generic custom hollow cylinder ring
     const shape = new THREE.Shape();

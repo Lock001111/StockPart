@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   BookmarkCheck,
   ExternalLink,
   Globe,
@@ -11,6 +12,7 @@ import {
   Save,
   Search,
   SlidersHorizontal,
+  Sparkles,
   StickyNote,
   Trash2,
   X,
@@ -24,6 +26,12 @@ import {
   formatTimestampId,
 } from '../constants/defaults';
 import { extractDisplayPartCode, normalizeDashes } from '../lib/codeParser';
+import {
+  autoDetectStandardCode,
+  convertInchMm,
+  findEquivalentParts,
+  type AutoDetectedStandard,
+} from '../lib/partIntelligence';
 import { extractDimensionTuples, filterAndSortParts } from '../lib/searchEngine';
 import type {
   DimParamDef,
@@ -164,6 +172,10 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   const [refNotes, setRefNotes] = useState('');
   const [refArchiveFilter, setRefArchiveFilter] = useState('');
   const [toastMsg, setToastMsg] = useState('');
+  const [detectedStd, setDetectedStd] = useState<AutoDetectedStandard | null>(null);
+  const [showConverter, setShowConverter] = useState(false);
+  const [convInput, setConvInput] = useState('');
+  const convResult = useMemo(() => convertInchMm(convInput), [convInput]);
 
   // Online reference lookup (manual review before saving offline)
   const [onlineQuery, setOnlineQuery] = useState('');
@@ -216,6 +228,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     setQuickQuery('');
     setMatchedTypeId(null);
     setInputs({});
+    setDetectedStd(null);
   };
 
   const getTypeSearchTerms = (dt: PartDimensionType): string[] => {
@@ -288,14 +301,26 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   }, [dimensionTypes, searchSynonyms]);
 
   // Unified search parser: ONLY matches part types registered in "Susunan Ukuran Part, Elektrik & Parameter Kustom"
+  // plus auto-detects standard industrial codes (V-Belt A-51, Timing 360H150, Festo DSNU-25-100, O-Ring G75/219, MB1620, UCP205)
   const handleQuickQueryChange = (val: string) => {
     setQuickQuery(val);
     const trimmed = val.trim();
     if (!trimmed) {
       setMatchedTypeId(null);
       setInputs({});
+      setDetectedStd(null);
       return;
     }
+
+    const std = autoDetectStandardCode(trimmed, dimensionTypes, savedRefs);
+    if (std) {
+      setDetectedStd(std);
+      setMatchedTypeId(std.partTypeId);
+      setInputs({ ...std.numericValues, ...std.specValues });
+      return;
+    }
+    setDetectedStd(null);
+
     const matchedType = findMatchedPartType(trimmed);
     const tuples = extractDimensionTuples(trimmed);
 
@@ -615,6 +640,13 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     dimensionTypes,
     searchSynonyms,
   ]);
+
+  // Equivalent / substitute parts (e.g., bearing seal suffix / cross-brand)
+  const equivalentMatches = useMemo(() => {
+    if (!quickQuery.trim()) return [];
+    const exclude = new Set(liveMatches.map((p) => p.kode));
+    return findEquivalentParts(parts, quickQuery, exclude, 8);
+  }, [parts, quickQuery, liveMatches]);
 
   // Closest/approximate size recommendations (mechanical only, enabled via checkbox toggle)
   const nearbyMatches = useMemo(() => {
@@ -1134,6 +1166,15 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             )}
             <IconBtn
               size="sm"
+              tone={showConverter ? 'primary' : 'default'}
+              tooltipPlacement="bottom-end"
+              tooltip="Konverter Cepat Inci ↔ mm"
+              onClick={() => setShowConverter((v) => !v)}
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+            </IconBtn>
+            <IconBtn
+              size="sm"
               tone="primary"
               tooltipPlacement="bottom-end"
               tooltip="Daftarkan jenis part baru"
@@ -1143,6 +1184,37 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             </IconBtn>
           </div>
         </div>
+
+        {showConverter && (
+          <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] dark:border-slate-700 dark:bg-slate-950/70">
+            <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-200">
+              <ArrowLeftRight className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+              Konverter Inci ↔ mm:
+            </span>
+            <input
+              type="text"
+              value={convInput}
+              onChange={(e) => setConvInput(e.target.value)}
+              placeholder='cth: 1/4, 24x24x12", 12.7'
+              className="h-7 w-48 rounded border border-slate-300 bg-white px-2 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+            {convResult ? (
+              <span className="font-mono font-semibold text-blue-700 dark:text-blue-300">
+                {convResult.summary}
+              </span>
+            ) : (
+              <span className="text-slate-400">Ketik angka, pecahan (1/2), atau ukuran 24x24x12&quot;.</span>
+            )}
+          </div>
+        )}
+
+        {detectedStd && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/80 px-2.5 py-1.5 text-[11px] text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <strong className="font-mono">{detectedStd.label}</strong>
+            <span className="text-emerald-700 dark:text-emerald-300">— {detectedStd.detail}</span>
+          </div>
+        )}
 
         {activeType && (
           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
@@ -1524,6 +1596,51 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         </div>
       )}
 
+      {/* Bearing / Substitute Equivalent Suggestions (read-only) */}
+      {equivalentMatches.length > 0 && (
+        <div className="rounded-lg border border-sky-200 bg-white p-3.5 dark:border-sky-900/60 dark:bg-slate-900">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-sky-900 dark:text-sky-200">
+              Kemungkinan Substitusi / Seri Dasar Sama ({equivalentMatches.length})
+            </div>
+            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+              Cek kembali tipe penutup (ZZ / 2RS / Open) sebelum dipakai
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-[11px]">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {equivalentMatches.map(({ part: p, reason }) => (
+                  <tr key={p.id} className="hover:bg-sky-50/40 dark:hover:bg-slate-800/40">
+                    <td className="px-2 py-1 font-mono font-semibold text-slate-700 dark:text-slate-300">{p.machineCode}</td>
+                    <td className="px-2 py-1 font-mono text-slate-900 dark:text-slate-100">{extractDisplayPartCode(p.kode)}</td>
+                    <td className="px-2 py-1 text-slate-800 dark:text-slate-200">{p.namaBarang || '-'}</td>
+                    <td className="px-2 py-1 text-[10px] text-sky-700 dark:text-sky-300">{reason}</td>
+                    <td className="px-2 py-1 text-right font-mono font-semibold tabular-nums">
+                      {formatSaldoId(p.saldo, p.saldoRaw)} {p.satuan}
+                    </td>
+                    <td className="px-2 py-1 font-mono">
+                      {p.lokasi && onCheckLocation ? (
+                        <button
+                          type="button"
+                          onClick={() => onCheckLocation(p)}
+                          className="inline-flex items-center gap-1 text-blue-700 hover:underline dark:text-blue-300 cursor-pointer"
+                        >
+                          <MapPin className="h-3 w-3" />
+                          {p.lokasi}
+                        </button>
+                      ) : (
+                        p.lokasi || '-'
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Approximate / Closest Size Recommendations Panel */}
       {showNearby && areParamsComplete && (
         <div className="rounded-lg border border-amber-200 bg-white p-3.5 dark:border-amber-900/60 dark:bg-slate-900">
@@ -1695,54 +1812,216 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                 </defs>
                 <rect width="360" height="220" fill="url(#cadGrid)" />
 
-                <g transform="translate(115, 108)">
-                  <circle r={svgMetrics.rOut} fill="#2563EB" fillOpacity="0.14" stroke="#2563EB" strokeWidth="2" />
-                  <circle
-                    r={svgMetrics.rIn}
-                    fill={isDark ? '#020617' : '#F8FAFC'}
-                    stroke="#0F172A"
-                    className="dark:stroke-slate-200"
-                    strokeWidth="1.8"
-                  />
-                  <line x1={-svgMetrics.rOut - 10} y1="0" x2={svgMetrics.rOut + 10} y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
-                  <line x1="0" y1={-svgMetrics.rOut - 10} x2="0" y2={svgMetrics.rOut + 10} stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
-                  <line x1={-svgMetrics.rOut} y1={-svgMetrics.rOut - 12} x2={svgMetrics.rOut} y2={-svgMetrics.rOut - 12} stroke="#1D4ED8" strokeWidth="1.2" />
-                  <line x1={-svgMetrics.rOut} y1={-svgMetrics.rOut} x2={-svgMetrics.rOut} y2={-svgMetrics.rOut - 16} stroke="#1D4ED8" strokeWidth="0.8" />
-                  <line x1={svgMetrics.rOut} y1={-svgMetrics.rOut} x2={svgMetrics.rOut} y2={-svgMetrics.rOut - 16} stroke="#1D4ED8" strokeWidth="0.8" />
-                  <text x="0" y={Math.max(-96, -svgMetrics.rOut - 16)} textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
-                    OD {computed.od} mm
-                  </text>
-                  <text x="0" y={Math.min(96, svgMetrics.rOut + 18)} textAnchor="middle" className="fill-slate-800 dark:fill-slate-200 font-mono text-[10px] font-semibold">
-                    ID {computed.id} mm
-                  </text>
-                </g>
+                {activeType.template === 'belt' ? (
+                  <>
+                    {/* Left: Loop overview */}
+                    <g transform="translate(116, 108)">
+                      <rect x="-78" y="-40" width="156" height="80" rx="40" fill="none" stroke="#1E293B" strokeWidth="10" className="dark:stroke-slate-300" />
+                      <rect x="-78" y="-40" width="156" height="80" rx="40" fill="none" stroke="#2563EB" strokeWidth="1.6" strokeDasharray="5,4" />
+                      <line x1="-78" y1="-56" x2="78" y2="-56" stroke="#1D4ED8" strokeWidth="1.2" />
+                      <text x="0" y="-62" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                        Keliling/Li {computed.id} mm
+                      </text>
+                      <text x="0" y="4" textAnchor="middle" className="fill-slate-600 dark:fill-slate-300 font-sans text-[10px]">
+                        Sabuk / Loop
+                      </text>
+                    </g>
+                    {/* Right: Trapezoidal cross-section */}
+                    <g transform="translate(282, 108)">
+                      <polygon points="-32,-26 32,-26 18,26 -18,26" fill="#2563EB" fillOpacity="0.22" stroke="#2563EB" strokeWidth="2" />
+                      <line x1="-32" y1="-38" x2="32" y2="-38" stroke="#1D4ED8" strokeWidth="1.1" />
+                      <text x="0" y="-44" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                        W/Pitch {computed.od} mm
+                      </text>
+                      <line x1="42" y1="-26" x2="42" y2="26" stroke="#0F172A" strokeWidth="1.1" className="dark:stroke-slate-300" />
+                      <text x="0" y="48" textAnchor="middle" className="fill-slate-700 dark:fill-slate-300 font-mono text-[10px] font-semibold">
+                        T/Lebar {computed.width} mm
+                      </text>
+                      <text x="0" y="-76" textAnchor="middle" className="fill-slate-500 font-sans text-[10px]">Penampang Sabuk</text>
+                    </g>
+                  </>
+                ) : activeType.template === 'spring' ? (
+                  <>
+                    <g transform="translate(180, 108)">
+                      <line x1="-115" y1="0" x2="115" y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+                      <path
+                        d="M -90,-36 L -72,36 L -54,-36 L -36,36 L -18,-36 L 0,36 L 18,-36 L 36,36 L 54,-36 L 72,36 L 90,-36"
+                        fill="none"
+                        stroke="#2563EB"
+                        strokeWidth="6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <line x1="-90" y1="-58" x2="90" y2="-58" stroke="#1D4ED8" strokeWidth="1.2" />
+                      <text x="0" y="-64" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                        Panjang (L) {computed.width} mm
+                      </text>
+                      <text x="0" y="64" textAnchor="middle" className="fill-slate-700 dark:fill-slate-300 font-mono text-[10px] font-semibold">
+                        Ø Kawat {computed.cs} mm · ID {computed.id} mm · OD {computed.od} mm
+                      </text>
+                    </g>
+                  </>
+                ) : activeType.template === 'fastener' ? (
+                  <>
+                    <g transform="translate(180, 110)">
+                      <rect x="-105" y="-34" width="38" height="68" rx="4" fill="#94A3B8" fillOpacity="0.45" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                      <rect x="-67" y="-18" width="165" height="36" rx="2" fill="#2563EB" fillOpacity="0.2" stroke="#2563EB" strokeWidth="2" />
+                      {Array.from({ length: 10 }).map((_, i) => (
+                        <line key={i} x1={2 + i * 9} y1="-18" x2={-2 + i * 9} y2="18" stroke="#1D4ED8" strokeWidth="1.2" />
+                      ))}
+                      <line x1="-67" y1="-44" x2="98" y2="-44" stroke="#1D4ED8" strokeWidth="1.2" />
+                      <text x="15" y="-52" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                        Panjang (L) {computed.width} mm
+                      </text>
+                      <text x="15" y="42" textAnchor="middle" className="fill-slate-700 dark:fill-slate-300 font-mono text-[10px] font-semibold">
+                        Ulir/Ø {computed.id} mm · Kepala/Kunci {computed.od} mm
+                      </text>
+                    </g>
+                  </>
+                ) : activeType.template === 'box_filter' ? (
+                  <>
+                    <g transform="translate(120, 110)">
+                      <rect x="-72" y="-56" width="144" height="112" rx="3" fill="#2563EB" fillOpacity="0.1" stroke="#334155" strokeWidth="4" className="dark:stroke-slate-300" />
+                      {Array.from({ length: 9 }).map((_, i) => (
+                        <line key={i} x1={-56 + i * 14} y1="-52" x2={-56 + i * 14} y2="52" stroke="#2563EB" strokeWidth="1.5" />
+                      ))}
+                      <text x="0" y="-66" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                        P {computed.od} mm
+                      </text>
+                      <text x="0" y="72" textAnchor="middle" className="fill-slate-700 dark:fill-slate-300 font-mono text-[10px] font-semibold">
+                        L {computed.id} mm
+                      </text>
+                    </g>
+                    <g transform="translate(278, 110)">
+                      <rect x="-26" y="-56" width="52" height="112" rx="2" fill="#2563EB" fillOpacity="0.2" stroke="#2563EB" strokeWidth="2" />
+                      <text x="0" y="72" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                        Tebal {computed.width} mm
+                      </text>
+                      <text x="0" y="-66" textAnchor="middle" className="fill-slate-500 font-sans text-[10px]">Samping</text>
+                    </g>
+                  </>
+                ) : activeType.template === 'heater' ? (
+                  <>
+                    <g transform="translate(192, 110)">
+                      <rect x="-105" y="-22" width="210" height="44" rx="4" fill="#CBD5E1" fillOpacity="0.45" stroke="#334155" strokeWidth="2" className="dark:stroke-slate-300" />
+                      <rect x="-105" y="-22" width="16" height="44" rx="2" fill="#CA8A04" fillOpacity="0.65" />
+                      <path d="M -105 -8 C -130 -12, -142 -26, -158 -18" fill="none" stroke="#DC2626" strokeWidth="3" />
+                      <path d="M -105 8 C -130 14, -142 26, -158 18" fill="none" stroke="#1E293B" strokeWidth="3" className="dark:stroke-slate-300" />
+                      <line x1="-105" y1="-40" x2="105" y2="-40" stroke="#1D4ED8" strokeWidth="1.2" />
+                      <text x="0" y="-48" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                        Panjang (L) {computed.width} mm
+                      </text>
+                      <text x="0" y="48" textAnchor="middle" className="fill-slate-700 dark:fill-slate-300 font-mono text-[10px] font-semibold">
+                        Ø {computed.id} mm · Daya {computed.od} W
+                      </text>
+                    </g>
+                  </>
+                ) : activeType.template === 'cable' ? (
+                  <>
+                    <g transform="translate(115, 110)">
+                      <circle r="54" fill="#1E293B" fillOpacity="0.88" stroke="#64748B" strokeWidth="2" />
+                      {Array.from({ length: Math.max(1, Math.min(5, Math.round(computed.width))) }).map((_, idx, arr) => {
+                        const ang = (idx / arr.length) * Math.PI * 2;
+                        const dist = arr.length === 1 ? 0 : 22;
+                        const colors = ['#2563EB', '#B45309', '#EAB308', '#64748B', '#16A34A'];
+                        return (
+                          <g key={idx} transform={`translate(${Math.cos(ang) * dist}, ${Math.sin(ang) * dist})`}>
+                            <circle r={arr.length === 1 ? 26 : 13} fill={colors[idx % colors.length]} stroke="#FFF" strokeWidth="1" />
+                            <circle r={arr.length === 1 ? 14 : 6} fill="#D97706" />
+                          </g>
+                        );
+                      })}
+                      <text x="0" y="76" textAnchor="middle" className="fill-slate-700 dark:fill-slate-300 font-mono text-[10px] font-semibold">
+                        {Math.round(computed.width)} Core × {computed.id} mm²
+                      </text>
+                    </g>
+                    <g transform="translate(270, 110)">
+                      <rect x="-58" y="-28" width="90" height="56" rx="4" fill="#1E293B" stroke="#64748B" strokeWidth="1.5" />
+                      <rect x="32" y="-12" width="32" height="24" rx="2" fill="#D97706" />
+                      <text x="0" y="54" textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                        OD ≈ {computed.od} mm
+                      </text>
+                    </g>
+                  </>
+                ) : (
+                  <>
+                    <g transform="translate(115, 108)">
+                      <circle
+                        r={svgMetrics.rOut}
+                        fill={activeType.template === 'disc' ? '#334155' : '#2563EB'}
+                        fillOpacity={activeType.template === 'disc' ? 0.32 : 0.14}
+                        stroke={activeType.template === 'disc' ? '#475569' : '#2563EB'}
+                        strokeWidth="2"
+                        strokeDasharray={activeType.template === 'snap_ring' ? `${svgMetrics.rOut * 5.6} ${svgMetrics.rOut * 0.7}` : undefined}
+                      />
+                      <circle
+                        r={svgMetrics.rIn}
+                        fill={isDark ? '#020617' : '#F8FAFC'}
+                        stroke="#0F172A"
+                        className="dark:stroke-slate-200"
+                        strokeWidth="1.8"
+                      />
+                      <line x1={-svgMetrics.rOut - 10} y1="0" x2={svgMetrics.rOut + 10} y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+                      <line x1="0" y1={-svgMetrics.rOut - 10} x2="0" y2={svgMetrics.rOut + 10} stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+                      <line x1={-svgMetrics.rOut} y1={-svgMetrics.rOut - 12} x2={svgMetrics.rOut} y2={-svgMetrics.rOut - 12} stroke="#1D4ED8" strokeWidth="1.2" />
+                      <line x1={-svgMetrics.rOut} y1={-svgMetrics.rOut} x2={-svgMetrics.rOut} y2={-svgMetrics.rOut - 16} stroke="#1D4ED8" strokeWidth="0.8" />
+                      <line x1={svgMetrics.rOut} y1={-svgMetrics.rOut} x2={svgMetrics.rOut} y2={-svgMetrics.rOut - 16} stroke="#1D4ED8" strokeWidth="0.8" />
+                      <text x="0" y={Math.max(-96, -svgMetrics.rOut - 16)} textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                        OD {computed.od} mm
+                      </text>
+                      <text x="0" y={Math.min(96, svgMetrics.rOut + 18)} textAnchor="middle" className="fill-slate-800 dark:fill-slate-200 font-mono text-[10px] font-semibold">
+                        ID {computed.id} mm
+                      </text>
+                    </g>
 
-                <g transform="translate(278, 108)">
-                  <line x1="-50" y1="0" x2="50" y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
-                  {activeType.template === 'torus' ? (
-                    <>
-                      <circle cx="0" cy={-(svgMetrics.rIn + svgMetrics.crossH / 2)} r={Math.max(4, svgMetrics.crossH / 2)} fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
-                      <circle cx="0" cy={svgMetrics.rIn + svgMetrics.crossH / 2} r={Math.max(4, svgMetrics.crossH / 2)} fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
-                    </>
-                  ) : (
-                    <>
-                      <rect x={-svgMetrics.crossW / 2} y={-svgMetrics.rOut} width={svgMetrics.crossW} height={svgMetrics.crossH} rx="3" fill="#2563EB" fillOpacity="0.28" stroke="#2563EB" strokeWidth="2" />
-                      <rect x={-svgMetrics.crossW / 2} y={svgMetrics.rIn} width={svgMetrics.crossW} height={svgMetrics.crossH} rx="3" fill="#2563EB" fillOpacity="0.28" stroke="#2563EB" strokeWidth="2" />
-                      {activeType.template === 'bearing' && (
+                    <g transform="translate(278, 108)">
+                      <line x1="-50" y1="0" x2="50" y2="0" stroke="#64748B" strokeWidth="0.8" strokeDasharray="5,4" />
+                      {activeType.template === 'torus' ? (
                         <>
-                          <circle cx="0" cy={-(svgMetrics.rIn + svgMetrics.crossH / 2)} r={Math.max(3, Math.min(svgMetrics.crossW, svgMetrics.crossH) * 0.35)} fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
-                          <circle cx="0" cy={svgMetrics.rIn + svgMetrics.crossH / 2} r={Math.max(3, Math.min(svgMetrics.crossW, svgMetrics.crossH) * 0.35)} fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
+                          <circle cx="0" cy={-(svgMetrics.rIn + svgMetrics.crossH / 2)} r={Math.max(4, svgMetrics.crossH / 2)} fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
+                          <circle cx="0" cy={svgMetrics.rIn + svgMetrics.crossH / 2} r={Math.max(4, svgMetrics.crossH / 2)} fill="#1E293B" stroke="#2563EB" strokeWidth="2" />
+                        </>
+                      ) : (
+                        <>
+                          <rect
+                            x={-svgMetrics.crossW / 2}
+                            y={-svgMetrics.rOut}
+                            width={svgMetrics.crossW}
+                            height={svgMetrics.crossH}
+                            rx="3"
+                            fill={activeType.template === 'bushing' ? '#CA8A04' : '#2563EB'}
+                            fillOpacity="0.3"
+                            stroke={activeType.template === 'bushing' ? '#A16207' : '#2563EB'}
+                            strokeWidth="2"
+                          />
+                          <rect
+                            x={-svgMetrics.crossW / 2}
+                            y={svgMetrics.rIn}
+                            width={svgMetrics.crossW}
+                            height={svgMetrics.crossH}
+                            rx="3"
+                            fill={activeType.template === 'bushing' ? '#CA8A04' : '#2563EB'}
+                            fillOpacity="0.3"
+                            stroke={activeType.template === 'bushing' ? '#A16207' : '#2563EB'}
+                            strokeWidth="2"
+                          />
+                          {activeType.template === 'bearing' && (
+                            <>
+                              <circle cx="0" cy={-(svgMetrics.rIn + svgMetrics.crossH / 2)} r={Math.max(3, Math.min(svgMetrics.crossW, svgMetrics.crossH) * 0.35)} fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
+                              <circle cx="0" cy={svgMetrics.rIn + svgMetrics.crossH / 2} r={Math.max(3, Math.min(svgMetrics.crossW, svgMetrics.crossH) * 0.35)} fill="#CBD5E1" stroke="#334155" strokeWidth="1.5" />
+                            </>
+                          )}
                         </>
                       )}
-                    </>
-                  )}
-                  <text x="0" y={Math.min(96, svgMetrics.rOut + 18)} textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
-                    {activeType.template === 'torus' ? `CS ${computed.cs} mm` : `T/B ${computed.width} mm`}
-                  </text>
-                  <text x="0" y="-88" textAnchor="middle" className="fill-slate-600 dark:fill-slate-400 font-sans text-[10px]">
-                    Penampang Samping
-                  </text>
-                </g>
+                      <text x="0" y={Math.min(96, svgMetrics.rOut + 18)} textAnchor="middle" className="fill-blue-700 dark:fill-blue-300 font-mono text-[10px] font-semibold">
+                        {activeType.template === 'torus' ? `CS ${computed.cs} mm` : `T/B/L ${computed.width} mm`}
+                      </text>
+                      <text x="0" y="-88" textAnchor="middle" className="fill-slate-600 dark:fill-slate-400 font-sans text-[10px]">
+                        Penampang Samping
+                      </text>
+                    </g>
+                  </>
+                )}
 
                 {/* Dynamic mm reference scale bar */}
                 <g transform="translate(14, 206)">
@@ -2117,7 +2396,17 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   >
                     <option value="lip_seal">Lip Seal (tanpa parameter otomatis)</option>
                     <option value="oil_seal">Oil Seal (tanpa parameter otomatis)</option>
+                    <option value="rod_seal">Rod / Wiper Seal</option>
                     <option value="bearing">Bearing (tanpa parameter otomatis)</option>
+                    <option value="bushing">Bushing / Sleeve</option>
+                    <option value="belt">V-Belt / Timing Belt</option>
+                    <option value="snap_ring">Snap Ring / Circlip</option>
+                    <option value="spring">Spring / Pegas</option>
+                    <option value="fastener">Baut / Pin</option>
+                    <option value="box_filter">Filter Kotak / Carbon Brush</option>
+                    <option value="heater">Heater Cartridge</option>
+                    <option value="disc">Batu Gerinda / Disc</option>
+                    <option value="cable">Kabel Multi-Core</option>
                     <option value="torus">O-Ring / Torus (rumus OD = ID + 2×CS)</option>
                     <option value="custom">Cincin Kustom</option>
                   </select>

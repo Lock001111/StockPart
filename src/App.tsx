@@ -15,6 +15,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { STANDARD_BEARING_REFS } from './constants/bearingCatalog';
+import { ALL_STANDARD_REFS } from './constants/referenceCatalogs';
 import {
   DEFAULT_AUTO_BACKUP,
   DEFAULT_DIMENSION_TYPES,
@@ -109,6 +110,8 @@ interface NavSnapshot {
   machineInitialSearch: string;
   warehouseTargetPart: SparePart | null;
   warehouseTargetMachineCode: string | null;
+  warehouseSelectedZoneId: string | null;
+  warehouseTestLoc: string;
   scrollTop: number;
 }
 
@@ -123,6 +126,8 @@ const VIEW_LABELS: Record<AppView, string> = {
 const SETTINGS_KEY = 'gp_settings_v1';
 const SETTINGS_VERSION_KEY = 'gp_settings_version';
 const BEARING_CATALOG_SEEDED_KEY = 'gp_bearing_catalog_seeded_v1';
+const REF_CATALOGS_SEEDED_KEY = 'gp_ref_catalogs_seeded_v1';
+const LEGACY_A1_NOTE = 'Kelompok A rak 1 (cth: A.1 - 3.4 atau A.1 - 5 penuh)';
 
 function loadSavedSettings(): AppSettings {
   try {
@@ -174,9 +179,60 @@ function loadSavedSettings(): AppSettings {
       });
     }
 
-    const resolvedSynonyms = Array.isArray(parsed.searchSynonyms)
+    // One-time v6 enrichment: merge newly added default dimension types without overwriting user customizations
+    if (savedVer < 6) {
+      const existingIds = new Set(migratedDimTypes.map((d) => d.id));
+      const additions = DEFAULT_DIMENSION_TYPES.filter((d) => !existingIds.has(d.id));
+      if (additions.length > 0) {
+        migratedDimTypes = [...migratedDimTypes, ...additions];
+      }
+    }
+
+    let resolvedSynonyms = Array.isArray(parsed.searchSynonyms)
       ? parsed.searchSynonyms
       : DEFAULT_SEARCH_SYNONYMS;
+
+    // One-time v6 tightening: split legacy mixed default synonym groups into strict single-part-type groups
+    if (savedVer < 6 && Array.isArray(parsed.searchSynonyms)) {
+      const strictById = new Map(DEFAULT_SEARCH_SYNONYMS.map((s) => [s.id, s]));
+      const broadChecks: Record<string, string[]> = {
+        syn_lipseal: ['oil seal', 'oilseal', 'rotary seal', 'shaft seal', 'mechanical seal'],
+        syn_oilseal: ['lip seal', 'lipseal', 'rotary seal', 'mechanical seal'],
+        syn_bearing: ['ball bearing', 'needle bearing', 'thrust bearing', 'roller bearing', 'tapered bearing'],
+        syn_vbelt: ['timing belt', 'tooth belt', 'toothed belt', 'fan belt', 'fanbelt', 'poly belt'],
+      };
+      resolvedSynonyms = resolvedSynonyms.map((syn) => {
+        const markers = broadChecks[syn.id];
+        const strictDefault = strictById.get(syn.id);
+        if (!markers || !strictDefault) return syn;
+        const hasMixed = syn.terms.some((t) => markers.includes(t.trim().toLowerCase()));
+        return hasMixed ? { ...strictDefault, enabled: syn.enabled } : syn;
+      });
+      const existingSynIds = new Set(resolvedSynonyms.map((s) => s.id));
+      const missingSyns = DEFAULT_SEARCH_SYNONYMS.filter((s) => !existingSynIds.has(s.id));
+      if (missingSyns.length > 0) {
+        resolvedSynonyms = [...resolvedSynonyms, ...missingSyns];
+      }
+    }
+
+    const baseWarehouseLayout =
+      parsed.warehouseLayout?.zones?.length &&
+      !(
+        parsed.warehouseLayout.zones.some(
+          (z) => z.id === 'rack-A' || z.id === 'rack-B' || z.id === 'rack-C' || z.id === 'rack-E',
+        ) &&
+        !parsed.warehouseLayout.zones.some((z) => (z.rackArea || '').includes('.'))
+      )
+        ? parsed.warehouseLayout
+        : DEFAULT_SETTINGS.warehouseLayout;
+
+    // Strip legacy A.1 descriptive note while keeping user positions & custom notes intact
+    const cleanedWarehouseLayout = {
+      ...baseWarehouseLayout,
+      zones: baseWarehouseLayout.zones.map((z) =>
+        (z.note || '').trim() === LEGACY_A1_NOTE ? { ...z, note: '' } : z,
+      ),
+    };
 
     const nextSettings: AppSettings = {
       ...DEFAULT_SETTINGS,
@@ -186,16 +242,7 @@ function loadSavedSettings(): AppSettings {
         Array.isArray(parsed.colorRules) && parsed.colorRules.length > 0
           ? migrateColorRules(parsed.colorRules)
           : DEFAULT_SETTINGS.colorRules,
-      warehouseLayout:
-        parsed.warehouseLayout?.zones?.length &&
-        !(
-          parsed.warehouseLayout.zones.some(
-            (z) => z.id === 'rack-A' || z.id === 'rack-B' || z.id === 'rack-C' || z.id === 'rack-E',
-          ) &&
-          !parsed.warehouseLayout.zones.some((z) => (z.rackArea || '').includes('.'))
-        )
-          ? parsed.warehouseLayout
-          : DEFAULT_SETTINGS.warehouseLayout,
+      warehouseLayout: cleanedWarehouseLayout,
       dimensionTypes: syncDimensionKeywordsWithSynonyms(migratedDimTypes, resolvedSynonyms),
       searchSynonyms: resolvedSynonyms,
       customLocationRules: Array.isArray(parsed.customLocationRules)
@@ -292,6 +339,8 @@ export default function App() {
   const [partModalOpen, setPartModalOpen] = useState(false);
   const [warehouseTargetPart, setWarehouseTargetPart] = useState<SparePart | null>(null);
   const [warehouseTargetMachineCode, setWarehouseTargetMachineCode] = useState<string | null>(null);
+  const [warehouseSelectedZoneId, setWarehouseSelectedZoneId] = useState<string | null>(null);
+  const [warehouseTestLoc, setWarehouseTestLoc] = useState<string>('');
   const [ioModalOpen, setIoModalOpen] = useState(false);
   const [ioTab, setIoTab] = useState<'export' | 'import'>('export');
   const [importLogModalOpen, setImportLogModalOpen] = useState(false);
@@ -610,14 +659,15 @@ export default function App() {
 
           let finalRefs = storedRefs;
           try {
-            if (localStorage.getItem(BEARING_CATALOG_SEEDED_KEY) !== '1') {
+            if (localStorage.getItem(REF_CATALOGS_SEEDED_KEY) !== '1') {
               const existingIds = new Set(storedRefs.map((r) => r.id));
-              const missingBearingRefs = STANDARD_BEARING_REFS.filter((r) => !existingIds.has(r.id));
-              if (missingBearingRefs.length > 0) {
-                await upsertDimensionRefs(missingBearingRefs);
-                finalRefs = [...storedRefs, ...missingBearingRefs];
+              const missingRefs = ALL_STANDARD_REFS.filter((r) => !existingIds.has(r.id));
+              if (missingRefs.length > 0) {
+                await upsertDimensionRefs(missingRefs);
+                finalRefs = [...storedRefs, ...missingRefs];
               }
               localStorage.setItem(BEARING_CATALOG_SEEDED_KEY, '1');
+              localStorage.setItem(REF_CATALOGS_SEEDED_KEY, '1');
             }
           } catch {
             // keep existing storedRefs if localStorage/IDB seed fails
@@ -633,15 +683,16 @@ export default function App() {
       }
 
       const seed = await loadSeedFromCsv();
-      await replaceFullDataset(seed.parts, seed.machines, STANDARD_BEARING_REFS, seed.meta, []);
+      await replaceFullDataset(seed.parts, seed.machines, ALL_STANDARD_REFS, seed.meta, []);
       try {
         localStorage.setItem(BEARING_CATALOG_SEEDED_KEY, '1');
+        localStorage.setItem(REF_CATALOGS_SEEDED_KEY, '1');
       } catch {
         // ignore
       }
       setParts(seed.parts);
       setMachines(seed.machines);
-      setDimensionRefs(STANDARD_BEARING_REFS);
+      setDimensionRefs(ALL_STANDARD_REFS);
       setPartOverrides([]);
       setMeta(seed.meta);
     } catch (e) {
@@ -852,6 +903,8 @@ export default function App() {
         machineInitialSearch,
         warehouseTargetPart,
         warehouseTargetMachineCode,
+        warehouseSelectedZoneId,
+        warehouseTestLoc,
         scrollTop: currentScroll,
       },
     ]);
@@ -865,6 +918,8 @@ export default function App() {
     machineInitialSearch,
     warehouseTargetPart,
     warehouseTargetMachineCode,
+    warehouseSelectedZoneId,
+    warehouseTestLoc,
   ]);
 
   const popNavSnapshot = useCallback(() => {
@@ -880,6 +935,8 @@ export default function App() {
       setMachineInitialSearch(last.machineInitialSearch);
       setWarehouseTargetPart(last.warehouseTargetPart);
       setWarehouseTargetMachineCode(last.warehouseTargetMachineCode);
+      setWarehouseSelectedZoneId(last.warehouseSelectedZoneId);
+      setWarehouseTestLoc(last.warehouseTestLoc);
       scrollTopByViewRef.current[last.view] = last.scrollTop;
       setRestoredScrolls((cur) => ({ ...cur, [last.view]: last.scrollTop }));
       logActivity('navigation', 'Kembali', `Kembali ke ${VIEW_LABELS[last.view]}`);
@@ -1150,6 +1207,29 @@ export default function App() {
       'crud',
       'Muat Katalog Bearing',
       `Menambahkan ${missing.length} referensi dimensi bearing standar (Ball, Needle, Thrust, Tapered, Roller)`,
+    );
+  };
+
+  const handleLoadAllStandardCatalogs = async () => {
+    const existingIds = new Set(dimensionRefs.map((r) => r.id));
+    const missing = ALL_STANDARD_REFS.filter((r) => !existingIds.has(r.id));
+    if (missing.length === 0) {
+      notify('Seluruh katalog standar dimensi sudah tersimpan di arsip.');
+      return;
+    }
+    await upsertDimensionRefs(missing);
+    setDimensionRefs((prev) => [...prev, ...missing]);
+    try {
+      localStorage.setItem(BEARING_CATALOG_SEEDED_KEY, '1');
+      localStorage.setItem(REF_CATALOGS_SEEDED_KEY, '1');
+    } catch {
+      // ignore
+    }
+    notify(`${missing.length} arsip referensi standar ditambahkan.`);
+    logActivity(
+      'crud',
+      'Muat Semua Katalog Standar',
+      `Menambahkan ${missing.length} referensi standar offline (Bearing, O-Ring, Belt, Seal, Snap Ring, Rantai, Baut, Flange, Pneumatik, Bushing, Kabel, Baterai)`,
     );
   };
 
@@ -1475,6 +1555,8 @@ export default function App() {
             }}
             onCheckLocation={(part) => {
               pushNavSnapshot();
+              setWarehouseSelectedZoneId(null);
+              setWarehouseTestLoc('');
               setWarehouseTargetMachineCode(null);
               setWarehouseTargetPart(part);
               setView('warehouse');
@@ -1539,6 +1621,8 @@ export default function App() {
             }}
             onViewMachineOnMap={(code) => {
               pushNavSnapshot();
+              setWarehouseSelectedZoneId(null);
+              setWarehouseTestLoc('');
               setWarehouseTargetPart(null);
               setWarehouseTargetMachineCode(code);
               setView('warehouse');
@@ -1556,6 +1640,10 @@ export default function App() {
             customLocationRules={settings.customLocationRules || []}
             targetPart={warehouseTargetPart}
             targetMachineCode={warehouseTargetMachineCode}
+            persistedSelectedZoneId={warehouseSelectedZoneId}
+            onSelectedZoneIdChange={setWarehouseSelectedZoneId}
+            persistedTestLoc={warehouseTestLoc}
+            onTestLocChange={setWarehouseTestLoc}
             onClearTarget={() => {
               setWarehouseTargetPart(null);
               setWarehouseTargetMachineCode(null);
@@ -1621,6 +1709,8 @@ export default function App() {
             }}
             onCheckLocation={(part) => {
               pushNavSnapshot();
+              setWarehouseSelectedZoneId(null);
+              setWarehouseTestLoc('');
               setWarehouseTargetMachineCode(null);
               setWarehouseTargetPart(part);
               setView('warehouse');
@@ -1697,6 +1787,7 @@ export default function App() {
             onDeleteRef={handleDeleteDimRef}
             onClearRefs={handleClearDimRefs}
             onLoadBearingCatalog={handleLoadBearingCatalog}
+            onLoadAllStandardCatalogs={handleLoadAllStandardCatalogs}
             onClearActivityLogs={async () => {
               await clearActivityLogs();
               setActivityLogs([]);
@@ -1718,6 +1809,8 @@ export default function App() {
             onBatchApplySuggestedLocations={handleBatchApplySuggestedLocations}
             onCheckLocation={(part) => {
               pushNavSnapshot();
+              setWarehouseSelectedZoneId(null);
+              setWarehouseTestLoc('');
               setWarehouseTargetMachineCode(null);
               setWarehouseTargetPart(part);
               setView('warehouse');

@@ -45,6 +45,10 @@ interface WarehouseMapViewProps {
   onSelectRackCell?: (locationQuery: string) => void;
   onUpdateLayout?: (layout: WarehouseLayout, summary?: string) => void;
   onOverlayChange?: (id: string, closer: (() => void) | null) => void;
+  persistedSelectedZoneId?: string | null;
+  onSelectedZoneIdChange?: (id: string | null) => void;
+  persistedTestLoc?: string;
+  onTestLocChange?: (val: string) => void;
   isModal?: boolean;
 }
 
@@ -77,8 +81,42 @@ const ROMAN_SET = new Set(ROMAN_ORDER);
 
 const MAX_GRID_COLS = 150;
 const MAX_GRID_ROWS = 120;
+const MAX_RACK_LANE = 5;
 const MAP_UNDO_STORAGE_KEY = 'gudangpart_map_undo_snapshot';
 const MAP_MANUAL_STORAGE_KEY = 'gudangpart_map_manual_modified';
+const MAP_HIDE_COUNTS_KEY = 'gudangpart_map_hide_counts';
+const LEGACY_A1_NOTE = 'Kelompok A rak 1 (cth: A.1 - 3.4 atau A.1 - 5 penuh)';
+
+/** Compute grid footprint (w, h) using snake layout with max 5 cells per lane. */
+function getRackGridFootprint(boxes: number, isVertical: boolean): { w: number; h: number } {
+  const safe = Math.max(1, Math.min(20, boxes));
+  const laneLen = Math.min(MAX_RACK_LANE, safe);
+  const lanes = Math.ceil(safe / MAX_RACK_LANE);
+  return isVertical ? { w: lanes, h: laneLen } : { w: laneLen, h: lanes };
+}
+
+/** Generate CSS Grid coordinates (1-based) in boustrophedon/snake order (box 6 sits beside box 5). */
+function buildSnakeCells(
+  boxes: number,
+  isVertical: boolean,
+  boxOrder: 'normal' | 'reverse' = 'normal',
+): Array<{ boxNum: number; col: number; row: number }> {
+  const safe = Math.max(1, Math.min(20, boxes));
+  const laneLen = Math.min(MAX_RACK_LANE, safe);
+  const cells: Array<{ boxNum: number; col: number; row: number }> = [];
+  for (let i = 0; i < safe; i++) {
+    const boxNum = boxOrder === 'reverse' ? safe - i : i + 1;
+    const lane = Math.floor(i / MAX_RACK_LANE);
+    const pos = i % MAX_RACK_LANE;
+    const snaked = lane % 2 === 0 ? pos : laneLen - 1 - pos;
+    if (isVertical) {
+      cells.push({ boxNum, col: lane + 1, row: snaked + 1 });
+    } else {
+      cells.push({ boxNum, col: snaked + 1, row: lane + 1 });
+    }
+  }
+  return cells;
+}
 
 /** True for letter-group racks (e.g. A.1, B.2, C.5, E.1, or single non-Roman letters A, B, C, D, E...) */
 function isLetterRackArea(area: string): boolean {
@@ -213,10 +251,47 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
   onSelectRackCell,
   onUpdateLayout,
   onOverlayChange,
+  persistedSelectedZoneId,
+  onSelectedZoneIdChange,
+  persistedTestLoc,
+  onTestLocChange,
   isModal = false,
 }) => {
-  const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
-  const [testLocInput, setTestLocInput] = useState('');
+  const [localSelectedZoneId, setLocalSelectedZoneId] = useState<string | null>(null);
+  const [localTestLocInput, setLocalTestLocInput] = useState('');
+  const selectedZoneId =
+    persistedSelectedZoneId !== undefined ? persistedSelectedZoneId : localSelectedZoneId;
+  const setSelectedZoneId = useCallback(
+    (val: string | null) => {
+      if (onSelectedZoneIdChange) onSelectedZoneIdChange(val);
+      else setLocalSelectedZoneId(val);
+    },
+    [onSelectedZoneIdChange],
+  );
+  const testLocInput =
+    persistedTestLoc !== undefined ? persistedTestLoc : localTestLocInput;
+  const setTestLocInput = useCallback(
+    (val: string) => {
+      if (onTestLocChange) onTestLocChange(val);
+      else setLocalTestLocInput(val);
+    },
+    [onTestLocChange],
+  );
+  const [hideCellCounts, setHideCellCounts] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(MAP_HIDE_COUNTS_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleHideCellCounts = (checked: boolean) => {
+    setHideCellCounts(checked);
+    try {
+      window.localStorage.setItem(MAP_HIDE_COUNTS_KEY, checked ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  };
   const [showAddZone, setShowAddZone] = useState(false);
   const [zoneError, setZoneError] = useState('');
   const [pendingPlaceArea, setPendingPlaceArea] = useState<string | null>(null);
@@ -424,13 +499,14 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       const boxes = Math.max(1, Math.min(20, st?.maxBox || 5));
       const tiers = Math.max(1, Math.min(15, st?.maxTier || 5));
       const isVertical = isLetterRackArea(key);
+      const fp = getRackGridFootprint(boxes, isVertical);
       return {
         hasStockData: !!st,
         count: st?.count || 0,
         boxes,
         tiers,
-        w: isVertical ? 1 : boxes,
-        h: isVertical ? boxes : 1,
+        w: fp.w,
+        h: fp.h,
         isVertical,
         usesLetterTiers: st?.usesLetterTiers || false,
       };
@@ -815,10 +891,14 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
             const st = rackStatsMap.get(area);
             const boxes = Math.max(1, Math.min(20, st?.maxBox || existing?.boxes || 5));
             const tiers = Math.max(1, Math.min(15, st?.maxTier || existing?.tiers || 5));
-            return { area, boxes, tiers, w: 1, h: boxes };
+            const fp = getRackGridFootprint(boxes, true);
+            return { area, boxes, tiers, w: fp.w, h: fp.h };
           });
 
-          const groupWidth = items.length + Math.floor(Math.max(0, items.length - 1) / 2);
+          const groupWidth = items.reduce(
+            (sum, it, idx) => sum + it.w + (idx < items.length - 1 ? (idx % 2 === 1 ? 1 : 0) : 0),
+            0,
+          );
           const groupMaxH = Math.max(...items.map((it) => it.h));
 
           if (groupX > startX && groupX + groupWidth > wrapWidth) {
@@ -842,7 +922,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                 hit = true;
                 break;
               }
-              offsetX += idx % 2 === 1 ? 2 : 1; // adjacent pair, then skip 1 empty col
+              offsetX += it.w + (idx % 2 === 1 ? 1 : 0); // adjacent pair, then skip 1 empty col
             }
             if (!hit) {
               foundSlot = true;
@@ -860,7 +940,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
             placed.push(
               makeRackZone(it.area, targetX + offsetX, targetY, it.w, it.h, it.boxes, it.tiers),
             );
-            offsetX += idx % 2 === 1 ? 2 : 1;
+            offsetX += it.w + (idx % 2 === 1 ? 1 : 0);
           }
 
           bandMaxH = Math.max(bandMaxH, targetY - curY + groupMaxH);
@@ -879,8 +959,9 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
           const st = rackStatsMap.get(area);
           const boxes = Math.max(1, Math.min(20, st?.maxBox || existing?.boxes || 5));
           const tiers = Math.max(1, Math.min(15, st?.maxTier || existing?.tiers || 5));
-          const w = boxes;
-          const h = 1;
+          const fp = getRackGridFootprint(boxes, false);
+          const w = fp.w;
+          const h = fp.h;
 
           let placedThis = false;
           let safety = 0;
@@ -1274,13 +1355,10 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     let clampedH = Math.max(1, Math.min(zH, Math.max(layout.rows, zH, 1)));
     let finalBoxes = Math.max(1, Math.min(20, zBoxes));
     if (zKind === 'rack') {
-      if (clampedH > clampedW) {
-        clampedH = finalBoxes;
-        clampedW = 1;
-      } else {
-        clampedW = finalBoxes;
-        clampedH = 1;
-      }
+      const isVert = clampedH > clampedW;
+      const fp = getRackGridFootprint(finalBoxes, isVert);
+      clampedW = fp.w;
+      clampedH = fp.h;
     }
     const neededCols = Math.min(MAX_GRID_COLS, Math.max(effectiveCols, zX + clampedW));
     const neededRows = Math.min(MAX_GRID_ROWS, Math.max(effectiveRows, zY + clampedH));
@@ -1838,142 +1916,164 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                     'bg-emerald-100 text-emerald-950 border-emerald-500 hover:bg-emerald-200 dark:bg-emerald-950/90 dark:text-emerald-200 dark:border-emerald-600 dark:hover:bg-emerald-900';
                 }
 
-                const rackBoxCount = z.kind === 'rack' ? Math.max(1, z.boxes ?? Math.max(z.w, z.h)) : 0;
-                const isVerticalRack = z.h > z.w;
-                const orderedBoxNums =
+                const rackBoxCount = z.kind === 'rack' ? Math.max(1, z.boxes ?? z.w * z.h) : 0;
+                const isVerticalRack = z.kind === 'rack' ? z.h > z.w : false;
+                const snakeFp =
                   z.kind === 'rack'
-                    ? Array.from({ length: rackBoxCount }, (_, idx) =>
-                        z.boxOrder === 'reverse' ? rackBoxCount - idx : idx + 1,
-                      )
+                    ? getRackGridFootprint(rackBoxCount, isVerticalRack)
+                    : { w: z.w, h: z.h };
+                const snakeCells =
+                  z.kind === 'rack'
+                    ? buildSnakeCells(rackBoxCount, isVerticalRack, z.boxOrder || 'normal')
                     : [];
+                const showFloatingLabel = z.kind === 'rack' && rackBoxCount > 0 && !machineCountHere;
+                const labelText = z.rackArea || z.label;
+                const labelHeight = Math.max(10, Math.round(cellSize * 0.44));
+                const labelFont = Math.max(7, Math.min(10, Math.round(cellSize * 0.3)));
+                const placeLabelLeft = !isVerticalRack && drawX > 0;
 
                 return (
-                  <button
+                  <div
                     key={z.id}
-                    type="button"
-                    onPointerDown={(ev) => startZoneDrag(ev, z)}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      if (editMode && onUpdateLayout && pendingPlaceArea) {
-                        if (z.kind === 'rack') {
-                          setZoneError(
-                            `Rak tidak boleh bertumpukan dengan rak lain (${z.label}). Pilih kotak kosong atau area ruangan tanpa rak.`,
-                          );
-                          return;
-                        }
-                        const parentRect = gridRef.current!.getBoundingClientRect();
-                        const gx = Math.floor((ev.clientX - parentRect.left) / cellSize);
-                        const gy = Math.floor((ev.clientY - parentRect.top) / cellSize);
-                        placeRackAtGrid(pendingPlaceArea, gx, gy);
-                        return;
-                      }
-                      if (!editMode || !onUpdateLayout) setSelectedZoneId(z.id);
-                    }}
-                    title={`${z.label}${z.rackArea ? ` (Area ${z.rackArea})` : ''}${z.kind === 'rack' && z.boxes ? ` · ${z.boxes}K×${z.tiers || 1}T` : ''}${z.boxOrder === 'reverse' ? ' · Urutan N→1' : ''}${machineCountHere > 0 ? ` · ${machineCountHere} part mesin ${targetMachineCode}` : ''}${editMode ? ' · Seret untuk memindah / Klik untuk edit' : ''}`}
                     style={{
                       left: drawX * cellSize,
                       top: drawY * cellSize,
                       width: z.w * cellSize,
                       height: z.h * cellSize,
                     }}
-                    className={`absolute flex touch-none flex-col overflow-hidden rounded-sm border text-center leading-tight ${
-                      z.kind === 'rack' && orderedBoxNums.length > 0 && !machineCountHere
-                        ? 'items-stretch justify-between p-0'
-                        : 'items-center justify-center px-0.5'
-                    } ${
-                      isDragging ? 'cursor-grabbing opacity-90' : editMode ? 'cursor-grab transition-colors duration-100' : 'cursor-pointer transition-all duration-150'
-                    } ${zIndexClass} ${bgClass} ${
-                      isSelected && !isMatchedRack && !isDragging ? 'ring-2 ring-blue-500' : ''
-                    }`}
+                    className={`pointer-events-none absolute overflow-visible ${zIndexClass}`}
                   >
-                    {z.kind === 'rack' && orderedBoxNums.length > 0 && !machineCountHere ? (
-                      <>
+                    {/* Floating half-height rack label outside the box grid (does not consume a grid cell) */}
+                    {showFloatingLabel && (
+                      <span
+                        className={`pointer-events-none absolute z-10 whitespace-nowrap rounded-xs px-1 font-mono font-bold leading-none shadow-2xs ${
+                          isWholeRackLit
+                            ? 'bg-blue-700 text-white'
+                            : isMatchedPartRack
+                              ? 'bg-blue-600 text-white'
+                              : 'border border-emerald-500/70 bg-emerald-50 text-emerald-950 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-200'
+                        }`}
+                        style={
+                          placeLabelLeft
+                            ? {
+                                right: '100%',
+                                top: '50%',
+                                transform: 'translateY(-50%)',
+                                marginRight: '2px',
+                                height: `${labelHeight}px`,
+                                lineHeight: `${labelHeight}px`,
+                                fontSize: `${labelFont}px`,
+                              }
+                            : {
+                                bottom: '100%',
+                                left: 0,
+                                marginBottom: '1px',
+                                height: `${labelHeight}px`,
+                                lineHeight: `${labelHeight}px`,
+                                fontSize: `${labelFont}px`,
+                              }
+                        }
+                      >
+                        {labelText}
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      onPointerDown={(ev) => startZoneDrag(ev, z)}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        if (editMode && onUpdateLayout && pendingPlaceArea) {
+                          if (z.kind === 'rack') {
+                            setZoneError(
+                              `Rak tidak boleh bertumpukan dengan rak lain (${z.label}). Pilih kotak kosong atau area ruangan tanpa rak.`,
+                            );
+                            return;
+                          }
+                          const parentRect = gridRef.current!.getBoundingClientRect();
+                          const gx = Math.floor((ev.clientX - parentRect.left) / cellSize);
+                          const gy = Math.floor((ev.clientY - parentRect.top) / cellSize);
+                          placeRackAtGrid(pendingPlaceArea, gx, gy);
+                          return;
+                        }
+                        if (!editMode || !onUpdateLayout) setSelectedZoneId(z.id);
+                      }}
+                      title={`${z.label}${z.rackArea ? ` (Area ${z.rackArea})` : ''}${z.kind === 'rack' && z.boxes ? ` · ${z.boxes}K×${z.tiers || 1}T` : ''}${z.boxOrder === 'reverse' ? ' · Urutan N→1' : ''}${machineCountHere > 0 ? ` · ${machineCountHere} part mesin ${targetMachineCode}` : ''}${editMode ? ' · Seret untuk memindah / Klik untuk edit' : ''}`}
+                      className={`pointer-events-auto flex h-full w-full touch-none overflow-hidden rounded-sm border text-center leading-tight ${
+                        showFloatingLabel ? 'p-0' : 'flex-col items-center justify-center px-0.5'
+                      } ${
+                        isDragging
+                          ? 'cursor-grabbing opacity-90'
+                          : editMode
+                            ? 'cursor-grab transition-colors duration-100'
+                            : 'cursor-pointer transition-all duration-150'
+                      } ${bgClass} ${
+                        isSelected && !isMatchedRack && !isDragging ? 'ring-2 ring-blue-500' : ''
+                      }`}
+                    >
+                      {showFloatingLabel ? (
                         <div
-                          className={`flex shrink-0 items-center gap-0.5 px-0.5 font-semibold leading-none ${
-                            isVerticalRack ? 'justify-center' : 'justify-between px-1'
-                          } ${
-                            isWholeRackLit
-                              ? 'bg-blue-700/90 text-white'
-                              : isMatchedPartRack
-                                ? 'bg-blue-600/15 text-blue-950 dark:bg-blue-500/20 dark:text-blue-100'
-                                : 'bg-black/[0.06] dark:bg-white/[0.06]'
-                          }`}
+                          className="grid h-full w-full"
                           style={{
-                            height: `${Math.max(9, Math.min(13, 11 * zoom))}px`,
-                            fontSize: `${Math.max(6.5, Math.min(10, 8.5 * zoom))}px`,
+                            gridTemplateColumns: `repeat(${snakeFp.w}, minmax(0, 1fr))`,
+                            gridTemplateRows: `repeat(${snakeFp.h}, minmax(0, 1fr))`,
                           }}
                         >
-                          <span className="truncate">{z.rackArea || z.label}</span>
-                          {z.tiers && !isVerticalRack && (
-                            <span className="shrink-0 font-mono opacity-75">
-                              {z.tiers}T
-                            </span>
-                          )}
-                        </div>
-                        <div
-                          className={`flex min-h-0 flex-1 ${
-                            isVerticalRack ? 'flex-col divide-y' : 'flex-row divide-x'
-                          } ${
-                            isWholeRackLit
-                              ? 'divide-blue-400/50'
-                              : 'divide-emerald-500/35 dark:divide-emerald-700/60'
-                          }`}
-                        >
-                          {orderedBoxNums.map((boxNum) => {
+                          {snakeCells.map(({ boxNum, col, row }) => {
                             const isBoxHit = isMatchedPartRack && targetBoxNum === boxNum;
                             return (
                               <div
                                 key={boxNum}
-                                className={`flex min-h-0 min-w-0 flex-1 items-center justify-center font-mono font-bold transition-colors ${
+                                style={{ gridColumn: col, gridRow: row }}
+                                className={`flex min-h-0 min-w-0 items-center justify-center border-[0.5px] font-mono font-bold transition-colors ${
                                   isBoxHit
-                                    ? 'bg-blue-600 text-white ring-2 ring-inset ring-white shadow-inner dark:bg-blue-500'
+                                    ? 'border-white bg-blue-600 text-white ring-2 ring-inset ring-white shadow-inner dark:bg-blue-500'
                                     : isMatchedPartRack
-                                      ? 'bg-blue-50/80 text-blue-800/75 dark:bg-slate-800/80 dark:text-blue-200/70'
+                                      ? 'border-blue-300/60 bg-blue-50/80 text-blue-800/75 dark:border-blue-800/60 dark:bg-slate-800/80 dark:text-blue-200/70'
                                       : isWholeRackLit
-                                        ? 'bg-blue-600 text-white'
-                                        : ''
+                                        ? 'border-blue-400/50 bg-blue-600 text-white'
+                                        : 'border-emerald-500/35 dark:border-emerald-700/60'
                                 }`}
-                                style={{
-                                  fontSize: `${Math.max(7, Math.min(11, 9 * zoom))}px`,
-                                }}
                               >
-                                {boxNum}
+                                <span style={{ fontSize: `${Math.max(7, Math.min(11, 9.5 * zoom))}px` }}>
+                                  {boxNum}
+                                </span>
                               </div>
                             );
                           })}
                         </div>
-                      </>
-                    ) : (
-                      <>
-                        <span
-                          className="w-full truncate font-semibold"
-                          style={{ fontSize: `${Math.max(8, Math.min(11, 10 * zoom))}px` }}
-                        >
-                          {z.label}
-                        </span>
-                        {machineCountHere > 0 ? (
+                      ) : (
+                        <>
                           <span
-                            className="font-mono font-bold"
-                            style={{ fontSize: `${Math.max(7, Math.min(10, 9 * zoom))}px` }}
+                            className="w-full truncate font-semibold"
+                            style={{ fontSize: `${Math.max(8, Math.min(11, 10 * zoom))}px` }}
                           >
-                            {machineCountHere} item
+                            {z.label}
                           </span>
-                        ) : (
-                          z.kind === 'rack' &&
-                          z.boxes &&
-                          z.tiers &&
-                          z.h >= 1 && (
+                          {machineCountHere > 0 ? (
                             <span
-                              className="opacity-75"
-                              style={{ fontSize: `${Math.max(7, Math.min(10, 8.5 * zoom))}px` }}
+                              className="font-mono font-bold"
+                              style={{ fontSize: `${Math.max(7, Math.min(10, 9 * zoom))}px` }}
                             >
-                              {z.boxes}K×{z.tiers}T
+                              {machineCountHere} item
                             </span>
-                          )
-                        )}
-                      </>
-                    )}
-                  </button>
+                          ) : (
+                            z.kind === 'rack' &&
+                            z.boxes &&
+                            z.tiers &&
+                            z.h >= 1 && (
+                              <span
+                                className="opacity-75"
+                                style={{ fontSize: `${Math.max(7, Math.min(10, 8.5 * zoom))}px` }}
+                              >
+                                {z.boxes}K×{z.tiers}T
+                              </span>
+                            )
+                          )}
+                        </>
+                      )}
+                    </button>
+                  </div>
                 );
               })}
 
@@ -2035,7 +2135,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
             </span>
           </button>
         ) : (
-          <div className="flex max-h-56 shrink-0 flex-col gap-2 overflow-y-auto rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900 lg:max-h-none lg:w-64">
+          <div className="flex max-h-64 shrink-0 flex-col gap-2 overflow-y-auto rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900 lg:max-h-none lg:w-80 xl:w-[348px]">
             <div className="flex items-center justify-between border-b border-slate-100 pb-1.5 dark:border-slate-800">
               <h3 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
                 Informasi Rak
@@ -2104,7 +2204,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                   )}
                 </div>
 
-                {activeZone.note && (
+                {activeZone.note && activeZone.note.trim() !== LEGACY_A1_NOTE && (
                   <p className="rounded bg-slate-50 p-2 text-[11px] text-slate-600 dark:bg-slate-800/70 dark:text-slate-300">
                     {activeZone.note}
                   </p>
@@ -2161,6 +2261,9 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                         if ((fullTierCountMap.get(`${areaUpper}|${t}`) || 0) > 0) {
                           rackHasFullTier = true;
                         }
+                        if (isTargetArea && parsedTarget?.tier === t && parsedTarget?.box === null) {
+                          rackHasFullTier = true;
+                        }
                         for (let b = 1; b <= totalBoxes; b++) {
                           if (cellStackMap.get(`${areaUpper}|${t}|${b}`)?.hasStacked) {
                             rackHasStacked = true;
@@ -2169,193 +2272,202 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                       }
 
                       return (
-                        <div className="space-y-1.5 overflow-x-auto">
-                          {Array.from({ length: totalTiers }, (_, tIdx) => {
-                            const tierNum = totalTiers - tIdx;
-                            const tierDisp = useLetters
-                              ? String.fromCharCode(64 + tierNum)
-                              : `${tierNum}`;
-                            const rowBadge = useLetters ? tierDisp : `T${tierNum}`;
-                            const fullTierCount =
-                              fullTierCountMap.get(`${areaUpper}|${tierNum}`) || 0;
-                            const isTargetFullTier =
-                              isTargetArea &&
-                              parsedTarget?.tier === tierNum &&
-                              parsedTarget?.box === null;
-                            const tierFilterLoc = `${activeZone.rackArea} - ${tierDisp}`;
-                            const hasAnyBoxItemOnTier = orderedBoxes.some(
-                              (boxNum) =>
-                                (cellCountMap.get(`${areaUpper}|${tierNum}|${boxNum}`) || 0) > 0,
-                            );
-                            const showFullTierBar = fullTierCount > 0 || isTargetFullTier;
-                            const showBoxGrid = !showFullTierBar || hasAnyBoxItemOnTier;
+                        <div className="space-y-1.5">
+                          <label className="flex cursor-pointer select-none items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
+                            <input
+                              type="checkbox"
+                              checked={hideCellCounts}
+                              onChange={(e) => toggleHideCellCounts(e.target.checked)}
+                              className="h-3 w-3 accent-blue-600"
+                            />
+                            <span>Sembunyikan jumlah part di kotak</span>
+                          </label>
 
-                            return (
-                              <div key={tierNum} className="flex items-stretch gap-1">
-                                <span
-                                  className="flex w-5 shrink-0 items-center justify-end text-right font-mono text-[9px] font-semibold text-slate-400"
-                                  title={
-                                    useLetters
-                                      ? `Tingkat ${tierDisp} (${tierNum})`
-                                      : `Tingkat ${tierNum}`
-                                  }
-                                >
-                                  {rowBadge}
-                                </span>
-                                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                  {/* Elongated single bar when part has no box number (spans boxes 1..N) */}
-                                  {showFullTierBar && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onSelectRackCell?.(tierFilterLoc)}
-                                      title={`Tingkat ${tierDisp} penuh (kotak 1–${totalBoxes}, part besar tanpa box · ${fullTierCount} item) — Klik untuk memfilter Stok`}
-                                      className={`flex h-7 w-full items-center justify-center gap-1.5 rounded border px-2 font-mono text-[9px] font-semibold transition-colors ${
-                                        onSelectRackCell ? 'cursor-pointer' : 'cursor-default'
-                                      } ${
-                                        isTargetFullTier
-                                          ? 'border-blue-700 bg-blue-600 text-white shadow-sm hover:bg-blue-700'
-                                          : 'border-amber-400 bg-amber-50 text-amber-900 hover:border-blue-400 hover:bg-blue-50 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200'
-                                      }`}
-                                    >
-                                      <span>
-                                        {tierDisp}.1–{totalBoxes} · Tanpa box
-                                      </span>
-                                      {fullTierCount > 0 && (
-                                        <span
-                                          className={
-                                            isTargetFullTier ? 'text-blue-100' : 'opacity-80'
-                                          }
-                                        >
-                                          ({fullTierCount})
-                                        </span>
-                                      )}
-                                    </button>
-                                  )}
+                          <div className="space-y-1">
+                            {Array.from({ length: totalTiers }, (_, tIdx) => {
+                              const tierNum = totalTiers - tIdx;
+                              const tierDisp = useLetters
+                                ? String.fromCharCode(64 + tierNum)
+                                : `${tierNum}`;
+                              const rowBadge = useLetters ? tierDisp : `T${tierNum}`;
+                              const fullTierCount =
+                                fullTierCountMap.get(`${areaUpper}|${tierNum}`) || 0;
+                              const isTargetFullTier =
+                                isTargetArea &&
+                                parsedTarget?.tier === tierNum &&
+                                parsedTarget?.box === null;
+                              const tierFilterLoc = `${activeZone.rackArea} - ${tierDisp}`;
+                              const exactTierQuery = `"${tierFilterLoc}"`;
+                              const showFullTierSlot = fullTierCount > 0 || isTargetFullTier;
 
-                                  {/* Regular horizontal box grid (1..N) */}
-                                  {showBoxGrid && (
-                                    <div
-                                      className="grid flex-1 gap-1"
-                                      style={{
-                                        gridTemplateColumns: `repeat(${totalBoxes}, minmax(28px, 1fr))`,
-                                      }}
-                                    >
-                                      {orderedBoxes.map((boxNum) => {
-                                        const isExactCell =
-                                          isTargetArea &&
-                                          parsedTarget?.box === boxNum &&
-                                          (parsedTarget?.tier === tierNum ||
-                                            parsedTarget?.tier === null);
-                                        const isSameBoxCol =
-                                          isTargetArea &&
-                                          parsedTarget?.box === boxNum &&
-                                          parsedTarget?.tier !== null &&
-                                          parsedTarget?.tier !== tierNum;
-                                        const stackKey = `${areaUpper}|${tierNum}|${boxNum}`;
-                                        const stack = cellStackMap.get(stackKey);
-                                        const cellCount = stack?.total || 0;
-                                        const filterLoc = `${activeZone.rackArea} - ${tierDisp}.${boxNum}`;
-                                        const cellText = `${tierDisp}.${boxNum}`;
+                              return (
+                                <div key={tierNum} className="flex items-stretch gap-1">
+                                  <span
+                                    className="flex w-5 shrink-0 items-center justify-end text-right font-mono text-[9px] font-semibold text-slate-400"
+                                    title={
+                                      useLetters
+                                        ? `Tingkat ${tierDisp} (${tierNum})`
+                                        : `Tingkat ${tierNum}`
+                                    }
+                                  >
+                                    {rowBadge}
+                                  </span>
 
-                                        // Dual stacked box rendering when cell has "Bawah" / "Atas"
-                                        if (stack?.hasStacked) {
-                                          const topHit =
-                                            isExactCell && parsedTarget?.stackPos !== 'bawah';
-                                          const bottomHit =
-                                            isExactCell && parsedTarget?.stackPos === 'bawah';
-                                          return (
-                                            <button
-                                              key={boxNum}
-                                              type="button"
-                                              onClick={() => onSelectRackCell?.(filterLoc)}
-                                              title={`Tingkat ${tierDisp} · Box ${boxNum} (2 kotak ditumpuk dalam 1 tingkat) — Atas: ${stack.topCount} item, Bawah: ${stack.bawahCount} item — Klik untuk memfilter Stok`}
-                                              className={`flex h-9 flex-col overflow-hidden rounded border font-mono text-[8px] leading-none font-medium transition-colors ${
-                                                onSelectRackCell ? 'cursor-pointer' : 'cursor-default'
-                                              } ${
-                                                isExactCell
-                                                  ? 'border-blue-700 shadow-sm'
-                                                  : isSameBoxCol
-                                                    ? 'border-blue-400'
-                                                    : 'border-teal-400 dark:border-teal-700'
-                                              }`}
-                                            >
-                                              <div
-                                                className={`flex w-full flex-1 items-center justify-center border-b px-0.5 ${
-                                                  topHit
-                                                    ? 'border-blue-500 bg-blue-600 text-white'
-                                                    : isSameBoxCol
-                                                      ? 'border-blue-300 bg-blue-100 text-blue-900 dark:bg-blue-950/60 dark:text-blue-200'
-                                                      : stack.topCount > 0
-                                                        ? 'border-teal-300 bg-emerald-50/80 text-emerald-900 dark:border-teal-800 dark:bg-emerald-950/40 dark:text-emerald-200'
-                                                        : 'border-slate-200 bg-slate-50 text-slate-400 dark:border-slate-700 dark:bg-slate-800'
-                                                }`}
-                                              >
-                                                <span>
-                                                  {cellText}
-                                                  {stack.topCount > 0 ? ` (${stack.topCount})` : ''}
-                                                </span>
-                                              </div>
-                                              <div
-                                                className={`flex w-full flex-1 items-center justify-center px-0.5 ${
-                                                  bottomHit
-                                                    ? 'bg-blue-600 text-white'
-                                                    : isSameBoxCol
-                                                      ? 'bg-blue-50 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300'
-                                                      : 'bg-teal-50 text-teal-900 dark:bg-teal-950/60 dark:text-teal-200'
-                                                }`}
-                                              >
-                                                <span>B ({stack.bawahCount})</span>
-                                              </div>
-                                            </button>
-                                          );
-                                        }
+                                  {/* Main uniform box grid (1..N) */}
+                                  <div
+                                    className="grid min-w-0 flex-1 gap-0.5"
+                                    style={{
+                                      gridTemplateColumns: `repeat(${totalBoxes}, minmax(0, 1fr))`,
+                                    }}
+                                  >
+                                    {orderedBoxes.map((boxNum) => {
+                                      const isExactCell =
+                                        isTargetArea &&
+                                        parsedTarget?.box === boxNum &&
+                                        (parsedTarget?.tier === tierNum ||
+                                          parsedTarget?.tier === null);
+                                      const isSameBoxCol =
+                                        isTargetArea &&
+                                        parsedTarget?.box === boxNum &&
+                                        parsedTarget?.tier !== null &&
+                                        parsedTarget?.tier !== tierNum;
+                                      const stackKey = `${areaUpper}|${tierNum}|${boxNum}`;
+                                      const stack = cellStackMap.get(stackKey);
+                                      const cellCount = stack?.total || 0;
+                                      const filterLoc = `${activeZone.rackArea} - ${tierDisp}.${boxNum}`;
+                                      const exactFilterQuery = `"${filterLoc}"`;
+                                      const cellText = `${tierDisp}.${boxNum}`;
 
+                                      // Dual stacked box rendering when cell has "Bawah" / "Atas"
+                                      if (stack?.hasStacked) {
+                                        const topHit =
+                                          isExactCell && parsedTarget?.stackPos !== 'bawah';
+                                        const bottomHit =
+                                          isExactCell && parsedTarget?.stackPos === 'bawah';
                                         return (
                                           <button
                                             key={boxNum}
                                             type="button"
-                                            onClick={() => onSelectRackCell?.(filterLoc)}
-                                            title={`Tingkat ${tierDisp} · Box ${boxNum} (${filterLoc} · ${cellCount} item) — Klik untuk memfilter Stok`}
-                                            className={`flex h-7 flex-col items-center justify-center rounded border font-mono text-[9px] leading-none font-medium transition-colors ${
+                                            onClick={() => onSelectRackCell?.(exactFilterQuery)}
+                                            title={`Tingkat ${tierDisp} · Box ${boxNum} (2 kotak ditumpuk) — Atas: ${stack.topCount}, Bawah: ${stack.bawahCount} — Klik exact match`}
+                                            className={`flex h-9 min-w-0 flex-col overflow-hidden rounded border font-mono text-[8px] leading-none font-medium transition-colors ${
                                               onSelectRackCell ? 'cursor-pointer' : 'cursor-default'
                                             } ${
                                               isExactCell
-                                                ? 'border-blue-700 bg-blue-600 text-white shadow-sm hover:bg-blue-700'
+                                                ? 'border-blue-700 shadow-sm'
                                                 : isSameBoxCol
-                                                  ? 'border-blue-400 bg-blue-100 text-blue-900 hover:bg-blue-200 dark:border-blue-700 dark:bg-blue-950/60 dark:text-blue-200'
-                                                  : cellCount > 0
-                                                    ? 'border-emerald-300 bg-emerald-50/70 text-emerald-900 hover:border-blue-400 hover:bg-blue-50 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
-                                                    : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                                  ? 'border-blue-400'
+                                                  : 'border-teal-400 dark:border-teal-700'
                                             }`}
                                           >
-                                            <span>{cellText}</span>
-                                            {cellCount > 0 && (
-                                              <span
-                                                className={`text-[8px] ${
-                                                  isExactCell ? 'text-blue-100' : 'opacity-75'
-                                                }`}
-                                              >
-                                                ({cellCount})
+                                            <div
+                                              className={`flex w-full flex-1 items-center justify-center truncate border-b px-0.5 ${
+                                                topHit
+                                                  ? 'border-blue-500 bg-blue-600 text-white'
+                                                  : isSameBoxCol
+                                                    ? 'border-blue-300 bg-blue-100 text-blue-900 dark:bg-blue-950/60 dark:text-blue-200'
+                                                    : stack.topCount > 0
+                                                      ? 'border-teal-300 bg-emerald-50/80 text-emerald-900 dark:border-teal-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                                                      : 'border-slate-200 bg-slate-50 text-slate-400 dark:border-slate-700 dark:bg-slate-800'
+                                              }`}
+                                            >
+                                              <span className="truncate">
+                                                {cellText}
+                                                {!hideCellCounts && stack.topCount > 0 ? `(${stack.topCount})` : ''}
                                               </span>
-                                            )}
+                                            </div>
+                                            <div
+                                              className={`flex w-full flex-1 items-center justify-center truncate px-0.5 ${
+                                                bottomHit
+                                                  ? 'bg-blue-600 text-white'
+                                                  : isSameBoxCol
+                                                    ? 'bg-blue-50 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300'
+                                                    : 'bg-teal-50 text-teal-900 dark:bg-teal-950/60 dark:text-teal-200'
+                                              }`}
+                                            >
+                                              <span className="truncate">
+                                                B{!hideCellCounts ? `(${stack.bawahCount})` : ''}
+                                              </span>
+                                            </div>
                                           </button>
                                         );
-                                      })}
+                                      }
+
+                                      return (
+                                        <button
+                                          key={boxNum}
+                                          type="button"
+                                          onClick={() => onSelectRackCell?.(exactFilterQuery)}
+                                          title={`Tingkat ${tierDisp} · Box ${boxNum} (${filterLoc} · ${cellCount} item) — Klik exact match`}
+                                          className={`flex h-9 min-w-0 flex-col items-center justify-center rounded border px-0.5 font-mono text-[9px] leading-tight font-medium transition-colors ${
+                                            onSelectRackCell ? 'cursor-pointer' : 'cursor-default'
+                                          } ${
+                                            isExactCell
+                                              ? 'border-blue-700 bg-blue-600 text-white shadow-sm hover:bg-blue-700'
+                                              : isSameBoxCol
+                                                ? 'border-blue-400 bg-blue-100 text-blue-900 hover:bg-blue-200 dark:border-blue-700 dark:bg-blue-950/60 dark:text-blue-200'
+                                                : cellCount > 0
+                                                  ? 'border-emerald-300 bg-emerald-50/70 text-emerald-900 hover:border-blue-400 hover:bg-blue-50 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                                                  : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                          }`}
+                                        >
+                                          <span className="truncate">{cellText}</span>
+                                          {!hideCellCounts && cellCount > 0 && (
+                                            <span
+                                              className={`text-[8px] leading-none ${
+                                                isExactCell ? 'text-blue-100' : 'opacity-75'
+                                              }`}
+                                            >
+                                              ({cellCount})
+                                            </span>
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {/* Dedicated rightmost container for full-tier / large parts without a box */}
+                                  {rackHasFullTier && (
+                                    <div className="flex w-14 shrink-0">
+                                      {showFullTierSlot ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => onSelectRackCell?.(exactTierQuery)}
+                                          title={`Tingkat ${tierDisp} tanpa box (meliputi box 1–${totalBoxes} · ${fullTierCount} item) — Klik exact match`}
+                                          className={`flex h-9 w-full flex-col items-center justify-center rounded border px-1 font-mono text-[8px] leading-tight font-semibold transition-colors ${
+                                            onSelectRackCell ? 'cursor-pointer' : 'cursor-default'
+                                          } ${
+                                            isTargetFullTier
+                                              ? 'border-blue-700 bg-blue-600 text-white shadow-sm hover:bg-blue-700'
+                                              : 'border-amber-400 bg-amber-50 text-amber-900 hover:border-blue-400 hover:bg-blue-50 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200'
+                                          }`}
+                                        >
+                                          <span className="truncate">Penuh</span>
+                                          {!hideCellCounts && fullTierCount > 0 && (
+                                            <span className={isTargetFullTier ? 'text-blue-100' : 'opacity-80'}>
+                                              ({fullTierCount})
+                                            </span>
+                                          )}
+                                        </button>
+                                      ) : (
+                                        <div className="h-9 w-full rounded border border-dashed border-slate-200/70 dark:border-slate-800/70" />
+                                      )}
                                     </div>
                                   )}
                                 </div>
-                              </div>
-                            );
-                          })}
+                              );
+                            })}
+                          </div>
+
                           {/* Column Box footer aligned with grid */}
                           <div className="flex items-center gap-1 pt-0.5">
                             <span className="w-5 shrink-0 text-right font-mono text-[8px] text-slate-400">
                               B
                             </span>
                             <div
-                              className="grid flex-1 gap-1"
+                              className="grid min-w-0 flex-1 gap-0.5"
                               style={{
-                                gridTemplateColumns: `repeat(${totalBoxes}, minmax(28px, 1fr))`,
+                                gridTemplateColumns: `repeat(${totalBoxes}, minmax(0, 1fr))`,
                               }}
                             >
                               {orderedBoxes.map((boxNum) => (
@@ -2367,13 +2479,18 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                 </span>
                               ))}
                             </div>
+                            {rackHasFullTier && (
+                              <span className="w-14 shrink-0 text-center font-mono text-[7px] font-semibold text-amber-700 dark:text-amber-400">
+                                Besar
+                              </span>
+                            )}
                           </div>
                           {(rackHasFullTier || rackHasStacked) && (
                             <div className="space-y-0.5 rounded border border-slate-200/80 bg-slate-50 px-2 py-1 text-[9px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-400">
                               {rackHasFullTier && (
                                 <div className="flex items-center gap-1.5">
-                                  <span className="inline-block h-2 w-4 shrink-0 rounded-xs border border-amber-400 bg-amber-100 dark:bg-amber-900/50" />
-                                  <span>Baris memanjang = part besar tanpa box (1 tingkat penuh)</span>
+                                  <span className="inline-block h-2.5 w-3.5 shrink-0 rounded-xs border border-amber-400 bg-amber-100 dark:bg-amber-900/50" />
+                                  <span>Kolom kanan (kuning) = part besar tanpa box (1 tingkat penuh)</span>
                                 </div>
                               )}
                               {rackHasStacked && (
@@ -2620,13 +2737,9 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                         onChange={(e) => {
                           const val = Math.max(1, Math.min(20, Number(e.target.value) || 1));
                           setZBoxes(val);
-                          if (zH > zW) {
-                            setZH(val);
-                            setZW(1);
-                          } else {
-                            setZW(val);
-                            setZH(1);
-                          }
+                          const fp = getRackGridFootprint(val, zH > zW);
+                          setZW(fp.w);
+                          setZH(fp.h);
                         }}
                         className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
                       />
@@ -2644,7 +2757,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                     </label>
                   </div>
                   <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                    1 kotak pada rak = 1 kotak grid di peta (tinggi default rak: 1).
+                    Maks 5 kotak per lajur; rak &gt;5 kotak otomatis mengular (box 6 di sebelah box 5).
                   </p>
                   <div className="grid grid-cols-2 gap-2">
                     <button

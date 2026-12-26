@@ -29,6 +29,7 @@ import {
   RotateCcw,
   Ruler,
   Search,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
@@ -36,6 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import { STANDARD_BEARING_REFS } from '../constants/bearingCatalog';
+import { ALL_STANDARD_REFS, STANDARD_CATALOG_SUMMARY } from '../constants/referenceCatalogs';
 import {
   buildKeywordsWithPartName,
   buildPageSizeOptions,
@@ -55,6 +57,12 @@ import {
   matchCustomLocationRule,
   type SmartLocationGroup,
 } from '../lib/codeParser';
+import {
+  classifyPartCategory,
+  extractPartMetadata,
+  findSimilarNameGroups,
+  findStoreNotesInNames,
+} from '../lib/partIntelligence';
 import type {
   ActivityLogCategory,
   ActivityLogEntry,
@@ -148,6 +156,7 @@ interface SettingsViewProps {
   onDeleteRef: (id: string) => Promise<void> | void;
   onClearRefs: () => Promise<void> | void;
   onLoadBearingCatalog?: () => Promise<void> | void;
+  onLoadAllStandardCatalogs?: () => Promise<void> | void;
   onClearActivityLogs: () => Promise<void>;
   onAdjustInvalidPart?: (part: SparePart) => void;
   onAdjustLocationPart?: (part: SparePart) => void;
@@ -206,6 +215,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDeleteRef,
   onClearRefs,
   onLoadBearingCatalog,
+  onLoadAllStandardCatalogs,
   onClearActivityLogs,
   onAdjustInvalidPart,
   onAdjustLocationPart,
@@ -219,7 +229,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showColorNotice, setShowColorNotice] = useState(false);
 
   // Format Kode & Lokasi state
-  const [formatSubTab, setFormatSubTab] = useState<'code' | 'location'>('code');
+  const [formatSubTab, setFormatSubTab] = useState<'code' | 'location' | 'insights'>('code');
+  const [insightMode, setInsightMode] = useState<'categories' | 'meta' | 'similar' | 'store'>('categories');
   const [formatSearch, setFormatSearch] = useState('');
   const [includeEmptyLocations, setIncludeEmptyLocations] = useState(false);
   const [formatPage, setFormatPage] = useState(1);
@@ -2041,6 +2052,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      {onLoadAllStandardCatalogs && (() => {
+                        const existingIds = new Set(savedRefs.map((r) => r.id));
+                        const missingAll = ALL_STANDARD_REFS.filter((r) => !existingIds.has(r.id)).length;
+                        return (
+                          <button
+                            type="button"
+                            disabled={missingAll === 0}
+                            onClick={() => onLoadAllStandardCatalogs()}
+                            className="inline-flex h-8 items-center gap-1.5 rounded border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300 cursor-pointer disabled:cursor-default"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            {missingAll > 0
+                              ? `Muat Semua Katalog Standar (+${missingAll})`
+                              : `Semua Katalog Lengkap (${ALL_STANDARD_REFS.length})`}
+                          </button>
+                        );
+                      })()}
                       {onLoadBearingCatalog && (() => {
                         const existingIds = new Set(savedRefs.map((r) => r.id));
                         const missingCount = STANDARD_BEARING_REFS.filter((r) => !existingIds.has(r.id)).length;
@@ -2053,8 +2081,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           >
                             <Download className="h-3.5 w-3.5" />
                             {missingCount > 0
-                              ? `Muat Katalog Bearing ISO (+${missingCount})`
-                              : `Katalog Bearing ISO Lengkap (${STANDARD_BEARING_REFS.length})`}
+                              ? `Muat Bearing ISO (+${missingCount})`
+                              : `Bearing ISO (${STANDARD_BEARING_REFS.length})`}
                           </button>
                         );
                       })()}
@@ -2096,6 +2124,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </>
                       )}
                     </div>
+                  </div>
+
+                  {/* Summary of offline catalog families */}
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {STANDARD_CATALOG_SUMMARY.map((c) => (
+                      <span
+                        key={c.key}
+                        className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300"
+                      >
+                        {c.label}: <strong className="font-mono">{c.count}</strong>
+                      </span>
+                    ))}
                   </div>
 
                   {/* Manual Add Form */}
@@ -3030,6 +3070,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {nonEmptyInvalidLocations.length.toLocaleString('id-ID')}
                       </span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormatSubTab('insights')}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors cursor-pointer ${
+                        formatSubTab === 'insights'
+                          ? 'border-blue-600 bg-blue-600 text-white'
+                          : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>Analisis Data</span>
+                    </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -3067,18 +3119,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 {/* Format guidelines explanation banner */}
-                <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
-                  {formatSubTab === 'code' ? (
-                    <span>
-                      <strong>Standar Kode:</strong> Pola numerik <code className="font-mono">100 -100101</code> (3 digit - 6 digit) atau subkode huruf <code className="font-mono">E-401.001</code>. Kode tidak sesuai format dikeluarkan dari tabel utama agar tidak mengganggu pengelompokan dan dapat disesuaikan manual.
-                    </span>
-                  ) : (
-                    <span>
-                      <strong>Standar Lokasi Rak:</strong> Gunakan <code className="font-mono">KELOMPOK.RAK - TINGKAT.BOX</code> (cth: <code className="font-mono">A.1 - 3.4</code> = Kelompok A, Rak 1, Tingkat 3, Box 4), <code className="font-mono">A.1 - 5</code> (tingkat penuh tanpa box), <code className="font-mono">E.1 - 3.1 Bawah</code> (2 kotak ditumpuk dalam 1 tingkat), format Romawi <code className="font-mono">VIII - B.1</code>, atau{' '}
-                      <strong>daftarkan format lokasi kustom</strong> (mis. <code className="font-mono">Almari Coklat</code>, <code className="font-mono">Almari Kaca</code>, <code className="font-mono">AL</code>).
-                    </span>
-                  )}
-                </div>
+                {formatSubTab !== 'insights' && (
+                  <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                    {formatSubTab === 'code' ? (
+                      <span>
+                        <strong>Standar Kode:</strong> Pola numerik <code className="font-mono">100 -100101</code> (3 digit - 6 digit) atau subkode huruf <code className="font-mono">E-401.001</code>. Kode tidak sesuai format dikeluarkan dari tabel utama agar tidak mengganggu pengelompokan dan dapat disesuaikan manual.
+                      </span>
+                    ) : (
+                      <span>
+                        <strong>Standar Lokasi Rak:</strong> Gunakan <code className="font-mono">KELOMPOK.RAK - TINGKAT.BOX</code> (cth: <code className="font-mono">A.1 - 3.4</code> = Kelompok A, Rak 1, Tingkat 3, Box 4), <code className="font-mono">A.1 - 5</code> (tingkat penuh tanpa box), <code className="font-mono">E.1 - 3.1 Bawah</code> (2 kotak ditumpuk dalam 1 tingkat), format Romawi <code className="font-mono">VIII - B.1</code>, atau{' '}
+                        <strong>daftarkan format lokasi kustom</strong> (mis. <code className="font-mono">Almari Coklat</code>, <code className="font-mono">Almari Kaca</code>, <code className="font-mono">AL</code>).
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {/* Custom Location Format Registration + Smart Grouping Controls (only on Lokasi Rak sub-tab) */}
                 {formatSubTab === 'location' && (
@@ -3399,8 +3453,171 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 )}
 
-                {/* Table / Smart Grouping content */}
-                {formatSubTab === 'location' && locationViewMode === 'grouped' ? (
+                {/* Table / Smart Grouping / Read-only Insights content */}
+                {formatSubTab === 'insights' ? (() => {
+                  const catCounts = new Map<string, { label: string; color: string; count: number; samples: string[] }>();
+                  const brandCounts = new Map<string, number>();
+                  const matCounts = new Map<string, number>();
+                  let withPn = 0;
+                  for (const p of allParts) {
+                    const cat = classifyPartCategory(p);
+                    const cur = catCounts.get(cat.id) || { label: cat.label, color: cat.color, count: 0, samples: [] };
+                    cur.count += 1;
+                    if (cur.samples.length < 3 && p.namaBarang) cur.samples.push(p.namaBarang);
+                    catCounts.set(cat.id, cur);
+
+                    const meta = extractPartMetadata(p.namaBarang || '');
+                    meta.brands.forEach((b) => brandCounts.set(b, (brandCounts.get(b) || 0) + 1));
+                    meta.materials.forEach((m) => matCounts.set(m, (matCounts.get(m) || 0) + 1));
+                    if (meta.partNumbers.length > 0) withPn += 1;
+                  }
+                  const catRows = Array.from(catCounts.values()).sort((a, b) => b.count - a.count);
+                  const topBrands = Array.from(brandCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 30);
+                  const topMats = Array.from(matCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 30);
+                  const similarClusters = insightMode === 'similar' ? findSimilarNameGroups(allParts, 50) : [];
+                  const storeFindings = insightMode === 'store' ? findStoreNotesInNames(allParts, 80) : [];
+
+                  return (
+                    <div className="space-y-3">
+                      <div className="rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
+                        <strong>Mode Baca-Saja (Aman untuk Impor Bulanan):</strong> Seluruh kategori, ekstraksi merk/material/PN, deteksi nama mirip, dan audit catatan belanja dihitung otomatis tanpa mengubah <code>kode</code>, <code>kode mesin</code>, <code>nama barang</code>, <code>catatan</code>, <code>saldo</code>, maupun <code>lokasi</code> asli.
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {([
+                          ['categories', 'Kategori Otomatis'],
+                          ['meta', `Merk, Material & PN (${withPn.toLocaleString('id-ID')})`],
+                          ['similar', 'Nama Mirip / Duplikat'],
+                          ['store', 'Catatan Belanja di Nama'],
+                        ] as const).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setInsightMode(key)}
+                            className={`h-7 rounded border px-2.5 text-[11px] font-medium cursor-pointer ${
+                              insightMode === key
+                                ? 'border-blue-600 bg-blue-600 text-white'
+                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {insightMode === 'categories' && (
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                          {catRows.map((c) => (
+                            <div key={c.label} className="rounded-md border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className={`rounded border px-2 py-0.5 text-[10px] font-semibold ${c.color}`}>
+                                  {c.label}
+                                </span>
+                                <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
+                                  {c.count.toLocaleString('id-ID')}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 truncate text-[10px] text-slate-500 dark:text-slate-400">
+                                {c.samples.join(' · ') || '-'}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {insightMode === 'meta' && (
+                        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                          <div className="rounded-md border border-slate-200 p-3 dark:border-slate-800">
+                            <div className="mb-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                              Merk Terdeteksi Otomatis ({topBrands.length})
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {topBrands.map(([brand, cnt]) => (
+                                <span key={brand} className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                                  {brand} <strong>({cnt})</strong>
+                                </span>
+                              ))}
+                              {topBrands.length === 0 && <span className="text-xs text-slate-400">Belum ada merk terdeteksi.</span>}
+                            </div>
+                          </div>
+                          <div className="rounded-md border border-slate-200 p-3 dark:border-slate-800">
+                            <div className="mb-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                              Material Terdeteksi Otomatis ({topMats.length})
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {topMats.map(([mat, cnt]) => (
+                                <span key={mat} className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                                  {mat} <strong>({cnt})</strong>
+                                </span>
+                              ))}
+                              {topMats.length === 0 && <span className="text-xs text-slate-400">Belum ada material terdeteksi.</span>}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {insightMode === 'similar' && (
+                        <div className="max-h-[420px] space-y-2 overflow-auto pr-1">
+                          {similarClusters.length === 0 ? (
+                            <p className="py-6 text-center text-xs text-slate-500">Tidak ditemukan cluster nama mirip/duplikat.</p>
+                          ) : (
+                            similarClusters.map((cl) => (
+                              <div key={cl.key} className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5 text-xs dark:border-slate-800 dark:bg-slate-950/60">
+                                <div className="mb-1 flex items-center justify-between gap-2">
+                                  <span className="font-mono text-[11px] font-semibold text-blue-700 dark:text-blue-300">
+                                    Kunci normalisasi: {cl.key}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-slate-500">
+                                    {cl.variants.length} variasi · {cl.totalParts} item
+                                  </span>
+                                </div>
+                                <div className="space-y-0.5">
+                                  {cl.variants.map((v) => (
+                                    <div key={v.nama} className="flex items-center justify-between gap-2 text-[11px] text-slate-700 dark:text-slate-300">
+                                      <span className="truncate">{v.nama}</span>
+                                      <span className="shrink-0 font-mono text-[10px] text-slate-500">
+                                        {v.count}× · {v.kodes.map(extractDisplayPartCode).join(', ')}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+
+                      {insightMode === 'store' && (
+                        <div className="max-h-[420px] overflow-auto rounded-md border border-slate-200 dark:border-slate-800">
+                          {storeFindings.length === 0 ? (
+                            <p className="py-6 text-center text-xs text-slate-500">Tidak ditemukan catatan toko/belanja di nama barang.</p>
+                          ) : (
+                            <table className="w-full border-collapse text-left text-[11px]">
+                              <thead className="sticky top-0 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                                <tr>
+                                  <th className="px-2 py-1.5 font-semibold">Kode</th>
+                                  <th className="px-2 py-1.5 font-semibold">Nama Asli (Dipertahankan)</th>
+                                  <th className="px-2 py-1.5 font-semibold">Deteksi</th>
+                                  <th className="px-2 py-1.5 font-semibold">Saran Bersih di File Sumber</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                {storeFindings.map((f) => (
+                                  <tr key={`${f.kode}-${f.matchedTag}`}>
+                                    <td className="whitespace-nowrap px-2 py-1.5 font-mono">{extractDisplayPartCode(f.kode)}</td>
+                                    <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">{f.namaBarang}</td>
+                                    <td className="whitespace-nowrap px-2 py-1.5 font-mono text-amber-700 dark:text-amber-300">{f.matchedTag}</td>
+                                    <td className="px-2 py-1.5 text-emerald-700 dark:text-emerald-300">{f.suggestedClean}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })() : formatSubTab === 'location' && locationViewMode === 'grouped' ? (
                   filteredSmartGroups.length === 0 ? (
                     <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                       {nonEmptyInvalidLocations.length === 0
@@ -3635,7 +3852,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 )}
 
                 {/* Pagination bar matching Stock menu */}
-                {(formatSubTab === 'code' || locationViewMode === 'list') && totalItems > 0 && (
+                {(formatSubTab === 'code' || (formatSubTab === 'location' && locationViewMode === 'list')) && totalItems > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
                     <div className="flex items-center gap-2">
                       <span>Baris:</span>
