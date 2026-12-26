@@ -112,10 +112,10 @@ export const ImportLogModal: React.FC<ImportLogModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
-      <div className="flex max-h-[92vh] w-full max-w-6xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3">
+      <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800 sm:px-5 sm:py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <History className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
             <div className="min-w-0">
@@ -335,7 +335,7 @@ export const ImportLogModal: React.FC<ImportLogModalProps> = ({
 
                 {/* Search */}
                 <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-                  <div className="relative flex-1 min-w-[220px]">
+                  <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[220px] sm:flex-1">
                     <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"

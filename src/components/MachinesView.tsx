@@ -150,7 +150,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   };
 
   return (
-    <div className="flex h-full flex-col gap-2">
+    <div className="flex h-full flex-col gap-2 overflow-x-hidden">
       <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           {onBack && (
@@ -163,7 +163,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               {backLabel || 'Kembali'}
             </button>
           )}
-          <div className="relative flex-1">
+          <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
@@ -319,7 +319,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       <div
         ref={mobileScrollRef}
         onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
-        className="flex-1 space-y-1.5 overflow-y-auto pb-20 md:hidden"
+        className="flex-1 space-y-1.5 overflow-y-auto overflow-x-hidden pb-20 md:hidden"
       >
         {filtered.map((m) => {
           const cnt = partCounts.get(m.code) || 0;
@@ -359,10 +359,10 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
       {/* Edit/Add Modal */}
       {(editing || isAdding) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-              <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3">
+          <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800 sm:px-5 sm:py-3.5">
+              <h3 className="min-w-0 truncate font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                 {isAdding ? 'Tambah Kode Mesin' : `Edit Mesin — ${editing?.code}`}
               </h3>
               <IconBtn
@@ -376,7 +376,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 <X className="h-4 w-4" />
               </IconBtn>
             </div>
-            <form onSubmit={submitForm} className="space-y-3 px-5 py-4 text-xs">
+            <form onSubmit={submitForm} className="flex-1 space-y-3 overflow-y-auto overflow-x-hidden px-4 py-4 text-xs sm:px-5">
               <div className="grid grid-cols-2 gap-3">
                 <label className="block">
                   <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Kode Mesin</span>

@@ -31,6 +31,7 @@ import type {
   AppSettings,
   ImportDiffSummary,
   Machine,
+  PartOverride,
   SavedDimensionRef,
   SparePart,
   SyncBundle,
@@ -42,10 +43,15 @@ interface SyncModalProps {
   parts: SparePart[];
   machines: Machine[];
   dimensionRefs: SavedDimensionRef[];
+  partOverrides?: PartOverride[];
   settings: AppSettings;
   meta: AppMeta;
   onClose: () => void;
-  onApplySyncDiff: (summary: ImportDiffSummary, settings?: Partial<AppSettings>) => Promise<void>;
+  onApplySyncDiff: (
+    summary: ImportDiffSummary,
+    settings?: Partial<AppSettings>,
+    incomingOverrides?: PartOverride[],
+  ) => Promise<void>;
 }
 
 const INITIAL_QR_RX: QrFrameStatus = {
@@ -95,6 +101,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   parts,
   machines,
   dimensionRefs,
+  partOverrides = [],
   settings,
   meta,
   onClose,
@@ -254,9 +261,10 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         incomingMachines: incomingBundle.machines,
         currentDimRefs: dimensionRefs,
         incomingDimRefs: incomingBundle.dimensionRefs || [],
+        partOverrides: incomingBundle.partOverrides || partOverrides,
       }),
     );
-  }, [incomingBundle, syncMode, parts, machines, dimensionRefs]);
+  }, [incomingBundle, syncMode, parts, machines, dimensionRefs, partOverrides]);
 
   if (!open) return null;
 
@@ -267,10 +275,13 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     parts,
     machines,
     dimensionRefs,
+    partOverrides,
     settings: {
       colorRules: settings.colorRules,
       warehouseLayout: settings.warehouseLayout,
       dimensionTypes: settings.dimensionTypes,
+      searchSynonyms: settings.searchSynonyms,
+      customLocationRules: settings.customLocationRules,
     },
     meta,
   });
@@ -481,7 +492,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
 
   const confirmApply = async () => {
     if (!diffSummary) return;
-    await onApplySyncDiff(diffSummary, incomingBundle?.settings);
+    await onApplySyncDiff(diffSummary, incomingBundle?.settings, incomingBundle?.partOverrides);
     setIncomingBundle(null);
     handleResetQrRx();
     setStatus('Sinkronisasi berhasil diterapkan ke perangkat ini.');
@@ -494,11 +505,11 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
-      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3 dark:border-slate-800">
-          <div className="flex items-center gap-3">
-            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3">
+      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800 sm:px-5 sm:py-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <h2 className="truncate font-display text-base font-semibold text-slate-900 dark:text-slate-100">
               Sinkronisasi Offline HP ↔ PC
             </h2>
             <span className="hidden items-center gap-1 text-[11px] text-slate-500 sm:inline-flex">
@@ -510,7 +521,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
           </IconBtn>
         </div>
 
-        <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+        <div className="flex-1 space-y-4 overflow-y-auto overflow-x-hidden p-3.5 text-xs sm:p-5">
           {/* Tabs */}
           <div className="flex flex-wrap gap-1 rounded-md border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800">
             <button
@@ -633,11 +644,17 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                     Catatan kapasitas: untuk data sangat besar (10.000–20.000+ part), QR animasi membutuhkan banyak frame sehingga lebih cepat memakai <strong>P2P WebRTC Lokal</strong> atau <strong>File Sinkron (.json)</strong>. Untuk pengiriman cepat tanpa Answer atau salin-tempel teks, fitur ini langsung siap dipakai.
                   </p>
 
+                  {qrEncoded && qrEncoded.frames.length > 60 && (
+                    <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                      Paket menghasilkan <strong>{qrEncoded.frames.length} frame QR</strong> (cukup banyak untuk dipindai kamera). Disarankan memakai tab <strong>P2P WebRTC Lokal</strong> atau <strong>File Sinkron (.json)</strong> agar lebih cepat.
+                    </div>
+                  )}
+
                   {qrEncoded && (
                     <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-[auto_1fr]">
                       {/* Animated QR */}
                       <div className="flex flex-col items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-                        <div className="flex h-[240px] w-[240px] items-center justify-center rounded bg-white p-2">
+                        <div className="flex h-[240px] w-full max-w-[240px] items-center justify-center rounded bg-white p-2">
                           {qrStreamImg ? (
                             <img
                               src={qrStreamImg}

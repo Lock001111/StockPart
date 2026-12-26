@@ -318,15 +318,15 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3">
+      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3 dark:border-slate-800">
-          <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800 sm:px-5 sm:py-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-4">
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
               Impor & Ekspor Dokumen
             </h2>
-            <div className="flex rounded-md border border-slate-200 bg-slate-100 p-0.5 text-xs dark:border-slate-700 dark:bg-slate-800">
+            <div className="flex flex-wrap rounded-md border border-slate-200 bg-slate-100 p-0.5 text-xs dark:border-slate-700 dark:bg-slate-800">
               <button
                 type="button"
                 onClick={() => setTab('export')}
@@ -356,7 +356,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           </IconBtn>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 text-xs">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-3.5 text-xs sm:p-5">
           {errorMsg && (
             <div className="mb-3 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-red-700 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
               {errorMsg}
@@ -419,8 +419,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               </div>
 
               {/* Preview Tabs */}
-              <div className="flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
-                <div className="flex gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 dark:border-slate-800">
+                <div className="flex flex-wrap gap-1.5 sm:gap-2">
                   {(
                     [
                       ['stock', 'Pratinjau Sheet Stock'],
@@ -656,6 +656,22 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       </div>
                     </div>
                   </div>
+
+                  {(diffSummary.duplicateKodes?.length || 0) > 0 && (
+                    <div className="mb-3 flex items-start gap-2 rounded-md border border-amber-400 bg-amber-50/90 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <div>
+                        Ditemukan <strong>{diffSummary.duplicateKodes!.length}</strong> kode barang duplikat di file impor:{' '}
+                        <span className="font-mono font-semibold">
+                          {diffSummary.duplicateKodes!.slice(0, 5).join(', ')}
+                          {diffSummary.duplicateKodes!.length > 5
+                            ? ` (+${diffSummary.duplicateKodes!.length - 5} lainnya)`
+                            : ''}
+                        </span>
+                        . Baris terakhir dipakai sebagai data terbaru.
+                      </div>
+                    </div>
+                  )}
 
                   <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
                     <button

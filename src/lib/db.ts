@@ -3,6 +3,7 @@ import type {
   AppMeta,
   BackupSnapshot,
   ImportLogEntry,
+  LocationSpaceUndoBatch,
   Machine,
   PartOverride,
   SavedDimensionRef,
@@ -10,7 +11,7 @@ import type {
 } from '../types';
 
 const DB_NAME = 'gudangpart_offline_db';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 
 const STORE_PARTS = 'parts';
 const STORE_MACHINES = 'machines';
@@ -20,6 +21,7 @@ const STORE_OVERRIDES = 'partOverrides';
 const STORE_BACKUPS = 'autoBackups';
 const STORE_LOGS = 'activityLogs';
 const STORE_IMPORT_LOGS = 'importLogs';
+const STORE_LOC_UNDO = 'locationSpaceUndo';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -55,6 +57,10 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_IMPORT_LOGS)) {
         const s = db.createObjectStore(STORE_IMPORT_LOGS, { keyPath: 'id' });
+        s.createIndex('timestamp', 'timestamp', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_LOC_UNDO)) {
+        const s = db.createObjectStore(STORE_LOC_UNDO, { keyPath: 'id' });
         s.createIndex('timestamp', 'timestamp', { unique: false });
       }
     };
@@ -342,3 +348,36 @@ export async function clearImportLogs(): Promise<void> {
   tx.objectStore(STORE_IMPORT_LOGS).clear();
   await txDone(tx);
 }
+
+export async function loadAllLocationSpaceUndo(): Promise<LocationSpaceUndoBatch[]> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_LOC_UNDO, 'readonly');
+  const all = (await reqToPromise(tx.objectStore(STORE_LOC_UNDO).getAll())) as LocationSpaceUndoBatch[];
+  return all.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+}
+
+export async function saveLocationSpaceUndoBatch(
+  batch: LocationSpaceUndoBatch,
+  maxKeep = 30,
+): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_LOC_UNDO, 'readwrite');
+  const store = tx.objectStore(STORE_LOC_UNDO);
+  store.put(batch);
+  const all = (await reqToPromise(store.getAll())) as LocationSpaceUndoBatch[];
+  if (all.length > maxKeep) {
+    all.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    for (let i = maxKeep; i < all.length; i++) {
+      store.delete(all[i].id);
+    }
+  }
+  await txDone(tx);
+}
+
+export async function deleteLocationSpaceUndoBatch(id: string): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_LOC_UNDO, 'readwrite');
+  tx.objectStore(STORE_LOC_UNDO).delete(id);
+  await txDone(tx);
+}
+

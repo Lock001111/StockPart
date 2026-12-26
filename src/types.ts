@@ -239,6 +239,8 @@ export interface AutoBackupSettings {
 export interface PartOverride {
   /** Original raw code as imported from source CSV/Excel (e.g. "-242" or "277 .-277224") */
   originalKode: string;
+  /** Previous location before adjustment (for clear change log display & undo) */
+  prevLokasi?: string;
   /** Adjusted fields saved by the user */
   adjustedKode: string;
   adjustedMachineCode: string;
@@ -246,6 +248,7 @@ export interface PartOverride {
   adjustedSatuan?: string;
   adjustedLokasi?: string;
   adjustedColorKey?: string;
+  adjustKind?: 'code' | 'location' | 'both' | 'space_dot';
   reason?: string;
   updatedAt: string;
 }
@@ -364,6 +367,7 @@ export interface ImportDiffSummary {
   machinesRemoved: MachineDiffItem[];
   dimensionRefsAddedCount: number;
   overrideMatches?: ImportOverrideMatch[];
+  duplicateKodes?: string[];
   mergedParts: SparePart[];
   mergedMachines: Machine[];
   mergedDimensionRefs: SavedDimensionRef[];

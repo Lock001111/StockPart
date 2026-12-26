@@ -15,8 +15,15 @@ function comparePartFields(a: SparePart, b: SparePart): PartFieldChange[] {
   if (a.namaBarang !== b.namaBarang) {
     changes.push({ field: 'Nama Barang', before: a.namaBarang || '-', after: b.namaBarang || '-' });
   }
-  if (a.saldoRaw !== b.saldoRaw && a.saldo !== b.saldo) {
-    changes.push({ field: 'Saldo', before: String(a.saldo ?? '-'), after: String(b.saldo ?? '-') });
+  if (
+    (a.saldoRaw !== b.saldoRaw && a.saldo !== b.saldo) ||
+    (a.saldo === null && b.saldo === null && (a.saldoRaw || '').trim() !== (b.saldoRaw || '').trim())
+  ) {
+    changes.push({
+      field: 'Saldo',
+      before: a.saldo !== null ? String(a.saldo) : a.saldoRaw || '-',
+      after: b.saldo !== null ? String(b.saldo) : b.saldoRaw || '-',
+    });
   }
   if (a.satuan !== b.satuan) {
     changes.push({ field: 'Satuan', before: a.satuan || '-', after: b.satuan || '-' });
@@ -103,6 +110,7 @@ export function computeImportDiff(params: {
   for (const p of currentParts) curPartByKode.set(p.kode, p);
 
   const incPartByKode = new Map<string, SparePart>();
+  const seenIncomingKodes = new Map<string, number>();
 
   const partsAdded: PartDiffItem[] = [];
   const partsModified: PartDiffItem[] = [];
@@ -133,11 +141,12 @@ export function computeImportDiff(params: {
           isLetterPrefixed: /^[A-Z]/.test(ov.adjustedMachineCode || rawInc.machineCode),
           namaBarang: ov.adjustedNamaBarang || rawInc.namaBarang,
           satuan: ov.adjustedSatuan || rawInc.satuan,
-          lokasi: ov.adjustedLokasi ?? rawInc.lokasi,
+          lokasi: ov.adjustedLokasi ? ov.adjustedLokasi : rawInc.lokasi,
           colorKey: ov.adjustedColorKey || rawInc.colorKey,
         };
       }
     }
+    seenIncomingKodes.set(inc.kode, (seenIncomingKodes.get(inc.kode) || 0) + 1);
     incPartByKode.set(inc.kode, inc);
 
     const existing = curPartByKode.get(inc.kode);
@@ -247,6 +256,10 @@ export function computeImportDiff(params: {
     refMap.set(r.id, r);
   }
 
+  const duplicateKodes = Array.from(seenIncomingKodes.entries())
+    .filter(([, count]) => count > 1)
+    .map(([kode]) => kode);
+
   return {
     mode,
     sourceLabel,
@@ -259,6 +272,7 @@ export function computeImportDiff(params: {
     machinesRemoved,
     dimensionRefsAddedCount,
     overrideMatches,
+    duplicateKodes,
     mergedParts: mode === 'replace' ? mergedParts : mergedParts,
     mergedMachines: mode === 'replace' ? incomingMachines : mergedMachines,
     mergedDimensionRefs: Array.from(refMap.values()),

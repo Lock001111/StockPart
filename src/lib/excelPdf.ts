@@ -850,6 +850,7 @@ export function exportToPdf(opts: ExportOptions): void {
     const rows = parts.map((p) => {
       const m = machineMap.get(p.machineCode);
       const cr = colorMap.get(p.colorKey);
+      const notesStr = p.notes.map((n) => n.text).filter(Boolean).join('; ');
       return [
         p.kode,
         p.machineCode,
@@ -859,19 +860,20 @@ export function exportToPdf(opts: ExportOptions): void {
         formatSaldoId(p.saldo, p.saldoRaw),
         p.relocationNote ? `${p.lokasi} (${p.relocationNote})` : p.lokasi || '-',
         cr ? cr.label || cr.name : p.colorKey,
-        p.hashtags.map((h) => `#${h}`).join(' '),
+        p.hashtags.map((h) => `#${h}`).join(' ') || '-',
+        notesStr || '-',
       ];
     });
 
     autoTable(doc, {
       startY: 21,
       margin: { top: 21, bottom: 14, left: 10, right: 10 },
-      head: [['KODE', 'MESIN', 'GEDUNG', 'NAMA BARANG', 'SAT', 'SALDO', 'LOKASI RAK', 'STATUS', 'HASHTAG']],
+      head: [['KODE', 'MESIN', 'GEDUNG', 'NAMA BARANG', 'SAT', 'SALDO', 'LOKASI RAK', 'STATUS', 'HASHTAG', 'CATATAN']],
       body: rows,
       theme: 'grid',
       styles: {
-        fontSize: 7,
-        cellPadding: 1.6,
+        fontSize: 6.8,
+        cellPadding: 1.4,
         lineColor: [203, 213, 225],
         lineWidth: 0.15,
         textColor: [15, 23, 42],
@@ -881,18 +883,19 @@ export function exportToPdf(opts: ExportOptions): void {
         fillColor: [29, 78, 216],
         textColor: [255, 255, 255],
         fontStyle: 'bold',
-        fontSize: 7.2,
+        fontSize: 7,
       },
       columnStyles: {
-        0: { cellWidth: 26, fontStyle: 'bold' },
-        1: { cellWidth: 16 },
-        2: { cellWidth: 24 },
-        3: { cellWidth: 78 },
-        4: { cellWidth: 12, halign: 'center' },
-        5: { cellWidth: 16, halign: 'right', fontStyle: 'bold' },
-        6: { cellWidth: 42 },
-        7: { cellWidth: 28 },
-        8: { cellWidth: 35 },
+        0: { cellWidth: 24, fontStyle: 'bold' },
+        1: { cellWidth: 14 },
+        2: { cellWidth: 20 },
+        3: { cellWidth: 66 },
+        4: { cellWidth: 11, halign: 'center' },
+        5: { cellWidth: 15, halign: 'right', fontStyle: 'bold' },
+        6: { cellWidth: 38 },
+        7: { cellWidth: 24 },
+        8: { cellWidth: 28 },
+        9: { cellWidth: 37 },
       },
       didParseCell: (data) => {
         if (data.section === 'body') {

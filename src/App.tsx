@@ -53,6 +53,7 @@ import {
   deleteBackupSnapshot,
   deleteDimensionRef,
   deleteImportLog,
+  deleteLocationSpaceUndoBatch,
   deleteMachineByCode,
   deletePartById,
   deletePartOverride,
@@ -60,12 +61,14 @@ import {
   loadAllBackups,
   loadAllDimensionRefs,
   loadAllImportLogs,
+  loadAllLocationSpaceUndo,
   loadAllMachines,
   loadAllPartOverrides,
   loadAllParts,
   loadMeta,
   replaceFullDataset,
   saveBackupSnapshot,
+  saveLocationSpaceUndoBatch,
   upsertDimensionRef,
   upsertDimensionRefs,
   upsertMachine,
@@ -138,22 +141,14 @@ const REF_CATALOGS_SEEDED_KEY = 'gp_ref_catalogs_seeded_v1';
 const LOC_SPACE_UNDO_KEY = 'gp_loc_space_undo_v1';
 const LEGACY_A1_NOTE = 'Kelompok A rak 1 (cth: A.1 - 3.4 atau A.1 - 5 penuh)';
 
-function loadLocationSpaceUndoHistory(): LocationSpaceUndoBatch[] {
+function readLegacyLocationSpaceUndo(): LocationSpaceUndoBatch[] {
   try {
     const raw = window.localStorage.getItem(LOC_SPACE_UNDO_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(0, 5) : [];
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
-  }
-}
-
-function saveLocationSpaceUndoHistory(history: LocationSpaceUndoBatch[]): void {
-  try {
-    window.localStorage.setItem(LOC_SPACE_UNDO_KEY, JSON.stringify(history.slice(0, 5)));
-  } catch {
-    // ignore storage quota error
   }
 }
 
@@ -380,9 +375,7 @@ export default function App() {
   const [settingsActiveTab, setSettingsActiveTab] = useState<SettingTab>('dimensions');
   const [settingsFormatSubTab, setSettingsFormatSubTab] = useState<'code' | 'location' | 'insights'>('code');
   const [settingsLocationViewMode, setSettingsLocationViewMode] = useState<'grouped' | 'list'>('grouped');
-  const [locationSpaceUndoHistory, setLocationSpaceUndoHistory] = useState<LocationSpaceUndoBatch[]>(
-    loadLocationSpaceUndoHistory,
-  );
+  const [locationSpaceUndoHistory, setLocationSpaceUndoHistory] = useState<LocationSpaceUndoBatch[]>([]);
   const [partModalOpen, setPartModalOpen] = useState(false);
   const [warehouseTargetPart, setWarehouseTargetPart] = useState<SparePart | null>(null);
   const [warehouseTargetMachineCode, setWarehouseTargetMachineCode] = useState<string | null>(null);
@@ -609,6 +602,7 @@ export default function App() {
           storedBackups,
           storedLogs,
           storedImportLogs,
+          storedLocUndo,
         ] = await Promise.all([
           loadAllParts(),
           loadAllMachines(),
@@ -618,11 +612,34 @@ export default function App() {
           loadAllBackups(),
           loadAllActivityLogs(),
           loadAllImportLogs(),
+          loadAllLocationSpaceUndo(),
         ]);
         setPartOverrides(storedOverrides);
         setBackups(storedBackups);
         setActivityLogs(storedLogs);
         setImportLogs(storedImportLogs);
+
+        // Migrate any legacy localStorage locationSpaceUndo batches into IndexedDB once
+        const legacyUndo = readLegacyLocationSpaceUndo();
+        if (legacyUndo.length > 0) {
+          const existingIds = new Set(storedLocUndo.map((b) => b.id));
+          const mergedUndo = [...storedLocUndo];
+          for (const batch of legacyUndo) {
+            if (!existingIds.has(batch.id)) {
+              await saveLocationSpaceUndoBatch(batch).catch(() => {});
+              mergedUndo.push(batch);
+            }
+          }
+          mergedUndo.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+          setLocationSpaceUndoHistory(mergedUndo.slice(0, 30));
+          try {
+            window.localStorage.removeItem(LOC_SPACE_UNDO_KEY);
+          } catch {
+            // ignore
+          }
+        } else {
+          setLocationSpaceUndoHistory(storedLocUndo);
+        }
 
         if (storedParts.length > 0) {
           // Migrate legacy letter-prefixed machine codes (e.g. "E-401" -> "E") and categories ("Umum" -> "SPAREPART", "Subkode" -> "SUBKODE")
@@ -775,6 +792,7 @@ export default function App() {
       parts.some(
         (p) =>
           p.colorKey &&
+          p.colorKey !== 'empty' &&
           p.colorKey !== 'default' &&
           p.colorKey !== 'white' &&
           p.colorKey !== 'black' &&
@@ -784,27 +802,57 @@ export default function App() {
     [parts],
   );
 
-  // Separate valid-format codes from invalid-format codes (#3)
+  const overrideByAnyKode = useMemo(() => {
+    const map = new Map<string, PartOverride>();
+    for (const ov of partOverrides) {
+      if (ov.originalKode.trim()) map.set(ov.originalKode.trim(), ov);
+      if (ov.adjustedKode?.trim()) map.set(ov.adjustedKode.trim(), ov);
+    }
+    return map;
+  }, [partOverrides]);
+
+  // Separate valid-format codes (plus user-adjusted codes) from unadjusted invalid-format codes (#3)
   const { validParts, invalidParts } = useMemo(() => {
     const valid: SparePart[] = [];
     const invalid: { part: SparePart; reason: string }[] = [];
     for (const p of parts) {
       const check = isValidPartCodeFormat(p.kode);
-      if (check.valid) valid.push(p);
-      else invalid.push({ part: p, reason: check.reason || 'Format tidak valid' });
+      if (check.valid) {
+        valid.push(p);
+      } else {
+        const ov = overrideByAnyKode.get(p.kode.trim());
+        const wasCodeAdjusted =
+          !!ov &&
+          ov.adjustedKode.trim() === p.kode.trim() &&
+          (ov.adjustKind === 'code' ||
+            ov.adjustKind === 'both' ||
+            ov.originalKode.trim() !== ov.adjustedKode.trim());
+        if (wasCodeAdjusted) {
+          valid.push(p);
+        } else {
+          invalid.push({ part: p, reason: check.reason || 'Format tidak valid' });
+        }
+      }
     }
     return { validParts: valid, invalidParts: invalid };
-  }, [parts]);
+  }, [parts, overrideByAnyKode]);
 
   const invalidLocationCount = useMemo(() => {
     const customRules = settings.customLocationRules || [];
     let count = 0;
     for (const p of parts) {
       const check = isValidLocationFormat(p.lokasi, customRules);
-      if (!check.valid && !check.isEmpty) count++;
+      if (!check.valid && !check.isEmpty) {
+        const ov = overrideByAnyKode.get(p.kode.trim());
+        const isLocAdjusted =
+          !!ov &&
+          !!ov.adjustedLokasi?.trim() &&
+          ov.adjustedLokasi.trim() === p.lokasi.trim();
+        if (!isLocAdjusted) count++;
+      }
     }
     return count;
-  }, [parts, settings.customLocationRules]);
+  }, [parts, settings.customLocationRules, overrideByAnyKode]);
 
   const filteredParts = useMemo(
     () =>
@@ -1046,6 +1094,20 @@ export default function App() {
   const currentBackEntry = navStack.length > 0 ? navStack[navStack.length - 1] : null;
   const currentBackLabel = currentBackEntry ? `Kembali ke ${currentBackEntry.fromLabel}` : undefined;
 
+  const findExistingOverride = useCallback(
+    (kodeA: string, kodeB?: string): PartOverride | undefined => {
+      const a = kodeA.trim();
+      const b = (kodeB || '').trim();
+      return partOverrides.find(
+        (ov) =>
+          ov.originalKode.trim() === a ||
+          ov.adjustedKode.trim() === a ||
+          (b !== '' && (ov.originalKode.trim() === b || ov.adjustedKode.trim() === b)),
+      );
+    },
+    [partOverrides],
+  );
+
   // Part CRUD (+ save PartOverride when adjusting invalid format codes or locations)
   const handleSavePart = async (
     part: SparePart,
@@ -1053,121 +1115,157 @@ export default function App() {
     originalKode?: string,
     adjustKind?: 'code' | 'location',
   ) => {
-    await upsertPart(part);
-    if (autoMachine) {
-      await upsertMachine(autoMachine);
-      setMachines((prev) =>
-        [...prev, autoMachine].sort((a, b) => a.code.localeCompare(b.code, 'id', { numeric: true })),
-      );
-    }
-    setParts((prev) => {
-      const idx = prev.findIndex((p) => p.id === part.id);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = part;
-        return next;
+    try {
+      const existingPartBefore = parts.find((p) => p.id === part.id);
+      await upsertPart(part);
+      if (autoMachine) {
+        await upsertMachine(autoMachine);
+        setMachines((prev) =>
+          [...prev, autoMachine].sort((a, b) => a.code.localeCompare(b.code, 'id', { numeric: true })),
+        );
       }
-      return [part, ...prev];
-    });
-    if (originalKode) {
-      const isLocOnly = adjustKind === 'location' && originalKode.trim() === part.kode.trim();
-      const ov: PartOverride = {
-        originalKode: originalKode.trim(),
-        adjustedKode: part.kode,
-        adjustedMachineCode: part.machineCode,
-        adjustedNamaBarang: isLocOnly ? '' : part.namaBarang,
-        adjustedSatuan: isLocOnly ? '' : part.satuan,
-        adjustedLokasi: part.lokasi,
-        adjustedColorKey: isLocOnly ? '' : part.colorKey,
-        updatedAt: new Date().toISOString(),
-      };
-      await upsertPartOverride(ov);
-      setPartOverrides((prev) => [
-        ov,
-        ...prev.filter((x) => x.originalKode !== ov.originalKode),
-      ]);
-      notify(
-        isLocOnly
-          ? `Lokasi ${part.kode} disesuaikan (${part.lokasi || '-'}) & diingat saat impor ulang.`
-          : `Sparepart ${part.kode} disesuaikan & akan diingat saat impor ulang.`,
-      );
-      logActivity(
-        'crud',
-        isLocOnly ? 'Sesuaikan Lokasi' : 'Sesuaikan Kode',
-        isLocOnly
-          ? `${part.kode} → Lokasi: ${part.lokasi || '-'}`
-          : `${originalKode} → ${part.kode} (${part.namaBarang || '-'})`,
-        `Mesin: ${part.machineCode} · Lokasi: ${part.lokasi || '-'}`,
-      );
-    } else {
-      const existed = parts.some((p) => p.id === part.id);
-      notify(`Sparepart ${part.kode} disimpan.`);
-      logActivity(
-        'crud',
-        existed ? 'Edit Sparepart' : 'Tambah Sparepart',
-        `${part.kode} — ${part.namaBarang || '-'}`,
-        `Mesin: ${part.machineCode} · Saldo: ${part.saldoRaw || (part.saldo ?? '-')} · Lokasi: ${part.lokasi || '-'}`,
-      );
+      setParts((prev) => {
+        const idx = prev.findIndex((p) => p.id === part.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = part;
+          return next;
+        }
+        return [part, ...prev];
+      });
+      if (originalKode) {
+        const prevOv = findExistingOverride(part.kode, originalKode);
+        const rootOrigKode = prevOv ? prevOv.originalKode : originalKode.trim();
+        const isLocOnly = adjustKind === 'location' && rootOrigKode === part.kode.trim();
+        const ov: PartOverride = {
+          originalKode: rootOrigKode,
+          prevLokasi:
+            prevOv?.prevLokasi !== undefined
+              ? prevOv.prevLokasi
+              : existingPartBefore?.lokasi ?? part.lokasi,
+          adjustedKode: part.kode,
+          adjustedMachineCode: part.machineCode,
+          adjustedNamaBarang: isLocOnly ? prevOv?.adjustedNamaBarang || '' : part.namaBarang,
+          adjustedSatuan: isLocOnly ? prevOv?.adjustedSatuan || '' : part.satuan,
+          adjustedLokasi: part.lokasi,
+          adjustedColorKey: isLocOnly ? prevOv?.adjustedColorKey || '' : part.colorKey,
+          adjustKind:
+            prevOv?.adjustKind === 'code' || prevOv?.adjustKind === 'both'
+              ? isLocOnly
+                ? 'both'
+                : 'code'
+              : isLocOnly
+                ? 'location'
+                : 'code',
+          reason: isLocOnly ? 'Penyesuaian lokasi manual' : 'Penyesuaian kode/part manual',
+          updatedAt: new Date().toISOString(),
+        };
+        await upsertPartOverride(ov);
+        setPartOverrides((prev) => [
+          ov,
+          ...prev.filter((x) => x.originalKode !== ov.originalKode),
+        ]);
+        notify(
+          isLocOnly
+            ? `Lokasi ${part.kode} disesuaikan (${part.lokasi || '-'}) & diingat saat impor ulang.`
+            : `Sparepart ${part.kode} disesuaikan & akan diingat saat impor ulang.`,
+        );
+        logActivity(
+          'crud',
+          isLocOnly ? 'Sesuaikan Lokasi' : 'Sesuaikan Kode',
+          isLocOnly
+            ? `${part.kode} → Lokasi: ${part.lokasi || '-'}`
+            : `${rootOrigKode} → ${part.kode} (${part.namaBarang || '-'})`,
+          `Mesin: ${part.machineCode} · Lokasi: ${part.lokasi || '-'}`,
+        );
+      } else {
+        const existed = parts.some((p) => p.id === part.id);
+        notify(`Sparepart ${part.kode} disimpan.`);
+        logActivity(
+          'crud',
+          existed ? 'Edit Sparepart' : 'Tambah Sparepart',
+          `${part.kode} — ${part.namaBarang || '-'}`,
+          `Mesin: ${part.machineCode} · Saldo: ${part.saldoRaw || (part.saldo ?? '-')} · Lokasi: ${part.lokasi || '-'}`,
+        );
+      }
+    } catch (err) {
+      notify(err instanceof Error ? `Gagal menyimpan: ${err.message}` : 'Gagal menyimpan ke penyimpanan lokal.');
     }
   };
 
   const handleApplySuggestedLocation = async (part: SparePart, suggestedLokasi: string) => {
-    const nowIso = new Date().toISOString();
-    const updatedPart: SparePart = {
-      ...part,
-      lokasi: suggestedLokasi,
-      updatedAt: nowIso,
-    };
-    const ov: PartOverride = {
-      originalKode: part.kode.trim(),
-      adjustedKode: part.kode,
-      adjustedMachineCode: part.machineCode,
-      adjustedNamaBarang: '',
-      adjustedSatuan: '',
-      adjustedLokasi: suggestedLokasi,
-      adjustedColorKey: '',
-      updatedAt: nowIso,
-    };
-    await bulkUpsertPartsAndOverrides([updatedPart], [ov]);
-    setParts((prev) => prev.map((p) => (p.id === updatedPart.id ? updatedPart : p)));
-    setPartOverrides((prev) => [ov, ...prev.filter((x) => x.originalKode !== ov.originalKode)]);
-    notify(`Lokasi ${part.kode} diubah menjadi ${suggestedLokasi}.`);
-    logActivity('crud', 'Perbaiki Format Lokasi', `${part.kode}: "${part.lokasi}" → "${suggestedLokasi}"`);
+    try {
+      const nowIso = new Date().toISOString();
+      const updatedPart: SparePart = {
+        ...part,
+        lokasi: suggestedLokasi,
+        updatedAt: nowIso,
+      };
+      const prevOv = findExistingOverride(part.kode);
+      const ov: PartOverride = {
+        originalKode: prevOv ? prevOv.originalKode : part.kode.trim(),
+        prevLokasi: prevOv?.prevLokasi !== undefined ? prevOv.prevLokasi : part.lokasi,
+        adjustedKode: prevOv?.adjustedKode || part.kode,
+        adjustedMachineCode: prevOv?.adjustedMachineCode || part.machineCode,
+        adjustedNamaBarang: prevOv?.adjustedNamaBarang || '',
+        adjustedSatuan: prevOv?.adjustedSatuan || '',
+        adjustedLokasi: suggestedLokasi,
+        adjustedColorKey: prevOv?.adjustedColorKey || '',
+        adjustKind: prevOv?.adjustKind === 'code' || prevOv?.adjustKind === 'both' ? 'both' : 'location',
+        reason: 'Saran format lokasi standar',
+        updatedAt: nowIso,
+      };
+      await bulkUpsertPartsAndOverrides([updatedPart], [ov]);
+      setParts((prev) => prev.map((p) => (p.id === updatedPart.id ? updatedPart : p)));
+      setPartOverrides((prev) => [ov, ...prev.filter((x) => x.originalKode !== ov.originalKode)]);
+      notify(`Lokasi ${part.kode} diubah menjadi ${suggestedLokasi}.`);
+      logActivity('crud', 'Perbaiki Format Lokasi', `${part.kode}: "${part.lokasi}" → "${suggestedLokasi}"`);
+    } catch (err) {
+      notify(err instanceof Error ? `Gagal menyimpan lokasi: ${err.message}` : 'Gagal memperbarui lokasi.');
+    }
   };
 
   const handleBatchApplySuggestedLocations = async (
     items: { part: SparePart; suggestedLokasi: string }[],
   ) => {
     if (items.length === 0) return;
-    const nowIso = new Date().toISOString();
-    const updatedMap = new Map<string, SparePart>();
-    const overrides: PartOverride[] = [];
-    for (const { part, suggestedLokasi } of items) {
-      const upd: SparePart = { ...part, lokasi: suggestedLokasi, updatedAt: nowIso };
-      updatedMap.set(part.id, upd);
-      overrides.push({
-        originalKode: part.kode.trim(),
-        adjustedKode: part.kode,
-        adjustedMachineCode: part.machineCode,
-        adjustedNamaBarang: '',
-        adjustedSatuan: '',
-        adjustedLokasi: suggestedLokasi,
-        adjustedColorKey: '',
-        updatedAt: nowIso,
+    try {
+      const nowIso = new Date().toISOString();
+      const updatedMap = new Map<string, SparePart>();
+      const overrides: PartOverride[] = [];
+      for (const { part, suggestedLokasi } of items) {
+        const upd: SparePart = { ...part, lokasi: suggestedLokasi, updatedAt: nowIso };
+        updatedMap.set(part.id, upd);
+        const prevOv = findExistingOverride(part.kode);
+        overrides.push({
+          originalKode: prevOv ? prevOv.originalKode : part.kode.trim(),
+          prevLokasi: prevOv?.prevLokasi !== undefined ? prevOv.prevLokasi : part.lokasi,
+          adjustedKode: prevOv?.adjustedKode || part.kode,
+          adjustedMachineCode: prevOv?.adjustedMachineCode || part.machineCode,
+          adjustedNamaBarang: prevOv?.adjustedNamaBarang || '',
+          adjustedSatuan: prevOv?.adjustedSatuan || '',
+          adjustedLokasi: suggestedLokasi,
+          adjustedColorKey: prevOv?.adjustedColorKey || '',
+          adjustKind: prevOv?.adjustKind === 'code' || prevOv?.adjustKind === 'both' ? 'both' : 'location',
+          reason: 'Perbaikan massal format lokasi',
+          updatedAt: nowIso,
+        });
+      }
+      await bulkUpsertPartsAndOverrides(Array.from(updatedMap.values()), overrides);
+      setParts((prev) => prev.map((p) => updatedMap.get(p.id) || p));
+      setPartOverrides((prev) => {
+        const ovKeys = new Set(overrides.map((o) => o.originalKode));
+        return [...overrides, ...prev.filter((x) => !ovKeys.has(x.originalKode))];
       });
+      notify(`${items.length.toLocaleString('id-ID')} format lokasi diperbaiki & diingat otomatis.`);
+      logActivity(
+        'crud',
+        'Perbaikan Massal Lokasi',
+        `${items.length} sparepart disesuaikan ke format standar`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? `Gagal perbaikan massal: ${err.message}` : 'Gagal menyimpan perubahan massal.');
     }
-    await bulkUpsertPartsAndOverrides(Array.from(updatedMap.values()), overrides);
-    setParts((prev) => prev.map((p) => updatedMap.get(p.id) || p));
-    setPartOverrides((prev) => {
-      const ovKeys = new Set(overrides.map((o) => o.originalKode));
-      return [...overrides, ...prev.filter((x) => !ovKeys.has(x.originalKode))];
-    });
-    notify(`${items.length.toLocaleString('id-ID')} format lokasi diperbaiki & diingat otomatis.`);
-    logActivity(
-      'crud',
-      'Perbaikan Massal Lokasi',
-      `${items.length} sparepart disesuaikan ke format standar`,
-    );
   };
 
   const handleBatchNormalizeLocationSpaces = async (
@@ -1176,203 +1274,331 @@ export default function App() {
   ) => {
     const changed = items.filter((x) => x.part.lokasi.trim() !== x.suggestedLokasi.trim());
     if (changed.length === 0) return;
-    const nowIso = new Date().toISOString();
-    const prevOvByKode = new Map<string, PartOverride>();
-    for (const ov of partOverrides) {
-      prevOvByKode.set(ov.originalKode, ov);
-    }
-    const updatedMap = new Map<string, SparePart>();
-    const overrides: PartOverride[] = [];
-    const undoItems: LocationSpaceUndoItem[] = [];
+    try {
+      const nowIso = new Date().toISOString();
+      const updatedMap = new Map<string, SparePart>();
+      const overrides: PartOverride[] = [];
+      const undoItems: LocationSpaceUndoItem[] = [];
 
-    for (const { part, suggestedLokasi } of changed) {
-      const origKode = part.kode.trim();
-      const prevOv = prevOvByKode.get(origKode) || null;
-      undoItems.push({
-        partId: part.id,
-        kode: part.kode,
-        prevLokasi: part.lokasi,
-        nextLokasi: suggestedLokasi,
-        hadOverrideBefore: !!prevOv,
-        prevOverride: prevOv ? { ...prevOv } : null,
+      for (const { part, suggestedLokasi } of changed) {
+        const prevOv = findExistingOverride(part.kode) || null;
+        const origKode = prevOv ? prevOv.originalKode : part.kode.trim();
+        undoItems.push({
+          partId: part.id,
+          kode: part.kode,
+          prevLokasi: part.lokasi,
+          nextLokasi: suggestedLokasi,
+          hadOverrideBefore: !!prevOv,
+          prevOverride: prevOv ? { ...prevOv } : null,
+        });
+        updatedMap.set(part.id, { ...part, lokasi: suggestedLokasi, updatedAt: nowIso });
+        overrides.push({
+          originalKode: origKode,
+          prevLokasi: prevOv?.prevLokasi !== undefined ? prevOv.prevLokasi : part.lokasi,
+          adjustedKode: prevOv?.adjustedKode || part.kode,
+          adjustedMachineCode: prevOv?.adjustedMachineCode || part.machineCode,
+          adjustedNamaBarang: prevOv?.adjustedNamaBarang || '',
+          adjustedSatuan: prevOv?.adjustedSatuan || '',
+          adjustedLokasi: suggestedLokasi,
+          adjustedColorKey: prevOv?.adjustedColorKey || '',
+          adjustKind:
+            prevOv?.adjustKind === 'code' || prevOv?.adjustKind === 'both' ? 'both' : 'space_dot',
+          reason: prevOv?.reason || 'Normalisasi spasi & titik lokasi',
+          updatedAt: nowIso,
+        });
+      }
+
+      const batch: LocationSpaceUndoBatch = {
+        id: `locspace_${Date.now()}`,
+        timestamp: nowIso,
+        label,
+        items: undoItems,
+      };
+      await bulkUpsertPartsAndOverrides(Array.from(updatedMap.values()), overrides);
+      await saveLocationSpaceUndoBatch(batch);
+
+      setParts((prev) => prev.map((p) => updatedMap.get(p.id) || p));
+      setPartOverrides((prev) => {
+        const ovKeys = new Set(overrides.map((o) => o.originalKode));
+        return [...overrides, ...prev.filter((x) => !ovKeys.has(x.originalKode))];
       });
-      updatedMap.set(part.id, { ...part, lokasi: suggestedLokasi, updatedAt: nowIso });
-      overrides.push({
-        originalKode: origKode,
-        adjustedKode: prevOv?.adjustedKode || part.kode,
-        adjustedMachineCode: prevOv?.adjustedMachineCode || part.machineCode,
-        adjustedNamaBarang: prevOv?.adjustedNamaBarang || '',
-        adjustedSatuan: prevOv?.adjustedSatuan || '',
-        adjustedLokasi: suggestedLokasi,
-        adjustedColorKey: prevOv?.adjustedColorKey || '',
-        reason: prevOv?.reason || 'Normalisasi spasi lokasi',
-        updatedAt: nowIso,
-      });
+      setLocationSpaceUndoHistory((prev) => [batch, ...prev].slice(0, 30));
+
+      notify(
+        `${changed.length.toLocaleString('id-ID')} lokasi disesuaikan spasi/titiknya. Tersimpan di Catatan Penyesuaian.`,
+      );
+      logActivity(
+        'crud',
+        'Sesuaikan Spasi & Titik Lokasi',
+        `${label} (${changed.length} item)`,
+        undoItems
+          .slice(0, 8)
+          .map((u) => `${u.kode}: "${u.prevLokasi}" → "${u.nextLokasi}"`)
+          .join(' · '),
+      );
+    } catch (err) {
+      notify(err instanceof Error ? `Gagal normalisasi lokasi: ${err.message}` : 'Gagal menyimpan normalisasi lokasi.');
     }
-
-    await bulkUpsertPartsAndOverrides(Array.from(updatedMap.values()), overrides);
-    setParts((prev) => prev.map((p) => updatedMap.get(p.id) || p));
-    setPartOverrides((prev) => {
-      const ovKeys = new Set(overrides.map((o) => o.originalKode));
-      return [...overrides, ...prev.filter((x) => !ovKeys.has(x.originalKode))];
-    });
-
-    const batch: LocationSpaceUndoBatch = {
-      id: `locspace_${Date.now()}`,
-      timestamp: nowIso,
-      label,
-      items: undoItems,
-    };
-    setLocationSpaceUndoHistory((prev) => {
-      const next = [batch, ...prev].slice(0, 5);
-      saveLocationSpaceUndoHistory(next);
-      return next;
-    });
-
-    notify(
-      `${changed.length.toLocaleString('id-ID')} lokasi disesuaikan spasinya. Anda dapat mengembalikan kapan saja.`,
-    );
-    logActivity(
-      'crud',
-      'Sesuaikan Spasi Lokasi',
-      `${label} (${changed.length} item)`,
-      undoItems
-        .slice(0, 8)
-        .map((u) => `${u.kode}: "${u.prevLokasi}" → "${u.nextLokasi}"`)
-        .join(' · '),
-    );
   };
 
   const handleRevertLocationSpaceBatch = async (batchId: string) => {
     const batch = locationSpaceUndoHistory.find((b) => b.id === batchId);
     if (!batch) return;
-    const nowIso = new Date().toISOString();
-    const partById = new Map<string, SparePart>();
-    for (const p of parts) partById.set(p.id, p);
+    try {
+      const nowIso = new Date().toISOString();
+      const partById = new Map<string, SparePart>();
+      for (const p of parts) partById.set(p.id, p);
 
-    const revertedParts: SparePart[] = [];
-    const revertedMap = new Map<string, SparePart>();
-    const restoreOverrides: PartOverride[] = [];
-    const deleteOverrideKodes: string[] = [];
+      const revertedParts: SparePart[] = [];
+      const revertedMap = new Map<string, SparePart>();
+      const restoreOverrides: PartOverride[] = [];
+      const deleteOverrideKodes: string[] = [];
 
-    for (const item of batch.items) {
-      const cur = partById.get(item.partId);
-      if (cur) {
-        const upd: SparePart = { ...cur, lokasi: item.prevLokasi, updatedAt: nowIso };
-        revertedParts.push(upd);
-        revertedMap.set(upd.id, upd);
+      for (const item of batch.items) {
+        const cur = partById.get(item.partId);
+        if (cur) {
+          const upd: SparePart = { ...cur, lokasi: item.prevLokasi, updatedAt: nowIso };
+          revertedParts.push(upd);
+          revertedMap.set(upd.id, upd);
+        }
+        if (item.hadOverrideBefore && item.prevOverride) {
+          restoreOverrides.push({ ...item.prevOverride });
+        } else {
+          const matchedOv = findExistingOverride(item.kode);
+          deleteOverrideKodes.push(matchedOv ? matchedOv.originalKode : item.kode.trim());
+        }
       }
-      if (item.hadOverrideBefore && item.prevOverride) {
-        restoreOverrides.push({ ...item.prevOverride });
-      } else {
-        deleteOverrideKodes.push(item.kode.trim());
+
+      await bulkUpsertPartsAndOverrides(revertedParts, restoreOverrides);
+      for (const origKode of deleteOverrideKodes) {
+        await deletePartOverride(origKode);
       }
+      await deleteLocationSpaceUndoBatch(batchId);
+
+      setParts((prev) => prev.map((p) => revertedMap.get(p.id) || p));
+      setPartOverrides((prev) => {
+        const delSet = new Set(deleteOverrideKodes);
+        const resSet = new Set(restoreOverrides.map((o) => o.originalKode));
+        return [
+          ...restoreOverrides,
+          ...prev.filter((o) => !delSet.has(o.originalKode) && !resSet.has(o.originalKode)),
+        ];
+      });
+      setLocationSpaceUndoHistory((prev) => prev.filter((b) => b.id !== batchId));
+
+      notify(`${batch.items.length.toLocaleString('id-ID')} lokasi dikembalikan seperti semula.`);
+      logActivity(
+        'crud',
+        'Kembalikan Spasi & Titik Lokasi',
+        `Undo: ${batch.label} (${batch.items.length} item)`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? `Gagal mengembalikan batch: ${err.message}` : 'Gagal mengembalikan lokasi.');
     }
-
-    await bulkUpsertPartsAndOverrides(revertedParts, restoreOverrides);
-    for (const origKode of deleteOverrideKodes) {
-      await deletePartOverride(origKode);
-    }
-
-    setParts((prev) => prev.map((p) => revertedMap.get(p.id) || p));
-    setPartOverrides((prev) => {
-      const delSet = new Set(deleteOverrideKodes);
-      const resSet = new Set(restoreOverrides.map((o) => o.originalKode));
-      return [
-        ...restoreOverrides,
-        ...prev.filter((o) => !delSet.has(o.originalKode) && !resSet.has(o.originalKode)),
-      ];
-    });
-    setLocationSpaceUndoHistory((prev) => {
-      const next = prev.filter((b) => b.id !== batchId);
-      saveLocationSpaceUndoHistory(next);
-      return next;
-    });
-
-    notify(`${batch.items.length.toLocaleString('id-ID')} lokasi dikembalikan seperti semula.`);
-    logActivity(
-      'crud',
-      'Kembalikan Spasi Lokasi',
-      `Undo: ${batch.label} (${batch.items.length} item)`,
-    );
   };
 
-  const handleDismissLocationSpaceUndo = (batchId: string) => {
-    setLocationSpaceUndoHistory((prev) => {
-      const next = prev.filter((b) => b.id !== batchId);
-      saveLocationSpaceUndoHistory(next);
-      return next;
-    });
+  const handleRevertLocationSpaceItem = async (batchId: string, partId: string) => {
+    const batch = locationSpaceUndoHistory.find((b) => b.id === batchId);
+    if (!batch) return;
+    const item = batch.items.find((x) => x.partId === partId);
+    if (!item) return;
+    try {
+      const nowIso = new Date().toISOString();
+      const cur = parts.find((p) => p.id === item.partId);
+      const updatedPart: SparePart | null = cur ? { ...cur, lokasi: item.prevLokasi, updatedAt: nowIso } : null;
+      const matchedOv = findExistingOverride(item.kode);
+      const delKey = matchedOv ? matchedOv.originalKode : item.kode.trim();
+
+      if (item.hadOverrideBefore && item.prevOverride) {
+        await bulkUpsertPartsAndOverrides(updatedPart ? [updatedPart] : [], [item.prevOverride]);
+      } else {
+        if (updatedPart) await upsertPart(updatedPart);
+        await deletePartOverride(delKey);
+      }
+
+      const remaining = batch.items.filter((x) => x.partId !== partId);
+      if (remaining.length === 0) {
+        await deleteLocationSpaceUndoBatch(batchId);
+      } else {
+        await saveLocationSpaceUndoBatch({ ...batch, items: remaining });
+      }
+
+      if (updatedPart) {
+        setParts((prev) => prev.map((p) => (p.id === updatedPart.id ? updatedPart : p)));
+      }
+      setPartOverrides((prev) => {
+        if (item.hadOverrideBefore && item.prevOverride) {
+          return [
+            item.prevOverride,
+            ...prev.filter((o) => o.originalKode !== item.prevOverride!.originalKode),
+          ];
+        }
+        return prev.filter((o) => o.originalKode !== delKey);
+      });
+      setLocationSpaceUndoHistory((prev) =>
+        remaining.length === 0
+          ? prev.filter((b) => b.id !== batchId)
+          : prev.map((b) => (b.id === batchId ? { ...b, items: remaining } : b)),
+      );
+
+      notify(`Lokasi ${item.kode} dikembalikan ke "${item.prevLokasi}".`);
+      logActivity(
+        'crud',
+        'Kembalikan Item Lokasi',
+        `${item.kode}: "${item.nextLokasi}" → "${item.prevLokasi}"`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? `Gagal mengembalikan item: ${err.message}` : 'Gagal mengembalikan item.');
+    }
+  };
+
+  const handleDismissLocationSpaceUndo = async (batchId: string) => {
+    try {
+      await deleteLocationSpaceUndoBatch(batchId);
+      setLocationSpaceUndoHistory((prev) => prev.filter((b) => b.id !== batchId));
+    } catch {
+      setLocationSpaceUndoHistory((prev) => prev.filter((b) => b.id !== batchId));
+    }
+  };
+
+  const handleRevertPartOverride = async (originalKode: string) => {
+    const ov = partOverrides.find((o) => o.originalKode === originalKode);
+    if (!ov) return;
+    try {
+      const nowIso = new Date().toISOString();
+      const targetPart = parts.find(
+        (p) => p.kode.trim() === ov.adjustedKode.trim() || p.kode.trim() === ov.originalKode.trim(),
+      );
+      if (targetPart) {
+        const restoredKode = ov.originalKode;
+        const link = extractMachineCode(restoredKode, targetPart.section);
+        const restoredPart: SparePart = {
+          ...targetPart,
+          kode: restoredKode,
+          machineCode:
+            link.machineCode !== 'UMUM' ? link.machineCode : targetPart.machineCode,
+          isLetterPrefixed: link.isLetterPrefixed,
+          lokasi: ov.prevLokasi !== undefined ? ov.prevLokasi : targetPart.lokasi,
+          updatedAt: nowIso,
+        };
+        await upsertPart(restoredPart);
+        setParts((prev) => prev.map((p) => (p.id === restoredPart.id ? restoredPart : p)));
+      }
+      await deletePartOverride(originalKode);
+      setPartOverrides((prev) => prev.filter((o) => o.originalKode !== originalKode));
+      notify(`Penyesuaian ${ov.adjustedKode} dikembalikan ke kondisi semula.`);
+      logActivity(
+        'crud',
+        'Kembalikan Penyesuaian',
+        `${ov.adjustedKode} → ${ov.originalKode}`,
+        ov.prevLokasi !== undefined ? `Lokasi → ${ov.prevLokasi || '-'}` : undefined,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? `Gagal mengembalikan penyesuaian: ${err.message}` : 'Gagal mengembalikan data.');
+    }
   };
 
   const handleQuickAddNote = async (part: SparePart, noteText: string) => {
-    const updated: SparePart = {
-      ...part,
-      notes: [
-        ...part.notes,
-        { id: `n_${Date.now()}`, text: noteText, createdAt: new Date().toISOString() },
-      ],
-      updatedAt: new Date().toISOString(),
-    };
-    await upsertPart(updated);
-    setParts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    notify('Catatan ditambahkan.');
-    logActivity('crud', 'Tambah Catatan', `Catatan pada ${part.kode}`, noteText);
+    try {
+      const updated: SparePart = {
+        ...part,
+        notes: [
+          ...part.notes,
+          { id: `n_${Date.now()}`, text: noteText, createdAt: new Date().toISOString() },
+        ],
+        updatedAt: new Date().toISOString(),
+      };
+      await upsertPart(updated);
+      setParts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      notify('Catatan ditambahkan.');
+      logActivity('crud', 'Tambah Catatan', `Catatan pada ${part.kode}`, noteText);
+    } catch (err) {
+      notify(err instanceof Error ? `Gagal menambah catatan: ${err.message}` : 'Gagal menyimpan catatan.');
+    }
   };
 
   const handleQuickDeleteNote = async (part: SparePart, noteId: string) => {
-    const updated: SparePart = {
-      ...part,
-      notes: part.notes.filter((n) => n.id !== noteId),
-      updatedAt: new Date().toISOString(),
-    };
-    await upsertPart(updated);
-    setParts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    notify('Catatan dihapus.');
-    logActivity('crud', 'Hapus Catatan', `Hapus catatan pada ${part.kode}`);
+    try {
+      const updated: SparePart = {
+        ...part,
+        notes: part.notes.filter((n) => n.id !== noteId),
+        updatedAt: new Date().toISOString(),
+      };
+      await upsertPart(updated);
+      setParts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      notify('Catatan dihapus.');
+      logActivity('crud', 'Hapus Catatan', `Hapus catatan pada ${part.kode}`);
+    } catch (err) {
+      notify(err instanceof Error ? `Gagal menghapus catatan: ${err.message}` : 'Gagal menghapus catatan.');
+    }
   };
 
   // Machine CRUD
   const handleSaveMachine = async (machine: Machine) => {
-    const existed = machines.some((m) => m.code === machine.code);
-    await upsertMachine(machine);
-    setMachines((prev) => {
-      const idx = prev.findIndex((m) => m.code === machine.code);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = machine;
-        return next;
-      }
-      return [...prev, machine].sort((a, b) => a.code.localeCompare(b.code, 'id', { numeric: true }));
-    });
-    notify(`Mesin ${machine.code} disimpan.`);
-    logActivity(
-      'crud',
-      existed ? 'Edit Mesin' : 'Tambah Mesin',
-      `${machine.code} — ${machine.name}`,
-      `Gedung: ${machine.location || '-'}`,
-    );
+    try {
+      const existed = machines.some((m) => m.code === machine.code);
+      await upsertMachine(machine);
+      setMachines((prev) => {
+        const idx = prev.findIndex((m) => m.code === machine.code);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = machine;
+          return next;
+        }
+        return [...prev, machine].sort((a, b) => a.code.localeCompare(b.code, 'id', { numeric: true }));
+      });
+      notify(`Mesin ${machine.code} disimpan.`);
+      logActivity(
+        'crud',
+        existed ? 'Edit Mesin' : 'Tambah Mesin',
+        `${machine.code} — ${machine.name}`,
+        `Gedung: ${machine.location || '-'}`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? `Gagal menyimpan mesin: ${err.message}` : 'Gagal menyimpan mesin.');
+    }
   };
 
   // Confirmed deletion
   const executeDelete = async () => {
     if (!confirmDelete) return;
-    if (confirmDelete.kind === 'part') {
-      await deletePartById(confirmDelete.item.id);
-      setParts((prev) => prev.filter((p) => p.id !== confirmDelete.item.id));
-      notify(`Sparepart ${confirmDelete.item.kode} dihapus.`);
-      logActivity(
-        'crud',
-        'Hapus Sparepart',
-        `${confirmDelete.item.kode} — ${confirmDelete.item.namaBarang || '-'}`,
-      );
-    } else {
-      await deleteMachineByCode(confirmDelete.code);
-      setMachines((prev) => prev.filter((m) => m.code !== confirmDelete.code));
-      notify(`Mesin ${confirmDelete.code} dihapus.`);
-      logActivity('crud', 'Hapus Mesin', `Kode mesin ${confirmDelete.code} dihapus`);
+    try {
+      if (confirmDelete.kind === 'part') {
+        const victim = confirmDelete.item;
+        await deletePartById(victim.id);
+        const remainingParts = parts.filter((p) => p.id !== victim.id);
+        const stillHasKode = remainingParts.some((p) => p.kode.trim() === victim.kode.trim());
+        if (!stillHasKode) {
+          const orphanOvs = partOverrides.filter(
+            (o) =>
+              o.originalKode.trim() === victim.kode.trim() ||
+              o.adjustedKode.trim() === victim.kode.trim(),
+          );
+          for (const ov of orphanOvs) {
+            await deletePartOverride(ov.originalKode);
+          }
+          if (orphanOvs.length > 0) {
+            const delKeys = new Set(orphanOvs.map((o) => o.originalKode));
+            setPartOverrides((prev) => prev.filter((o) => !delKeys.has(o.originalKode)));
+          }
+        }
+        setParts(remainingParts);
+        notify(`Sparepart ${victim.kode} dihapus.`);
+        logActivity(
+          'crud',
+          'Hapus Sparepart',
+          `${victim.kode} — ${victim.namaBarang || '-'}`,
+        );
+      } else {
+        await deleteMachineByCode(confirmDelete.code);
+        setMachines((prev) => prev.filter((m) => m.code !== confirmDelete.code));
+        notify(`Mesin ${confirmDelete.code} dihapus.`);
+        logActivity('crud', 'Hapus Mesin', `Kode mesin ${confirmDelete.code} dihapus`);
+      }
+      setConfirmDelete(null);
+    } catch (err) {
+      notify(err instanceof Error ? `Gagal menghapus: ${err.message}` : 'Gagal menghapus data.');
     }
-    setConfirmDelete(null);
   };
 
   // Dimension Reference Archive (auto-saved offline)
@@ -1569,37 +1795,47 @@ export default function App() {
   const handleApplySyncDiff = async (
     summary: ImportDiffSummary,
     incomingSettings?: Partial<AppSettings>,
+    incomingOverrides?: PartOverride[],
   ) => {
-    const nextMeta: AppMeta = {
-      ...meta,
-      lastSyncAt: new Date().toISOString(),
-      lastBulkUpdateAt: new Date().toISOString(),
-      totalRowsAtLastUpdate: summary.mergedParts.length,
-    };
-    await replaceFullDataset(
-      summary.mergedParts,
-      summary.mergedMachines,
-      summary.mergedDimensionRefs,
-      nextMeta,
-      partOverrides,
-    );
-    setParts(summary.mergedParts);
-    setMachines(summary.mergedMachines);
-    setDimensionRefs(summary.mergedDimensionRefs);
-    setMeta(nextMeta);
-    if (incomingSettings) {
-      setSettings((prev) => ({
-        ...prev,
-        ...incomingSettings,
-      }));
+    try {
+      const nextMeta: AppMeta = {
+        ...meta,
+        lastSyncAt: new Date().toISOString(),
+        lastBulkUpdateAt: new Date().toISOString(),
+        totalRowsAtLastUpdate: summary.mergedParts.length,
+      };
+      let nextOverrides = partOverrides;
+      if (incomingOverrides && incomingOverrides.length > 0) {
+        const ovMap = new Map<string, PartOverride>();
+        for (const o of partOverrides) ovMap.set(o.originalKode, o);
+        for (const o of incomingOverrides) ovMap.set(o.originalKode, o);
+        nextOverrides = Array.from(ovMap.values());
+      }
+      await replaceFullDataset(
+        summary.mergedParts,
+        summary.mergedMachines,
+        summary.mergedDimensionRefs,
+        nextMeta,
+        nextOverrides,
+      );
+      setParts(summary.mergedParts);
+      setMachines(summary.mergedMachines);
+      setDimensionRefs(summary.mergedDimensionRefs);
+      setPartOverrides(nextOverrides);
+      setMeta(nextMeta);
+      if (incomingSettings) {
+        handleUpdateSettings(incomingSettings);
+      }
+      notify('Sinkronisasi lokal berhasil diterapkan.');
+      logActivity(
+        'sync',
+        'Sinkronisasi Lokal',
+        `Sinkronisasi P2P diterapkan (${summary.mergedParts.length} part)`,
+        `+${summary.partsAdded.length} baru, ~${summary.partsModified.length} ubah`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? `Sinkronisasi gagal: ${err.message}` : 'Gagal menyimpan data sinkronisasi.');
     }
-    notify('Sinkronisasi lokal berhasil diterapkan.');
-    logActivity(
-      'sync',
-      'Sinkronisasi Lokal',
-      `Sinkronisasi P2P diterapkan (${summary.mergedParts.length} part)`,
-      `+${summary.partsAdded.length} baru, ~${summary.partsModified.length} ubah`,
-    );
   };
 
   const cycleTheme = () => {
@@ -1618,7 +1854,7 @@ export default function App() {
   ];
 
   return (
-    <div className="flex h-dvh w-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
       {/* Compact 3-zone top bar tuned for 1366x768 (#11) */}
       <header className="sticky top-0 z-40 flex h-11 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-3 dark:border-slate-800 dark:bg-slate-900 md:gap-6 md:px-4">
         {/* Zone 1: Single-line wordmark */}
@@ -2059,7 +2295,13 @@ export default function App() {
             locationSpaceUndoHistory={locationSpaceUndoHistory}
             onBatchNormalizeLocationSpaces={handleBatchNormalizeLocationSpaces}
             onRevertLocationSpaceBatch={handleRevertLocationSpaceBatch}
+            onRevertLocationSpaceItem={handleRevertLocationSpaceItem}
             onDismissLocationSpaceUndo={handleDismissLocationSpaceUndo}
+            onRevertPartOverride={handleRevertPartOverride}
+            onRefreshFormats={(summaryText) => {
+              notify(summaryText);
+              logActivity('settings', 'Cek Ulang Format', summaryText);
+            }}
             onCheckLocation={(part) => {
               pushNavSnapshot();
               setWarehouseSelectedZoneId(null);
@@ -2119,6 +2361,7 @@ export default function App() {
       <PartEditModal
         open={partModalOpen}
         initialPart={editingPart}
+        existingParts={parts}
         isAdjustingInvalid={isAdjustingInvalid}
         adjustMode={partAdjustMode}
         machines={machines}
@@ -2155,6 +2398,7 @@ export default function App() {
         parts={parts}
         machines={machines}
         dimensionRefs={dimensionRefs}
+        partOverrides={partOverrides}
         settings={settings}
         meta={meta}
         onClose={() => setSyncModalOpen(false)}

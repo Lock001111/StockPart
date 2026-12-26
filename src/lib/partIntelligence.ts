@@ -126,7 +126,8 @@ export const AUTO_CATEGORIES: AutoCategoryDef[] = [
 ];
 
 export function classifyPartCategory(part: SparePart): AutoCategoryDef {
-  const hay = `${part.namaBarang || ''} ${part.notes || ''}`.toLowerCase();
+  const notesText = Array.isArray(part.notes) ? part.notes.map((n) => n.text).join(' ') : '';
+  const hay = `${part.namaBarang || ''} ${notesText}`.toLowerCase();
   for (const cat of AUTO_CATEGORIES) {
     if (cat.keywords.some((kw) => hay.includes(kw))) return cat;
   }

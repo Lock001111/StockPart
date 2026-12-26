@@ -1151,7 +1151,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       {/* Unified search + parameters only — no part selector buttons (#10, #19) */}
       <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <div className="relative flex-1">
+          <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-blue-600 dark:text-blue-400" />
             <input
               type="text"
@@ -1184,12 +1184,12 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             )}
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[11px]">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 text-[11px] sm:w-auto sm:shrink-0">
             <select
               value={activeType?.id || ''}
               onChange={(e) => handleSelectRegisteredType(e.target.value)}
               aria-label="Pilih jenis part terdaftar"
-              className="h-9 max-w-[190px] rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="h-9 min-w-0 flex-1 max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:flex-none sm:max-w-[190px]"
             >
               <option value="">Pilih Part Terdaftar...</option>
               <optgroup label="Mekanis">
@@ -1299,7 +1299,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               value={convInput}
               onChange={(e) => setConvInput(e.target.value)}
               placeholder='cth: 1/4, 24x24x12", 12.7'
-              className="h-7 w-48 rounded border border-slate-300 bg-white px-2 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              className="h-7 w-full rounded border border-slate-300 bg-white px-2 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:w-48"
             />
             {convResult ? (
               <span className="font-mono font-semibold text-blue-700 dark:text-blue-300">
@@ -2334,7 +2334,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         {/* Inline Online Reference Search */}
         <div className="mb-3 rounded-md border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[200px] flex-1">
+            <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[200px] sm:flex-1">
               <Globe className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-emerald-600 dark:text-emerald-400" />
               <input
                 value={onlineQuery}

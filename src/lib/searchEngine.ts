@@ -513,9 +513,17 @@ export function filterAndSortParts(
           if (!exactHit) continue;
         } else {
           let hitCount = 0;
+          const matchesVariant = (v: string): boolean => {
+            if (/^\d+(?:[.,]\d+)?$/.test(v)) {
+              const esc = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              const rx = new RegExp(`(^|[^0-9.,])${esc}(?![0-9.,])`, 'i');
+              return rx.test(canBlob) || rx.test(rawBlob);
+            }
+            return canBlob.includes(v) || rawBlob.includes(v);
+          };
           for (let t = 0; t < smartTokenGroups.length; t++) {
             const group = smartTokenGroups[t];
-            if (group.variants.some((v) => canBlob.includes(v) || rawBlob.includes(v))) {
+            if (group.variants.some(matchesVariant)) {
               hitCount++;
             }
           }

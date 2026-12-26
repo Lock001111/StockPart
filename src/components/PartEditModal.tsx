@@ -15,6 +15,7 @@ import { IconBtn } from './IconBtn';
 interface PartEditModalProps {
   open: boolean;
   initialPart: SparePart | null;
+  existingParts?: SparePart[];
   isAdjustingInvalid?: boolean;
   adjustMode?: 'code' | 'location' | null;
   machines: Machine[];
@@ -32,6 +33,7 @@ interface PartEditModalProps {
 export const PartEditModal: React.FC<PartEditModalProps> = ({
   open,
   initialPart,
+  existingParts = [],
   isAdjustingInvalid = false,
   adjustMode = null,
   machines,
@@ -48,7 +50,9 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
   const [lokasi, setLokasi] = useState('');
   const [relocationNote, setRelocationNote] = useState('');
   const [kategori, setKategori] = useState('SPAREPART');
-  const [colorKey, setColorKey] = useState('available');
+  const defaultRuleKey =
+    colorRules.find((c) => c.key !== 'empty')?.key || colorRules[0]?.key || 'hitam';
+  const [colorKey, setColorKey] = useState(defaultRuleKey);
   const [hashtagsText, setHashtagsText] = useState('');
   const [notes, setNotes] = useState<PartNote[]>([]);
   const [newNote, setNewNote] = useState('');
@@ -82,11 +86,11 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
       setLokasi('');
       setRelocationNote('');
       setKategori('SPAREPART');
-      setColorKey('new');
+      setColorKey(defaultRuleKey);
       setHashtagsText('');
       setNotes([]);
     }
-  }, [open, initialPart]);
+  }, [open, initialPart, defaultRuleKey]);
 
   if (!open) return null;
 
@@ -123,6 +127,13 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
     const formatCheck = isValidPartCodeFormat(composed);
     if (isAdjustingInvalid && !formatCheck.valid) {
       setError(`Kode masih belum valid: ${formatCheck.reason}. Gunakan Kode Mesin + 6 digit (mis. 100 + 100101 atau E + 401002).`);
+      return;
+    }
+    const duplicate = existingParts.find(
+      (p) => p.id !== initialPart?.id && normalizeKode(p.kode) === composed,
+    );
+    if (duplicate) {
+      setError(`Kode "${composed}" sudah terdaftar pada item lain (${duplicate.namaBarang || 'tanpa nama'}). Gunakan kode berbeda.`);
       return;
     }
     const link = extractMachineCode(composed);
@@ -187,10 +198,10 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
-      <div className="flex w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
-          <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3">
+      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800 sm:px-4">
+          <h2 className="min-w-0 truncate font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
             {effectiveAdjustMode === 'code'
               ? `Sesuaikan Kode Tidak Valid — ${initialPart?.kode || '(kosong)'}`
               : effectiveAdjustMode === 'location'
@@ -204,7 +215,7 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
           </IconBtn>
         </div>
 
-        <form onSubmit={handleSubmit} className="px-4 py-3 text-xs">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto overflow-x-hidden px-3.5 py-3 text-xs sm:px-4">
           {(effectiveAdjustMode === 'code' || effectiveAdjustMode === 'location') && (
             <div className="mb-2.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
               {effectiveAdjustMode === 'location'
@@ -280,8 +291,8 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
                 />
               </label>
 
-              <div className="grid grid-cols-12 gap-2">
-                <label className="col-span-2 block">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-12">
+                <label className="block sm:col-span-2">
                   <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
                     Satuan
                   </span>
@@ -292,7 +303,7 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
                     className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </label>
-                <label className="col-span-3 block">
+                <label className="block sm:col-span-3">
                   <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
                     Saldo Stok
                   </span>
@@ -303,7 +314,7 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
                     className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </label>
-                <label className="col-span-3 block">
+                <label className="block sm:col-span-3">
                   <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
                     Kategori
                   </span>
@@ -314,7 +325,7 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
                     className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </label>
-                <label className="col-span-4 block">
+                <label className="block sm:col-span-4">
                   <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
                     Status Warna
                   </span>

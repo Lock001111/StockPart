@@ -137,7 +137,10 @@ export function createLocalWebRTCSession(callbacks: SessionCallbacks): LocalWebR
   pc.oniceconnectionstatechange = () => {
     const s = pc.iceConnectionState;
     if (s === 'connected' || s === 'completed') callbacks.onStatus('Terhubung LAN P2P');
-    else if (s === 'failed') callbacks.onError('Koneksi P2P gagal. Pastikan kedua perangkat berada di satu Wi-Fi/hotspot.');
+    else if (s === 'failed')
+      callbacks.onError(
+        'Koneksi P2P gagal. Pastikan HP & PC di Wi-Fi/hotspot yang sama (AP Isolation mati), atau gunakan QR 1-Arah / File Sinkron (.json).',
+      );
     else if (s === 'disconnected') callbacks.onStatus('Terputus sementara');
   };
 
@@ -189,7 +192,13 @@ export function createLocalWebRTCSession(callbacks: SessionCallbacks): LocalWebR
       for (let i = 0; i < totalChunks; i++) {
         // Basic backpressure handling for large 20k-row payloads
         while (dc.bufferedAmount > 256 * 1024) {
+          if (dc.readyState !== 'open') {
+            throw new Error('Koneksi P2P terputus saat mengirim data.');
+          }
           await new Promise((r) => setTimeout(r, 20));
+        }
+        if (dc.readyState !== 'open') {
+          throw new Error('Koneksi P2P terputus saat mengirim data.');
         }
         const slice = b64.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
         dc.send(`CHK:${i}|${slice}`);

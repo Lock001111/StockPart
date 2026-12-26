@@ -17,6 +17,7 @@ import {
   Database,
   Download,
   ExternalLink,
+  History,
   Info,
   Laptop,
   Layers,
@@ -26,6 +27,7 @@ import {
   Palette,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Ruler,
   Search,
@@ -54,11 +56,11 @@ import { formatBytesId, parseBackupFile } from '../lib/backup';
 import {
   extractDisplayPartCode,
   groupInvalidLocations,
+  isSpaceOrDotOnlyDiff,
   isValidLocationFormat,
-  isWhitespaceOnlyDiff,
   matchCustomLocationRule,
   normalizeDashes,
-  stripAllSpacesLower,
+  stripSpacesAndDotsLower,
   type SmartLocationGroup,
 } from '../lib/codeParser';
 import {
@@ -95,6 +97,7 @@ export type SettingTab =
   | 'dimensions'
   | 'refs'
   | 'formats'
+  | 'changes'
   | 'appearance'
   | 'colors'
   | 'backup'
@@ -153,7 +156,10 @@ interface SettingsViewProps {
     label: string,
   ) => Promise<void> | void;
   onRevertLocationSpaceBatch?: (batchId: string) => Promise<void> | void;
+  onRevertLocationSpaceItem?: (batchId: string, partId: string) => Promise<void> | void;
   onDismissLocationSpaceUndo?: (batchId: string) => void;
+  onRevertPartOverride?: (originalKode: string) => Promise<void> | void;
+  onRefreshFormats?: (summaryText: string) => void;
   onBack?: () => void;
   backLabel?: string;
   pwaState: {
@@ -197,6 +203,7 @@ const SETTING_TABS: {
   { id: 'dimensions', label: 'Ukuran & Search', desc: 'Susunan & alias part', icon: Ruler },
   { id: 'refs', label: 'Arsip Dimensi', desc: 'Kelola referensi offline', icon: BookmarkCheck },
   { id: 'formats', label: 'Format Kode & Lokasi', desc: 'Cek & perbaiki format', icon: AlertTriangle },
+  { id: 'changes', label: 'Catatan Penyesuaian', desc: 'Riwayat ubah & undo', icon: History },
   { id: 'appearance', label: 'Tampilan', desc: 'Tema & instalasi PWA', icon: Monitor },
   { id: 'colors', label: 'Warna Font', desc: 'Aturan warna teks stok', icon: Palette },
   { id: 'backup', label: 'Backup & Restore', desc: 'Otomatis & manual', icon: Archive },
@@ -231,7 +238,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   locationSpaceUndoHistory = [],
   onBatchNormalizeLocationSpaces,
   onRevertLocationSpaceBatch,
+  onRevertLocationSpaceItem,
   onDismissLocationSpaceUndo,
+  onRevertPartOverride,
+  onRefreshFormats,
   onBack,
   backLabel,
   pwaState,
@@ -288,8 +298,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [includeEmptyLocations, setIncludeEmptyLocations] = useState(false);
   const [formatPage, setFormatPage] = useState(1);
   const [formatPageSize, setFormatPageSize] = useState<number>(settings.defaultPageSize || 25);
+  const [formatScanTick, setFormatScanTick] = useState(0);
   const [batchFixingLocations, setBatchFixingLocations] = useState(false);
   const [fixingSpaceKey, setFixingSpaceKey] = useState<string | null>(null);
+  const [changesSearch, setChangesSearch] = useState('');
+  const [changesFilter, setChangesFilter] = useState<'all' | 'space_dot' | 'manual'>('all');
+  const [expandedBatchIds, setExpandedBatchIds] = useState<Record<string, boolean>>({});
   const [localLocationViewMode, setLocalLocationViewMode] = useState<'grouped' | 'list'>(
     persistedLocationViewMode || 'grouped',
   );
@@ -332,9 +346,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
   const mainScrollRef = useRef<HTMLDivElement | null>(null);
   const logScrollRef = useRef<HTMLDivElement | null>(null);
+  const formatTableScrollRef = useRef<HTMLDivElement | null>(null);
+  const formatGroupedScrollRef = useRef<HTMLDivElement | null>(null);
   const prevLogPageRef = useRef(logPage);
   const prevFormatPageRef = useRef(formatPage);
   const didRestoreScrollRef = useRef(false);
+
+  useEffect(() => {
+    const def = settings.defaultPageSize || 25;
+    setFormatPageSize(def);
+    setLogPageSize(def);
+  }, [settings.defaultPageSize]);
 
   useEffect(() => {
     if (didRestoreScrollRef.current) return;
@@ -350,22 +372,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     didRestoreScrollRef.current = true;
   }, [initialScrollTop]);
 
+  // Reset scroll ONLY inside the paginated log container (never the outer main page)
   useEffect(() => {
     if (prevLogPageRef.current !== logPage) {
       prevLogPageRef.current = logPage;
       if (logScrollRef.current) logScrollRef.current.scrollTop = 0;
-      if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
-      onScrollTopChange?.(0);
     }
-  }, [logPage, onScrollTopChange]);
+  }, [logPage]);
 
+  // Reset scroll ONLY inside the paginated format table container (never the outer main page)
   useEffect(() => {
     if (prevFormatPageRef.current !== formatPage) {
       prevFormatPageRef.current = formatPage;
-      if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
-      onScrollTopChange?.(0);
+      if (formatTableScrollRef.current) formatTableScrollRef.current.scrollTop = 0;
     }
-  }, [formatPage, onScrollTopChange]);
+  }, [formatPage]);
 
   useEffect(() => {
     if (requestedTab) {
@@ -412,6 +433,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const customLocationRules = settings.customLocationRules || [];
 
+  const overrideByAnyKode = useMemo(() => {
+    const map = new Map<string, PartOverride>();
+    for (const ov of partOverrides) {
+      if (ov.originalKode?.trim()) map.set(ov.originalKode.trim(), ov);
+      if (ov.adjustedKode?.trim()) map.set(ov.adjustedKode.trim(), ov);
+    }
+    return map;
+  }, [partOverrides]);
+
   const invalidLocationsAll = useMemo(() => {
     const out: {
       part: SparePart;
@@ -422,6 +452,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     for (const p of allParts) {
       const check = isValidLocationFormat(p.lokasi, customLocationRules);
       if (!check.valid) {
+        if (!check.isEmpty) {
+          const ov = overrideByAnyKode.get(p.kode.trim());
+          if (ov?.adjustedLokasi?.trim() && ov.adjustedLokasi.trim() === p.lokasi.trim()) {
+            continue;
+          }
+        }
         out.push({
           part: p,
           reason: check.reason || 'Format lokasi tidak sesuai standar',
@@ -431,7 +467,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
     }
     return out;
-  }, [allParts, customLocationRules]);
+  }, [allParts, customLocationRules, overrideByAnyKode, formatScanTick]);
 
   const nonEmptyInvalidLocations = useMemo(
     () => invalidLocationsAll.filter((x) => !x.isEmpty),
@@ -451,11 +487,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     [nonEmptyInvalidLocations],
   );
 
-  // Detect whitespace-only location differences (both standard suggested fixes AND intra-group duplicates differing only in spaces)
+  // Detect space AND dot-only location differences (e.g. "A1 - 3.4" vs "A.1 - 3.4", "NO 12" vs "NO. 12")
   const { groupSpaceFixesMap, allSpaceFixes } = useMemo(() => {
     const suggestedByPartId = new Map<string, string>();
     for (const x of nonEmptyInvalidLocations) {
-      if (x.suggested && isWhitespaceOnlyDiff(x.part.lokasi, x.suggested)) {
+      if (x.suggested && isSpaceOrDotOnlyDiff(x.part.lokasi, x.suggested)) {
         suggestedByPartId.set(x.part.id, x.suggested);
       }
     }
@@ -471,16 +507,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
 
     for (const group of smartLocationGroups) {
-      const spaceBuckets = new Map<string, { text: string; count: number }[]>();
+      const buckets = new Map<string, { text: string; count: number }[]>();
       for (const v of group.variants) {
-        const key = stripAllSpacesLower(v.text);
-        const list = spaceBuckets.get(key) || [];
+        const key = stripSpacesAndDotsLower(v.text);
+        const list = buckets.get(key) || [];
         list.push(v);
-        spaceBuckets.set(key, list);
+        buckets.set(key, list);
       }
 
       const canonicalByKey = new Map<string, string>();
-      for (const [key, variants] of spaceBuckets.entries()) {
+      for (const [key, variants] of buckets.entries()) {
         if (variants.length < 2) continue;
         // Prefer a valid-format variant, otherwise most frequent, tie-break single-spaced normalized form
         const validOne = variants.find((v) => isValidLocationFormat(v.text, customLocationRules).valid);
@@ -498,9 +534,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         const curLoc = (part.lokasi || '').trim();
         if (!curLoc) continue;
         const stdSug = suggestedByPartId.get(part.id);
-        const key = stripAllSpacesLower(curLoc);
+        const key = stripSpacesAndDotsLower(curLoc);
         const target = stdSug || canonicalByKey.get(key);
-        if (target && target !== curLoc && isWhitespaceOnlyDiff(curLoc, target)) {
+        if (target && target !== curLoc && isSpaceOrDotOnlyDiff(curLoc, target)) {
           fixesForGroup.push({ part, suggestedLokasi: target });
           if (!allMap.has(part.id)) {
             allMap.set(part.id, { part, suggestedLokasi: target });
@@ -1146,8 +1182,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="flex h-full w-full flex-col gap-3 overflow-hidden text-xs md:flex-row">
-      {/* Category Sidebar (Desktop) / Horizontal Tabs (Mobile) — full-width layout (#21, #22) */}
-      <aside className="shrink-0 overflow-x-auto rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900 md:w-56 md:overflow-y-auto md:p-2.5">
+      {/* Category Sidebar (Desktop) / Responsive 2-Col Grid (Mobile — zero horizontal overflow) */}
+      <aside className="shrink-0 rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900 md:w-56 md:overflow-y-auto md:p-2.5">
         {onBack && (
           <button
             type="button"
@@ -1184,17 +1220,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
           </button>
         </div>
-        <nav className="flex gap-1 md:flex-col md:gap-1" aria-label="Kategori Setting">
+        <nav className="grid grid-cols-2 gap-1 sm:grid-cols-3 md:flex md:flex-col md:gap-1" aria-label="Kategori Setting">
           {SETTING_TABS.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;
             const formatIssuesTotal = invalidParts.length + nonEmptyInvalidLocations.length;
+            const changesTotal = locationSpaceUndoHistory.length + partOverrides.length;
             return (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setActiveTab(t.id)}
-                className={`flex shrink-0 items-center gap-2.5 rounded-md px-3 py-2 text-left transition-colors cursor-pointer md:w-full ${
+                className={`flex min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors cursor-pointer md:w-full md:px-3 ${
                   active
                     ? 'bg-blue-600 text-white shadow-xs'
                     : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -1202,11 +1239,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-white' : 'text-slate-400'}`} />
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-1 whitespace-nowrap font-semibold">
-                    <span>{t.label}</span>
+                  <div className="flex items-center justify-between gap-1 font-semibold">
+                    <span className="truncate">{t.label}</span>
                     {t.id === 'logs' && activityLogs.length > 0 && (
                       <span
-                        className={`rounded px-1.5 py-0.5 font-mono text-[9px] tabular-nums ${
+                        className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] tabular-nums ${
                           active
                             ? 'bg-white/20 text-white'
                             : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
@@ -1217,7 +1254,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     )}
                     {t.id === 'refs' && savedRefs.length > 0 && (
                       <span
-                        className={`rounded px-1.5 py-0.5 font-mono text-[9px] tabular-nums ${
+                        className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] tabular-nums ${
                           active
                             ? 'bg-white/20 text-white'
                             : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
@@ -1228,13 +1265,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     )}
                     {t.id === 'formats' && formatIssuesTotal > 0 && (
                       <span
-                        className={`rounded px-1.5 py-0.5 font-mono text-[9px] tabular-nums ${
+                        className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] tabular-nums ${
                           active
                             ? 'bg-white/20 text-white'
                             : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
                         }`}
                       >
                         {formatIssuesTotal.toLocaleString('id-ID')}
+                      </span>
+                    )}
+                    {t.id === 'changes' && changesTotal > 0 && (
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-teal-100 text-teal-800 dark:bg-teal-950/70 dark:text-teal-300'
+                        }`}
+                      >
+                        {changesTotal.toLocaleString('id-ID')}
                       </span>
                     )}
                   </div>
@@ -1252,11 +1300,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </nav>
       </aside>
 
-      {/* Main Content Area — fills remaining viewport width cleanly */}
+      {/* Main Content Area — fills remaining viewport width cleanly without horizontal overflow */}
       <div
         ref={mainScrollRef}
         onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
-        className="min-h-0 flex-1 overflow-y-auto pb-20 md:pb-4"
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-20 md:pb-4"
       >
         <div className="space-y-4">
           {/* TAB 1: TAMPILAN & PWA */}
@@ -1526,7 +1574,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   value={newColorName}
                   onChange={(e) => setNewColorName(e.target.value)}
                   placeholder="Tambah nama warna baru (mis. Ungu)..."
-                  className="h-9 min-w-[200px] flex-1 max-w-xs rounded border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"
+                  className="h-9 w-full min-w-0 sm:w-auto sm:min-w-[200px] sm:flex-1 max-w-xs rounded border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"
                 />
                 <input
                   type="color"
@@ -1636,7 +1684,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     return (
                       <>
                         <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50/70 p-2 dark:border-slate-800 dark:bg-slate-950/50">
-                          <div className="relative min-w-[180px] flex-1">
+                          <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[180px] sm:flex-1">
                             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                             <input
                               type="text"
@@ -1744,7 +1792,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                           value={grp.label || ''}
                                           onChange={(e) => updateSynonymGroup(grp.id, { label: e.target.value })}
                                           placeholder="Label"
-                                          className="h-8 w-36 shrink-0 rounded border border-slate-300 bg-white px-2 font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                          className="h-8 w-full sm:w-36 shrink-0 rounded border border-slate-300 bg-white px-2 font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                                         />
                                         <input
                                           type="text"
@@ -1770,7 +1818,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                             });
                                           }}
                                           placeholder="Pisahkan dengan koma (cth: oring, o-ring, o ring)"
-                                          className="h-8 min-w-[180px] flex-1 rounded border border-slate-300 bg-white px-2.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                          className="h-8 w-full min-w-0 sm:w-auto sm:min-w-[180px] sm:flex-1 rounded border border-slate-300 bg-white px-2.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                                         />
                                         <IconBtn
                                           size="sm"
@@ -1799,14 +1847,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     value={newSynLabel}
                     onChange={(e) => setNewSynLabel(e.target.value)}
                     placeholder="Label grup (opsional)"
-                    className="h-9 w-40 rounded border border-slate-300 bg-white px-2.5 dark:border-slate-700 dark:bg-slate-950"
+                    className="h-9 w-full sm:w-40 rounded border border-slate-300 bg-white px-2.5 dark:border-slate-700 dark:bg-slate-950"
                   />
                   <input
                     type="text"
                     value={newSynTerms}
                     onChange={(e) => setNewSynTerms(e.target.value)}
                     placeholder="Kata persamaan (cth: contactor, kontaktor)"
-                    className="h-9 min-w-[220px] flex-1 rounded border border-slate-300 bg-white px-3 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                    className="h-9 w-full min-w-0 sm:w-auto sm:min-w-[200px] sm:flex-1 rounded border border-slate-300 bg-white px-3 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
                   />
                   <button
                     type="button"
@@ -2228,7 +2276,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   return (
                     <>
                       <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50/70 p-2 dark:border-slate-800 dark:bg-slate-950/50">
-                        <div className="relative min-w-[180px] flex-1">
+                        <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[180px] sm:flex-1">
                           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                           <input
                             type="text"
@@ -2318,14 +2366,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   value={newTypeName}
                   onChange={(e) => setNewTypeName(e.target.value)}
                   placeholder="Daftarkan tipe part baru (cth: Contactor, Relay, V-Belt)"
-                  className="h-9 min-w-[200px] flex-1 rounded border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"
+                  className="h-9 w-full min-w-0 sm:w-auto sm:min-w-[200px] sm:flex-1 rounded border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"
                 />
                 <input
                   type="text"
                   value={newTypeKeywords}
                   onChange={(e) => setNewTypeKeywords(e.target.value)}
                   placeholder="Alias (cth: contactor, kontaktor)"
-                  className="h-9 w-44 rounded border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"
+                  className="h-9 w-full sm:w-44 rounded border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"
                 />
                 <select
                   value={newTypeCategory}
@@ -2634,7 +2682,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       value={refTypeFilter}
                       onChange={(e) => setRefTypeFilter(e.target.value)}
                       aria-label="Filter arsip berdasarkan tipe part"
-                      className="h-8 min-w-[210px] rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className="h-8 w-full sm:w-auto sm:min-w-[210px] rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     >
                       <option value="">-- Pilih Tipe Part untuk Ditampilkan --</option>
                       {typeOptions.map((opt) => (
@@ -2651,7 +2699,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         setRefSort(e.target.value as 'title-asc' | 'title-desc' | 'id-asc' | 'newest')
                       }
                       aria-label="Urutkan arsip dimensi"
-                      className="h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className="h-8 w-full sm:w-auto rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     >
                       <option value="title-asc">Urut: Judul A–Z</option>
                       <option value="title-desc">Urut: Judul Z–A</option>
@@ -2659,7 +2707,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <option value="newest">Urut: Terbaru Disimpan</option>
                     </select>
 
-                    <div className="relative min-w-[200px] flex-1">
+                    <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[200px] sm:flex-1">
                       <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
                       <input
                         type="text"
@@ -3191,7 +3239,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               {/* Filters */}
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950">
-                <div className="relative min-w-[180px] flex-1">
+                <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[180px] sm:flex-1">
                   <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"
@@ -3264,8 +3312,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </p>
               ) : (
                 <>
-                  <div ref={logScrollRef} className="max-h-[420px] overflow-y-auto overflow-x-hidden rounded-md border border-slate-200 dark:border-slate-800">
-                    <table className="w-full table-fixed border-collapse text-left text-[11px]">
+                  <div ref={logScrollRef} className="max-h-[420px] overflow-auto rounded-md border border-slate-200 dark:border-slate-800">
+                    <table className="w-full min-w-[540px] table-fixed border-collapse text-left text-[11px]">
                       <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
                         <tr>
                           <th className="w-[18%] px-2.5 py-2 font-semibold">Waktu</th>
@@ -3403,43 +3451,59 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             return (
               <section className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
                       Pemeriksaan Format Kode &amp; Lokasi Sparepart
                     </h2>
                     <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      Tinjau data dengan format kode atau penulisan lokasi rak yang belum standar, lalu sesuaikan agar terkelompok &amp; terpeta akurat.
+                      Tinjau data dengan format kode atau penulisan lokasi rak yang belum standar. Item yang sudah disesuaikan tidak lagi muncul kecuali dikembalikan ke format semula.
                     </p>
                   </div>
-                  {formatSubTab === 'location' && fixableLocations.length > 0 && onBatchApplySuggestedLocations && (
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={batchFixingLocations}
-                      onClick={async () => {
-                        setBatchFixingLocations(true);
-                        try {
-                          await onBatchApplySuggestedLocations(fixableLocations);
-                        } finally {
-                          setBatchFixingLocations(false);
-                        }
+                      onClick={() => {
+                        setFormatScanTick((t) => t + 1);
+                        onRefreshFormats?.(
+                          `Format diperiksa ulang: ${invalidParts.length} kode, ${nonEmptyInvalidLocations.length} lokasi belum standar, ${allSpaceFixes.length} perbedaan spasi/titik.`,
+                        );
                       }}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      title="Periksa ulang semua format kode, lokasi rak, dan aturan kustom"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
                     >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {batchFixingLocations
-                        ? 'Menerapkan...'
-                        : `Terapkan Semua Saran Pasti (${fixableLocations.length.toLocaleString('id-ID')})`}
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Cek Ulang Format
                     </button>
-                  )}
+                    {formatSubTab === 'location' && fixableLocations.length > 0 && onBatchApplySuggestedLocations && (
+                      <button
+                        type="button"
+                        disabled={batchFixingLocations}
+                        onClick={async () => {
+                          setBatchFixingLocations(true);
+                          try {
+                            await onBatchApplySuggestedLocations(fixableLocations);
+                          } finally {
+                            setBatchFixingLocations(false);
+                          }
+                        }}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {batchFixingLocations
+                          ? 'Menerapkan...'
+                          : `Terapkan Semua Saran Pasti (${fixableLocations.length.toLocaleString('id-ID')})`}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                {/* Sub-tabs: Kode vs Lokasi */}
+                {/* Sub-tabs: Kode vs Lokasi vs Insights */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 dark:border-slate-800">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setFormatSubTab('code')}
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors cursor-pointer ${
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 sm:px-3 text-xs font-medium transition-colors cursor-pointer ${
                         formatSubTab === 'code'
                           ? 'border-blue-600 bg-blue-600 text-white'
                           : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
@@ -3459,7 +3523,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setFormatSubTab('location')}
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors cursor-pointer ${
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 sm:px-3 text-xs font-medium transition-colors cursor-pointer ${
                         formatSubTab === 'location'
                           ? 'border-blue-600 bg-blue-600 text-white'
                           : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
@@ -3480,7 +3544,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setFormatSubTab('insights')}
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors cursor-pointer ${
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 sm:px-3 text-xs font-medium transition-colors cursor-pointer ${
                         formatSubTab === 'insights'
                           ? 'border-blue-600 bg-blue-600 text-white'
                           : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
@@ -3491,7 +3555,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                     {formatSubTab === 'location' && (
                       <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
                         <input
@@ -3502,7 +3566,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <span>Sertakan lokasi kosong ({emptyLocationCount.toLocaleString('id-ID')})</span>
                       </label>
                     )}
-                    <div className="relative min-w-[200px]">
+                    <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[200px] sm:flex-1">
                       <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                       <input
                         type="text"
@@ -3852,19 +3916,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               try {
                                 await onBatchNormalizeLocationSpaces(
                                   allSpaceFixes,
-                                  'Semua perbedaan spasi lokasi',
+                                  'Semua perbedaan spasi & titik lokasi',
                                 );
                               } finally {
                                 setFixingSpaceKey(null);
                               }
                             }}
-                            title="Sesuaikan otomatis semua lokasi yang hanya berbeda pada spasi (tanpa membuat format kustom baru). Perubahan dicatat dan dapat dikembalikan."
+                            title="Sesuaikan otomatis semua lokasi yang hanya berbeda spasi atau tanda titik (tanpa membuat format kustom baru). Perubahan dicatat & dapat dikembalikan."
                             className="inline-flex h-7 items-center gap-1.5 rounded-md border border-teal-600 bg-teal-600 px-2.5 text-[11px] font-semibold text-white hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
                           >
                             <Sparkles className="h-3.5 w-3.5" />
                             {fixingSpaceKey === '__all__'
                               ? 'Menyesuaikan...'
-                              : `Sesuaikan Spasi Semua (${allSpaceFixes.length.toLocaleString('id-ID')})`}
+                              : `Sesuaikan Spasi & Titik Semua (${allSpaceFixes.length.toLocaleString('id-ID')})`}
                           </button>
                         )}
 
@@ -3885,80 +3949,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Change record & Undo banner for whitespace location normalization */}
-                    {locationSpaceUndoHistory.length > 0 && (
-                      <div className="space-y-1.5 rounded-md border border-teal-200 bg-teal-50/70 p-2.5 text-[11px] dark:border-teal-900/70 dark:bg-teal-950/30">
-                        <div className="flex items-center justify-between gap-2 font-semibold text-teal-900 dark:text-teal-200">
+                    {/* Compact link to dedicated Catatan Penyesuaian tab + quick Undo last batch */}
+                    {(locationSpaceUndoHistory.length > 0 || partOverrides.length > 0) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-teal-200 bg-teal-50/70 px-3 py-2 text-[11px] dark:border-teal-900/70 dark:bg-teal-950/30">
+                        <div className="flex flex-wrap items-center gap-2 text-teal-900 dark:text-teal-200">
+                          <History className="h-3.5 w-3.5 shrink-0" />
                           <span>
-                            Catatan Perubahan Penyesuaian Spasi Lokasi ({locationSpaceUndoHistory.length})
-                          </span>
-                          <span className="text-[10px] font-normal text-teal-700 dark:text-teal-300">
-                            Dapat dikembalikan seperti semula
+                            Tersimpan{' '}
+                            <strong className="font-mono">
+                              {(locationSpaceUndoHistory.length + partOverrides.length).toLocaleString('id-ID')}
+                            </strong>{' '}
+                            catatan penyesuaian ({locationSpaceUndoHistory.length} batch spasi/titik, {partOverrides.length} manual).
                           </span>
                         </div>
-                        {locationSpaceUndoHistory.map((batch) => (
-                          <div
-                            key={batch.id}
-                            className="flex flex-wrap items-start justify-between gap-2 rounded border border-teal-200/80 bg-white px-2.5 py-2 dark:border-teal-900/60 dark:bg-slate-900"
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {locationSpaceUndoHistory.length > 0 && onRevertLocationSpaceBatch && (
+                            <button
+                              type="button"
+                              onClick={() => onRevertLocationSpaceBatch(locationSpaceUndoHistory[0].id)}
+                              className="inline-flex h-7 items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 cursor-pointer"
+                            >
+                              <Undo2 className="h-3 w-3" />
+                              Undo Batch Terakhir
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('changes')}
+                            className="inline-flex h-7 items-center gap-1 rounded border border-teal-600 bg-white px-2.5 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 dark:border-teal-700 dark:bg-slate-900 dark:text-teal-200 dark:hover:bg-teal-950 cursor-pointer"
                           >
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-800 dark:text-slate-100">
-                                <span className="font-semibold">{batch.label}</span>
-                                <span className="rounded bg-teal-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
-                                  {batch.items.length.toLocaleString('id-ID')} item
-                                </span>
-                                <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                                  {formatTimestampId(batch.timestamp)}
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap gap-1">
-                                {batch.items.slice(0, 4).map((u) => (
-                                  <span
-                                    key={`${batch.id}-${u.partId}`}
-                                    className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
-                                  >
-                                    {extractDisplayPartCode(u.kode)}:{' '}
-                                    <span className="text-amber-700 line-through dark:text-amber-400">
-                                      {u.prevLokasi}
-                                    </span>{' '}
-                                    →{' '}
-                                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                                      {u.nextLokasi}
-                                    </span>
-                                  </span>
-                                ))}
-                                {batch.items.length > 4 && (
-                                  <span className="px-1 py-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                                    +{batch.items.length - 4} item lainnya
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                              {onRevertLocationSpaceBatch && (
-                                <button
-                                  type="button"
-                                  onClick={() => onRevertLocationSpaceBatch(batch.id)}
-                                  className="inline-flex h-7 items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900 cursor-pointer"
-                                >
-                                  <Undo2 className="h-3 w-3" />
-                                  Kembalikan
-                                </button>
-                              )}
-                              {onDismissLocationSpaceUndo && (
-                                <button
-                                  type="button"
-                                  onClick={() => onDismissLocationSpaceUndo(batch.id)}
-                                  title="Tutup catatan perubahan ini"
-                                  aria-label="Tutup catatan perubahan"
-                                  className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:border-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
+                            Buka Catatan Penyesuaian →
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -4136,7 +4158,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         : 'Tidak ada grup lokasi yang cocok dengan kata kunci pencarian.'}
                     </p>
                   ) : (
-                    <div className="grid max-h-[520px] grid-cols-1 gap-2 overflow-y-auto pr-0.5 md:grid-cols-2">
+                    <div
+                      ref={formatGroupedScrollRef}
+                      className="grid max-h-[520px] grid-cols-1 gap-2 overflow-y-auto overflow-x-hidden pr-0.5 md:grid-cols-2"
+                    >
                       {filteredSmartGroups.map((group) => {
                         const isExp = !!expandedGroupIds[group.id];
                         const shownVariants = isExp ? group.variants : group.variants.slice(0, 4);
@@ -4208,19 +4233,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       try {
                                         await onBatchNormalizeLocationSpaces(
                                           groupSpaceFixes,
-                                          `Spasi lokasi: ${group.label}`,
+                                          `Spasi & titik lokasi: ${group.label}`,
                                         );
                                       } finally {
                                         setFixingSpaceKey(null);
                                       }
                                     }}
-                                    title="Sesuaikan otomatis variasi penulisan yang hanya berbeda spasi di grup ini (perubahan dicatat & dapat di-undo)"
+                                    title="Sesuaikan otomatis variasi penulisan yang hanya berbeda spasi atau titik di grup ini (perubahan dicatat & dapat di-undo)"
                                     className="inline-flex h-7 items-center gap-1 rounded border border-teal-600 bg-teal-600 px-2 text-[11px] font-semibold text-white hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
                                   >
                                     <Sparkles className="h-3 w-3" />
                                     {fixingSpaceKey === group.id
                                       ? 'Menyesuaikan...'
-                                      : `Sesuaikan Spasi (${groupSpaceFixes.length})`}
+                                      : `Sesuaikan Spasi & Titik (${groupSpaceFixes.length})`}
                                   </button>
                                 );
                               })()}
@@ -4255,8 +4280,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       : 'Tidak ada lokasi tidak sesuai format untuk filter ini.'}
                   </p>
                 ) : formatSubTab === 'code' ? (
-                  <div className="max-h-[420px] overflow-auto rounded-md border border-slate-200 dark:border-slate-800">
-                    <table className="w-full border-collapse text-left text-xs">
+                  <div
+                    ref={formatTableScrollRef}
+                    className="max-h-[420px] overflow-auto rounded-md border border-slate-200 dark:border-slate-800"
+                  >
+                    <table className="w-full min-w-[600px] border-collapse text-left text-xs">
                       <thead className="sticky top-0 z-10 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
                         <tr className="border-b border-slate-200 dark:border-slate-700">
                           <th className="px-2.5 py-2 font-semibold">Kode Asli</th>
@@ -4310,8 +4338,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </table>
                   </div>
                 ) : (
-                  <div className="max-h-[420px] overflow-auto rounded-md border border-slate-200 dark:border-slate-800">
-                    <table className="w-full border-collapse text-left text-xs">
+                  <div
+                    ref={formatTableScrollRef}
+                    className="max-h-[420px] overflow-auto rounded-md border border-slate-200 dark:border-slate-800"
+                  >
+                    <table className="w-full min-w-[620px] border-collapse text-left text-xs">
                       <thead className="sticky top-0 z-10 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
                         <tr className="border-b border-slate-200 dark:border-slate-700">
                           <th className="px-2.5 py-2 font-semibold">Kode</th>
@@ -4473,6 +4504,312 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             );
           })()}
 
+          {/* TAB: CATATAN PENYESUAIAN & RIWAYAT UBAH */}
+          {activeTab === 'changes' && (() => {
+            const qChg = changesSearch.trim().toLowerCase();
+            const showSpaceBatches = changesFilter === 'all' || changesFilter === 'space_dot';
+            const showManualOverrides = changesFilter === 'all' || changesFilter === 'manual';
+
+            const filteredBatches = showSpaceBatches
+              ? locationSpaceUndoHistory.filter((b) => {
+                  if (!qChg) return true;
+                  return (
+                    b.label.toLowerCase().includes(qChg) ||
+                    b.items.some((u) =>
+                      `${u.kode} ${u.prevLokasi} ${u.nextLokasi}`.toLowerCase().includes(qChg),
+                    )
+                  );
+                })
+              : [];
+
+            const filteredOverrides = showManualOverrides
+              ? partOverrides.filter((ov) => {
+                  if (!qChg) return true;
+                  return `${ov.originalKode} ${ov.adjustedKode} ${ov.prevLokasi || ''} ${ov.adjustedLokasi || ''} ${ov.adjustedNamaBarang || ''} ${ov.reason || ''}`
+                    .toLowerCase()
+                    .includes(qChg);
+                })
+              : [];
+
+            return (
+              <div className="space-y-4">
+                <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Catatan Penyesuaian Format &amp; Data
+                      </h2>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        Semua penyesuaian spasi/titik maupun perubahan kode &amp; lokasi manual dicatat di sini. Jika suatu item dikembalikan ke format semula, rekomendasinya otomatis muncul kembali di menu Format Kode &amp; Lokasi.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('formats')}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-blue-600 bg-blue-50 px-2.5 text-[11px] font-medium text-blue-800 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200 cursor-pointer"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      Buka Format Kode &amp; Lokasi
+                    </button>
+                  </div>
+
+                  {/* Search & filter controls */}
+                  <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950">
+                    <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[200px] sm:flex-1">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        value={changesSearch}
+                        onChange={(e) => setChangesSearch(e.target.value)}
+                        placeholder="Cari kode barang, lokasi lama/baru, atau grup..."
+                        className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-7 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                      {changesSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setChangesSearch('')}
+                          aria-label="Hapus pencarian penyesuaian"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {([
+                        ['all', `Semua (${locationSpaceUndoHistory.length + partOverrides.length})`],
+                        ['space_dot', `Spasi & Titik (${locationSpaceUndoHistory.length})`],
+                        ['manual', `Manual Kode/Lokasi (${partOverrides.length})`],
+                      ] as const).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setChangesFilter(key)}
+                          className={`h-8 rounded border px-2.5 text-[11px] font-medium cursor-pointer ${
+                            changesFilter === key
+                              ? 'border-blue-600 bg-blue-600 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </section>
+
+                {filteredBatches.length === 0 && filteredOverrides.length === 0 ? (
+                  <section className="rounded-lg border border-slate-200 bg-white p-8 text-center text-xs italic text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+                    Belum ada catatan penyesuaian untuk filter saat ini.
+                  </section>
+                ) : (
+                  <>
+                    {/* Section 1: Batch Space & Dot Normalizations */}
+                    {filteredBatches.length > 0 && (
+                      <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Normalisasi Spasi &amp; Titik Lokasi ({filteredBatches.length} batch)
+                          </h3>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Dapat dikembalikan per batch atau per item
+                          </span>
+                        </div>
+                        <div className="space-y-2.5">
+                          {filteredBatches.map((batch) => {
+                            const isExp = !!expandedBatchIds[batch.id];
+                            const visibleItems = isExp ? batch.items : batch.items.slice(0, 6);
+                            return (
+                              <div
+                                key={batch.id}
+                                className="rounded-md border border-teal-200 bg-teal-50/40 p-3 dark:border-teal-900/60 dark:bg-teal-950/20"
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                        {batch.label}
+                                      </span>
+                                      <span className="rounded bg-teal-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
+                                        {batch.items.length.toLocaleString('id-ID')} item
+                                      </span>
+                                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                        {formatTimestampId(batch.timestamp)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                    {onRevertLocationSpaceBatch && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onRevertLocationSpaceBatch(batch.id)}
+                                        className="inline-flex h-7 items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900 cursor-pointer"
+                                      >
+                                        <Undo2 className="h-3 w-3" />
+                                        Kembalikan Semua
+                                      </button>
+                                    )}
+                                    {onDismissLocationSpaceUndo && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onDismissLocationSpaceUndo(batch.id)}
+                                        title="Hapus catatan batch ini tanpa mengubah data stok"
+                                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800 cursor-pointer"
+                                      >
+                                        <X className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="mt-2.5 space-y-1.5">
+                                  {visibleItems.map((u) => (
+                                    <div
+                                      key={`${batch.id}-${u.partId}`}
+                                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] dark:border-slate-800 dark:bg-slate-900"
+                                    >
+                                      <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
+                                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                          {extractDisplayPartCode(u.kode)}
+                                        </span>
+                                        <span className="text-amber-700 line-through dark:text-amber-400">
+                                          {u.prevLokasi}
+                                        </span>
+                                        <span className="text-slate-400">→</span>
+                                        <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                          {u.nextLokasi}
+                                        </span>
+                                      </div>
+                                      {onRevertLocationSpaceItem && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onRevertLocationSpaceItem(batch.id, u.partId)}
+                                          className="inline-flex h-6 items-center gap-1 rounded border border-amber-300 bg-amber-50/80 px-2 text-[10px] font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 cursor-pointer"
+                                        >
+                                          <Undo2 className="h-3 w-3" />
+                                          Kembalikan
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+
+                                {batch.items.length > 6 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedBatchIds((prev) => ({ ...prev, [batch.id]: !prev[batch.id] }))
+                                    }
+                                    className="mt-2 inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-blue-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-blue-300 cursor-pointer"
+                                  >
+                                    {isExp
+                                      ? 'Ringkas daftar item'
+                                      : `Tampilkan semua ${batch.items.length.toLocaleString('id-ID')} item`}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* Section 2: Manual Part Overrides */}
+                    {filteredOverrides.length > 0 && (
+                      <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Penyesuaian Kode &amp; Lokasi Manual ({filteredOverrides.length})
+                          </h3>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Otomatis diterapkan saat impor ulang file bulanan
+                          </span>
+                        </div>
+                        <div className="divide-y divide-slate-200/80 dark:divide-slate-800">
+                          {filteredOverrides.map((ov) => (
+                            <div
+                              key={ov.originalKode}
+                              className="flex flex-wrap items-start justify-between gap-2 py-2.5 text-xs"
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  {ov.originalKode !== ov.adjustedKode ? (
+                                    <span className="font-mono">
+                                      <span className="text-amber-800 line-through dark:text-amber-300">
+                                        {ov.originalKode}
+                                      </span>
+                                      <span className="mx-1.5 text-slate-400">→</span>
+                                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                        {ov.adjustedKode}
+                                      </span>
+                                    </span>
+                                  ) : (
+                                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                                      {extractDisplayPartCode(ov.originalKode)}
+                                    </span>
+                                  )}
+                                  {ov.adjustedLokasi && (
+                                    <span className="font-mono text-[11px] text-blue-700 dark:text-blue-300">
+                                      {ov.prevLokasi ? (
+                                        <>
+                                          Lokasi:{' '}
+                                          <span className="line-through opacity-70">{ov.prevLokasi}</span> →{' '}
+                                          <strong>{ov.adjustedLokasi}</strong>
+                                        </>
+                                      ) : (
+                                        `Lokasi → ${ov.adjustedLokasi}`
+                                      )}
+                                    </span>
+                                  )}
+                                </div>
+                                {(ov.adjustedNamaBarang || ov.reason || ov.updatedAt) && (
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                    {ov.adjustedNamaBarang && (
+                                      <span className="text-slate-700 dark:text-slate-300">
+                                        {ov.adjustedNamaBarang}
+                                      </span>
+                                    )}
+                                    {ov.reason && <span>· {ov.reason}</span>}
+                                    {ov.updatedAt && (
+                                      <span className="font-mono text-[10px]">
+                                        · {formatTimestampId(ov.updatedAt)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                {onRevertPartOverride && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onRevertPartOverride(ov.originalKode)}
+                                    title="Kembalikan kode/lokasi item ini ke kondisi sebelum disesuaikan dan hapus override"
+                                    className="inline-flex h-7 items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2 text-[11px] font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 cursor-pointer"
+                                  >
+                                    <Undo2 className="h-3 w-3" />
+                                    Kembalikan ke Asli
+                                  </button>
+                                )}
+                                <IconBtn
+                                  size="sm"
+                                  tone="danger"
+                                  tooltip="Hapus catatan override saja (data stok tetap seperti sekarang)"
+                                  onClick={() => onDeleteOverride(ov.originalKode)}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </IconBtn>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })()}
+
           {/* TAB 6: DATA & SISTEM */}
           {activeTab === 'system' && (
             <div className="space-y-4">
@@ -4512,55 +4849,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </p>
               </section>
 
-              {partOverrides.length > 0 && (
-                <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                  <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Daftar Penyesuaian Kode &amp; Lokasi Tersimpan ({partOverrides.length})
-                  </h3>
-                  <p className="mt-1 text-slate-500 dark:text-slate-400">
-                    Akan otomatis ditawarkan saat Anda mengimpor ulang file dari sumber yang sama.
-                  </p>
-                  <div className="mt-3 max-h-72 divide-y divide-slate-200/80 overflow-y-auto dark:divide-slate-800">
-                    {partOverrides.map((ov) => (
-                      <div key={ov.originalKode} className="flex items-center justify-between gap-2 py-2">
-                        <div className="min-w-0">
-                          {ov.originalKode !== ov.adjustedKode ? (
-                            <>
-                              <span className="font-mono text-amber-800 line-through dark:text-amber-300">
-                                {ov.originalKode}
-                              </span>
-                              <span className="mx-1.5">→</span>
-                              <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                                {ov.adjustedKode}
-                              </span>
-                            </>
-                          ) : (
-                            <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                              {ov.originalKode}
-                            </span>
-                          )}
-                          {ov.adjustedLokasi && (
-                            <span className="ml-2 font-mono text-[11px] text-blue-700 dark:text-blue-300">
-                              Lokasi → {ov.adjustedLokasi}
-                            </span>
-                          )}
-                          {ov.adjustedNamaBarang && (
-                            <span className="ml-2 text-slate-600 dark:text-slate-400">
-                              {ov.adjustedNamaBarang}
-                            </span>
-                          )}
-                        </div>
-                        <IconBtn
-                          size="sm"
-                          tone="danger"
-                          tooltip="Hapus penyesuaian tersimpan"
-                          onClick={() => onDeleteOverride(ov.originalKode)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </IconBtn>
-                      </div>
-                    ))}
+              {(partOverrides.length > 0 || locationSpaceUndoHistory.length > 0) && (
+                <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="min-w-0">
+                    <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Catatan Penyesuaian Kode &amp; Lokasi ({partOverrides.length + locationSpaceUndoHistory.length})
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Kelola daftar override manual maupun riwayat normalisasi spasi &amp; titik beserta fitur Undo di halaman khusus Catatan Penyesuaian.
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('changes')}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-blue-600 bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer"
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    Buka Catatan Penyesuaian
+                  </button>
                 </section>
               )}
 

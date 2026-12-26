@@ -1116,3 +1116,17 @@ export function isWhitespaceOnlyDiff(a: string, b: string): boolean {
   return stripAllSpacesLower(ta) === stripAllSpacesLower(tb);
 }
 
+/** Normalize dashes and strip all spaces and dots + lowercase for space/dot equality checks */
+export function stripSpacesAndDotsLower(value: string): string {
+  return normalizeDashes(value || '').replace(/[\s.]+/g, '').toLowerCase();
+}
+
+/** True when two location strings differ strictly by spaces, dots (.), and/or dash width */
+export function isSpaceOrDotOnlyDiff(a: string, b: string): boolean {
+  const ta = (a || '').trim();
+  const tb = (b || '').trim();
+  if (!ta || !tb || ta === tb) return false;
+  return stripSpacesAndDotsLower(ta) === stripSpacesAndDotsLower(tb);
+}
+
+

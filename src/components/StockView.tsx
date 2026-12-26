@@ -473,7 +473,7 @@ export const StockView: React.FC<StockViewProps> = ({
             <div
               role="group"
               aria-label="Opsi pencocokan Smart Search"
-              className="flex items-center gap-1"
+              className="flex flex-wrap items-center gap-1"
             >
               {MATCH_MODE_BUTTONS.map((btn) => {
                 const smartEnabled = searchOptions.engineMode === 'smart';
@@ -1280,7 +1280,7 @@ export const StockView: React.FC<StockViewProps> = ({
       <div
         ref={mobileScrollRef}
         onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
-        className="min-h-0 flex-1 space-y-2 overflow-y-auto pb-16 md:hidden"
+        className="min-h-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden pb-16 md:hidden"
       >
         {!pinSearchToolbar && <div className="mb-2">{toolbarNode}</div>}
         {visibleEntries.length === 0 ? (
@@ -1405,10 +1405,10 @@ export const StockView: React.FC<StockViewProps> = ({
                   {isExpanded && (
                     <div className="border-t border-black/10 px-3.5 py-3 text-xs dark:border-white/10">
                       <div className="grid grid-cols-2 gap-2 opacity-90">
-                        <div>Kode Penuh: <strong className="font-mono">{part.kode}</strong></div>
-                        <div>Gedung: <strong>{machine?.location || '-'}</strong></div>
+                        <div className="min-w-0 break-words">Kode Penuh: <strong className="font-mono break-all">{part.kode}</strong></div>
+                        <div className="min-w-0 break-words">Gedung: <strong>{machine?.location || '-'}</strong></div>
                         {part.relocationNote && (
-                          <div className="col-span-2">Relokasi: <strong>{part.relocationNote}</strong></div>
+                          <div className="col-span-2 min-w-0 break-words">Relokasi: <strong>{part.relocationNote}</strong></div>
                         )}
                       </div>
 
