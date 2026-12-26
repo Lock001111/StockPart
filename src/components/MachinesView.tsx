@@ -225,7 +225,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               <th className="w-[11%] px-2 py-2 font-semibold">Kategori</th>
               <th className="w-[8%] px-2 py-2 text-right font-semibold">Part</th>
               <th className="w-[11%] px-2 py-2 font-semibold">Hashtag</th>
-              <th className="w-[12%] px-2 py-2 font-semibold">Catatan</th>
+              <th className="w-[12%] px-2 py-2 font-semibold">Keterangan</th>
               <th className="w-[12%] px-2 py-2 text-center font-semibold">Aksi</th>
             </tr>
           </thead>
@@ -419,7 +419,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 />
               </label>
               <label className="block">
-                <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Catatan</span>
+                <span className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Keterangan / Catatan</span>
                 <textarea
                   rows={2}
                   value={formNotes}

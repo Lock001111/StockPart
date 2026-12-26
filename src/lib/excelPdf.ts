@@ -988,7 +988,7 @@ export async function parseImportFile(
 
     if (machWs) {
       let headerRowIdx = 1;
-      for (let r = 1; r <= Math.min(5, machWs.rowCount); r++) {
+      for (let r = 1; r <= Math.min(10, machWs.rowCount); r++) {
         const joined = machWs.getRow(r).values;
         const txt = Array.isArray(joined) ? joined.join(' ').toLowerCase() : '';
         if (txt.includes('kode')) {
@@ -999,17 +999,26 @@ export async function parseImportFile(
       const hdr = machWs.getRow(headerRowIdx);
       const colIndex = (names: string[]): number => {
         for (let c = 1; c <= hdr.cellCount; c++) {
-          const val = String(hdr.getCell(c).text || '').toLowerCase();
+          const val = String(hdr.getCell(c).text || '').toLowerCase().trim();
           if (names.some((n) => val.includes(n))) return c;
         }
         return -1;
       };
       const cCode = colIndex(['kode']);
       const cName = colIndex(['nama']);
-      const cLoc = colIndex(['gedung', 'lokasi']);
+      const cLoc = colIndex(['gedung', 'lokasi', 'area', 'ruang']);
       const cCat = colIndex(['kategori']);
       const cTag = colIndex(['hashtag', 'tag']);
-      const cNote = colIndex(['catatan', 'note']);
+      let cNote = colIndex(['keterangan', 'catatan', 'note', 'deskripsi', 'remark']);
+      if (cNote < 0) {
+        for (let c = 1; c <= hdr.cellCount; c++) {
+          const val = String(hdr.getCell(c).text || '').toLowerCase().trim();
+          if (/^ket\.?$/.test(val)) {
+            cNote = c;
+            break;
+          }
+        }
+      }
 
       for (let r = headerRowIdx + 1; r <= machWs.rowCount; r++) {
         const row = machWs.getRow(r);
@@ -1235,20 +1244,21 @@ export async function parseImportFile(
     if (machName && wb.Sheets[machName]) {
       const mRows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[machName], { header: 1, defval: '' });
       let headerIdx = 0;
-      for (let r = 0; r < Math.min(5, mRows.length); r++) {
+      for (let r = 0; r < Math.min(10, mRows.length); r++) {
         if ((mRows[r] || []).join(' ').toLowerCase().includes('kode')) {
           headerIdx = r;
           break;
         }
       }
-      const hdr = (mRows[headerIdx] || []).map((v) => String(v).toLowerCase());
+      const hdr = (mRows[headerIdx] || []).map((v) => String(v).toLowerCase().trim());
       const fIdx = (keys: string[]) => hdr.findIndex((t) => keys.some((k) => t.includes(k)));
       const cCode = fIdx(['kode']);
       const cName = fIdx(['nama']);
-      const cLoc = fIdx(['gedung', 'lokasi']);
+      const cLoc = fIdx(['gedung', 'lokasi', 'area', 'ruang']);
       const cCat = fIdx(['kategori']);
       const cTag = fIdx(['hashtag', 'tag']);
-      const cNote = fIdx(['catatan', 'note']);
+      let cNote = fIdx(['keterangan', 'catatan', 'note', 'deskripsi', 'remark']);
+      if (cNote < 0) cNote = hdr.findIndex((t) => /^ket\.?$/.test(t));
 
       for (let r = headerIdx + 1; r < mRows.length; r++) {
         const row = mRows[r] || [];

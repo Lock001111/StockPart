@@ -335,13 +335,13 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <label className="block">
                   <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                    Lokasi Rak (cth: A.1 - 5 atau VIII - B.1)
+                    Lokasi Rak (cth: A.1 - 3.4, A.1 - 5, atau VIII - B.1)
                   </span>
                   <input
                     type="text"
                     value={lokasi}
                     onChange={(e) => setLokasi(e.target.value)}
-                    placeholder="cth: A.1 - 5 / VIII - B.1"
+                    placeholder="cth: A.1 - 3.4 / A.1 - 5 / VIII - B.1"
                     className="h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                   {lokasi.trim() && (

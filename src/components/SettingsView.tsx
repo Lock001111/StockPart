@@ -3074,8 +3074,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </span>
                   ) : (
                     <span>
-                      <strong>Standar Lokasi Rak:</strong> Gunakan <code className="font-mono">AREA.KOTAK - TINGKAT</code> (cth: <code className="font-mono">A.1 - 5</code>, <code className="font-mono">E.1 - 3.1 Bawah</code>), format Romawi/Tingkat <code className="font-mono">AREA - TINGKAT.KOTAK</code> (cth: <code className="font-mono">VIII - B.1</code>), atau{' '}
-                      <strong>daftarkan format lokasi kustom</strong> (mis. <code className="font-mono">Almari Coklat</code>, <code className="font-mono">Almari Kaca</code>, <code className="font-mono">AL</code>) agar otomatis dikenali aplikasi &amp; muncul di Peta Gudang.
+                      <strong>Standar Lokasi Rak:</strong> Gunakan <code className="font-mono">KELOMPOK.RAK - TINGKAT.BOX</code> (cth: <code className="font-mono">A.1 - 3.4</code> = Kelompok A, Rak 1, Tingkat 3, Box 4), <code className="font-mono">A.1 - 5</code> (tingkat penuh tanpa box), <code className="font-mono">E.1 - 3.1 Bawah</code> (2 kotak ditumpuk dalam 1 tingkat), format Romawi <code className="font-mono">VIII - B.1</code>, atau{' '}
+                      <strong>daftarkan format lokasi kustom</strong> (mis. <code className="font-mono">Almari Coklat</code>, <code className="font-mono">Almari Kaca</code>, <code className="font-mono">AL</code>).
                     </span>
                   )}
                 </div>

@@ -419,9 +419,27 @@ export function filterAndSortParts(
               customLocationRules || [],
             );
             const areaMatch = partParsed.area?.toUpperCase() === cfLokasiParsed.area.toUpperCase();
-            const boxMatch = cfLokasiParsed.box === null || partParsed.box === cfLokasiParsed.box;
+            const boxMatch =
+              cfLokasiParsed.box === null
+                ? true
+                : partParsed.box === cfLokasiParsed.box;
             const tierMatch = cfLokasiParsed.tier === null || partParsed.tier === cfLokasiParsed.tier;
             if (!(areaMatch && boxMatch && tierMatch)) {
+              const locCompact = locNorm.replace(/[\s._-]+/g, '');
+              if (!locNorm.includes(normalizeDashes(cfLokasi.value)) && !locCompact.includes(cfLokasiCompact)) {
+                continue;
+              }
+            }
+          } else if (cfLokasiParsed?.area && cfLokasiParsed.tier === null && cfLokasiParsed.box === null) {
+            const partParsed = parseRackLocation(
+              part.lokasi,
+              part.relocationNote || '',
+              customLocationRules || [],
+            );
+            const qArea = cfLokasiParsed.area.toUpperCase();
+            const pArea = (partParsed.area || '').toUpperCase();
+            const pGroup = (partParsed.group || '').toUpperCase();
+            if (pArea !== qArea && pGroup !== qArea) {
               const locCompact = locNorm.replace(/[\s._-]+/g, '');
               if (!locNorm.includes(normalizeDashes(cfLokasi.value)) && !locCompact.includes(cfLokasiCompact)) {
                 continue;

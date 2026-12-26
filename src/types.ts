@@ -389,10 +389,21 @@ export interface ImportLogEntry {
 
 export interface ParsedLocation {
   raw: string;
+  /** Canonical rack unit ID, e.g. 'A.1', 'B.3', 'E.1', 'VIII', 'IX' */
   area: string | null;
+  /** Rack group prefix when numbered, e.g. 'A' for 'A.1' */
+  group?: string | null;
+  /** Rack number inside group when numbered, e.g. 1 for 'A.1' */
+  rackNumber?: number | null;
+  /** Box number within the tier (null when full-tier large part without a box, e.g. 'A.1 - 5') */
   box: number | null;
+  /** Vertical tier / shelf level (1-based) */
   tier: number | null;
   tierLabel?: string;
+  /** True when a tier is given without a box number (large item spanning all boxes in that tier) */
+  isFullTier?: boolean;
+  /** Stacked box position within the same tier cell ('atas' | 'bawah') when 2 boxes are stacked */
+  stackPos?: 'atas' | 'bawah' | null;
   subSlot: number | null;
   suffix: string;
   relocationNote: string;

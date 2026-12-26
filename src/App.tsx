@@ -186,9 +186,16 @@ function loadSavedSettings(): AppSettings {
         Array.isArray(parsed.colorRules) && parsed.colorRules.length > 0
           ? migrateColorRules(parsed.colorRules)
           : DEFAULT_SETTINGS.colorRules,
-      warehouseLayout: parsed.warehouseLayout?.zones?.length
-        ? parsed.warehouseLayout
-        : DEFAULT_SETTINGS.warehouseLayout,
+      warehouseLayout:
+        parsed.warehouseLayout?.zones?.length &&
+        !(
+          parsed.warehouseLayout.zones.some(
+            (z) => z.id === 'rack-A' || z.id === 'rack-B' || z.id === 'rack-C' || z.id === 'rack-E',
+          ) &&
+          !parsed.warehouseLayout.zones.some((z) => (z.rackArea || '').includes('.'))
+        )
+          ? parsed.warehouseLayout
+          : DEFAULT_SETTINGS.warehouseLayout,
       dimensionTypes: syncDimensionKeywordsWithSynonyms(migratedDimTypes, resolvedSynonyms),
       searchSynonyms: resolvedSynonyms,
       customLocationRules: Array.isArray(parsed.customLocationRules)
