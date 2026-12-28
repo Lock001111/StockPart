@@ -15,6 +15,7 @@ import {
   PanelRightOpen,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCw,
   Trash2,
   Undo2,
@@ -22,7 +23,11 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { parseRackLocation } from '../lib/codeParser';
+import {
+  formatCustomRuleLocationText,
+  getCustomRuleForArea,
+  parseRackLocation,
+} from '../lib/codeParser';
 import type {
   CustomLocationRule,
   SparePart,
@@ -43,6 +48,7 @@ interface WarehouseMapViewProps {
   onBack?: () => void;
   backLabel?: string;
   onSelectRackCell?: (locationQuery: string) => void;
+  onRefreshData?: () => Promise<void> | void;
   onUpdateLayout?: (layout: WarehouseLayout, summary?: string) => void;
   onOverlayChange?: (id: string, closer: (() => void) | null) => void;
   persistedSelectedZoneId?: string | null;
@@ -91,6 +97,8 @@ const MAX_RACK_LANE = 5;
 const MAP_UNDO_STORAGE_KEY = 'gudangpart_map_undo_snapshot';
 const MAP_MANUAL_STORAGE_KEY = 'gudangpart_map_manual_modified';
 const MAP_SHOW_COUNTS_KEY = 'gudangpart_map_show_counts';
+const MAP_AUTO_REFRESH_KEY = 'gudangpart_map_auto_refresh';
+const MAP_AUTO_REFRESH_INTERVAL_MS = 30000;
 const LEGACY_A1_NOTE = 'Kelompok A rak 1 (cth: A.1 - 3.4 atau A.1 - 5 penuh)';
 
 /** Compute grid footprint (w, h) using snake layout with max 5 cells per lane. */
@@ -255,6 +263,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
   onBack,
   backLabel,
   onSelectRackCell,
+  onRefreshData,
   onUpdateLayout,
   onOverlayChange,
   persistedSelectedZoneId,
@@ -304,6 +313,89 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       // ignore
     }
   };
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(MAP_AUTO_REFRESH_KEY);
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const toggleAutoRefresh = () => {
+    setAutoRefresh((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(MAP_AUTO_REFRESH_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<Date>(() => new Date());
+  const refreshInFlightRef = useRef(false);
+
+  const handleRefreshMap = useCallback(
+    async (silent = false) => {
+      if (refreshInFlightRef.current) return;
+      refreshInFlightRef.current = true;
+      if (!silent) setIsRefreshing(true);
+      try {
+        if (onRefreshData) {
+          await onRefreshData();
+        }
+        setRefreshTick((t) => t + 1);
+        setLastRefreshedAt(new Date());
+      } finally {
+        refreshInFlightRef.current = false;
+        if (!silent) {
+          window.setTimeout(() => setIsRefreshing(false), 320);
+        }
+      }
+    },
+    [onRefreshData],
+  );
+
+  // Reflect incoming prop updates immediately when autoRefresh is enabled
+  useEffect(() => {
+    if (!autoRefresh) return;
+    setLastRefreshedAt(new Date());
+  }, [autoRefresh, allParts, customLocationRules, layout]);
+
+  // Auto-refresh on tab focus, visibility, cross-tab storage change, and gentle periodic interval
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const onFocus = () => {
+      void handleRefreshMap(true);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void handleRefreshMap(true);
+      }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === 'gp_settings_v1') {
+        void handleRefreshMap(true);
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('storage', onStorage);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void handleRefreshMap(true);
+      }
+    }, MAP_AUTO_REFRESH_INTERVAL_MS);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('storage', onStorage);
+      window.clearInterval(timer);
+    };
+  }, [autoRefresh, handleRefreshMap]);
+
   const [showAddZone, setShowAddZone] = useState(false);
   const [zoneError, setZoneError] = useState('');
   const [pendingPlaceArea, setPendingPlaceArea] = useState<string | null>(null);
@@ -528,7 +620,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       stats.set(key, prev);
     }
     return stats;
-  }, [allParts, customLocationRules]);
+  }, [allParts, customLocationRules, refreshTick]);
 
   const getRecommendedRackDims = useCallback(
     (areaRaw: string) => {
@@ -618,7 +710,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       }
     }
     return { cellCountMap: counts, cellStackMap: stacks, fullTierCountMap: fullTiers };
-  }, [allParts, customLocationRules]);
+  }, [allParts, customLocationRules, refreshTick]);
 
   // Derive all rack areas holding parts for targetMachineCode
   const machineRackAreas = useMemo(() => {
@@ -1609,6 +1701,42 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
             </IconBtn>
           </div>
 
+          {/* Manual & Auto Refresh controls */}
+          <div className="flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800">
+            <IconBtn
+              size="sm"
+              tooltip={`Refresh peta sekarang (terakhir: ${lastRefreshedAt.toLocaleTimeString('id-ID', { hour12: false })})`}
+              tooltipPlacement="bottom"
+              onClick={() => {
+                void handleRefreshMap(false);
+              }}
+              disabled={isRefreshing}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin text-blue-600 dark:text-blue-400' : ''}`} />
+            </IconBtn>
+            <button
+              type="button"
+              onClick={toggleAutoRefresh}
+              title={
+                autoRefresh
+                  ? 'Auto refresh aktif — otomatis memperbarui peta saat data berubah. Klik untuk nonaktifkan.'
+                  : 'Auto refresh nonaktif — klik untuk mengaktifkan pembaruan otomatis.'
+              }
+              className={`inline-flex h-6 items-center gap-1 rounded px-1.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                autoRefresh
+                  ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200/80 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:bg-emerald-900/70'
+                  : 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  autoRefresh ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
+                }`}
+              />
+              <span>Auto</span>
+            </button>
+          </div>
+
           {editMode && onUpdateLayout && (
             <>
               <button
@@ -2343,7 +2471,21 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                       const areaStats = activeZone.rackArea
                         ? rackStatsMap.get(areaUpper)
                         : undefined;
-                      const useLetters = !!areaStats?.usesLetterTiers;
+                      const customAreaRule = getCustomRuleForArea(areaUpper, customLocationRules);
+                      const isCustomTemplate = customAreaRule?.mode === 'template';
+                      const tierChoiceOpts = isCustomTemplate
+                        ? (customAreaRule?.segments || [])
+                            .find((s) => s.kind === 'choice' && s.role === 'tier')
+                            ?.options?.map((o) => o.trim())
+                            .filter(Boolean) || []
+                        : [];
+                      const boxChoiceOpts = isCustomTemplate
+                        ? (customAreaRule?.segments || [])
+                            .find((s) => s.kind === 'choice' && s.role === 'box')
+                            ?.options?.map((o) => o.trim())
+                            .filter(Boolean) || []
+                        : [];
+                      const useLetters = !!areaStats?.usesLetterTiers && tierChoiceOpts.length === 0;
                       const totalBoxes = activeZone.boxes!;
                       const totalTiers = activeZone.tiers!;
                       const orderedBoxes = Array.from({ length: totalBoxes }, (_, bIdx) =>
@@ -2396,18 +2538,34 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                           <div className="space-y-1">
                             {Array.from({ length: totalTiers }, (_, tIdx) => {
                               const tierNum = totalTiers - tIdx;
-                              const tierDisp = useLetters
-                                ? String.fromCharCode(64 + tierNum)
-                                : `${tierNum}`;
-                              const rowBadge = useLetters ? tierDisp : `T${tierNum}`;
+                              const tierChoiceLabel =
+                                tierChoiceOpts.length > 0 && tierNum >= 1 && tierNum <= tierChoiceOpts.length
+                                  ? tierChoiceOpts[tierNum - 1]
+                                  : null;
+                              const tierDisp = tierChoiceLabel
+                                ? tierChoiceLabel
+                                : useLetters
+                                  ? String.fromCharCode(64 + tierNum)
+                                  : `${tierNum}`;
+                              const rowBadge = tierChoiceLabel
+                                ? tierChoiceLabel.slice(0, 3)
+                                : useLetters
+                                  ? tierDisp
+                                  : `T${tierNum}`;
                               const fullTierCount =
                                 fullTierCountMap.get(`${areaUpper}|${tierNum}`) || 0;
                               const isTargetFullTier =
                                 isTargetArea &&
                                 parsedTarget?.tier === tierNum &&
                                 parsedTarget?.box === null;
-                              const tierFilterLoc = `${activeZone.rackArea} - ${tierDisp}`;
-                              const exactTierQuery = `"${tierFilterLoc}"`;
+                              const customTierLoc = customAreaRule
+                                ? formatCustomRuleLocationText(customAreaRule, tierNum, null)
+                                : null;
+                              const tierFilterLoc = customTierLoc || `${activeZone.rackArea} - ${tierDisp}`;
+                              const exactTierQuery =
+                                customAreaRule && !isCustomTemplate
+                                  ? tierFilterLoc
+                                  : `"${tierFilterLoc}"`;
                               const showFullTierSlot = fullTierCount > 0 || isTargetFullTier;
 
                               return (
@@ -2422,11 +2580,13 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                   }`}
                                 >
                                   <span
-                                    className="flex w-4 shrink-0 items-center justify-end text-right font-mono text-[9px] font-semibold text-slate-400"
+                                    className="flex w-6 shrink-0 items-center justify-end text-right font-mono text-[9px] font-semibold text-slate-400"
                                     title={
-                                      useLetters
-                                        ? `Tingkat ${tierDisp} (${tierNum})`
-                                        : `Tingkat ${tierNum}`
+                                      tierChoiceLabel
+                                        ? `Tingkat ${tierChoiceLabel} (${tierNum})`
+                                        : useLetters
+                                          ? `Tingkat ${tierDisp} (${tierNum})`
+                                          : `Tingkat ${tierNum}`
                                     }
                                   >
                                     {rowBadge}
@@ -2456,12 +2616,25 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                           const stackKey = `${areaUpper}|${tierNum}|${boxNum}`;
                                           const stack = cellStackMap.get(stackKey);
                                           const cellCount = stack?.total || 0;
-                                          const filterLoc = `${activeZone.rackArea} - ${tierDisp}.${boxNum}`;
-                                          // For stacked boxes (Atas/Bawah), omit quotes so Stock shows all stacked parts of that cell
-                                          const clickFilterQuery = stack?.hasStacked
-                                            ? filterLoc
-                                            : `"${filterLoc}"`;
-                                          const cellText = `${tierDisp}.${boxNum}`;
+                                          const boxChoiceLabel =
+                                            boxChoiceOpts.length > 0 && boxNum >= 1 && boxNum <= boxChoiceOpts.length
+                                              ? boxChoiceOpts[boxNum - 1]
+                                              : null;
+                                          const customCellLoc = customAreaRule
+                                            ? formatCustomRuleLocationText(customAreaRule, tierNum, boxNum)
+                                            : null;
+                                          const filterLoc =
+                                            customCellLoc || `${activeZone.rackArea} - ${tierDisp}.${boxNum}`;
+                                          // For stacked boxes (Atas/Bawah) or legacy simple custom rules, omit quotes so Stock matches flexibly;
+                                          // for template rules and standard racks, use quotes for exact cell match (template tolerates dot/case).
+                                          const clickFilterQuery =
+                                            stack?.hasStacked || (customAreaRule && !isCustomTemplate)
+                                              ? filterLoc
+                                              : `"${filterLoc}"`;
+                                          const cellText =
+                                            tierChoiceLabel || boxChoiceLabel
+                                              ? `${tierChoiceLabel ? tierChoiceLabel.slice(0, 3) : tierDisp}.${boxChoiceLabel ? boxChoiceLabel.slice(0, 3) : boxNum}`
+                                              : `${tierDisp}.${boxNum}`;
 
                                           if (stack?.hasStacked) {
                                             const topHit =
@@ -2473,7 +2646,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                                 key={boxNum}
                                                 type="button"
                                                 onClick={() => onSelectRackCell?.(clickFilterQuery)}
-                                                title={`Tingkat ${tierDisp} · Box ${boxNum} (2 kotak ditumpuk) — Atas: ${stack.topCount}, Bawah: ${stack.bawahCount} — Klik tampilkan semua tumpukan di Stok`}
+                                                title={`Tingkat ${tierDisp} · Box ${boxChoiceLabel || boxNum} (${filterLoc} · 2 kotak ditumpuk) — Atas: ${stack.topCount}, Bawah: ${stack.bawahCount} — Klik tampilkan semua tumpukan di Stok`}
                                                 className={`flex h-9 min-w-0 flex-col overflow-hidden rounded border font-mono text-[8px] leading-none font-medium transition-colors ${
                                                   onSelectRackCell ? 'cursor-pointer' : 'cursor-default'
                                                 } ${
@@ -2522,7 +2695,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                               key={boxNum}
                                               type="button"
                                               onClick={() => onSelectRackCell?.(clickFilterQuery)}
-                                              title={`Tingkat ${tierDisp} · Box ${boxNum} (${filterLoc} · ${cellCount} item) — Klik exact match`}
+                                              title={`Tingkat ${tierDisp} · Box ${boxChoiceLabel || boxNum} (${filterLoc} · ${cellCount} item) — Klik filter di Stok`}
                                               className={`flex h-9 min-w-0 flex-col items-center justify-center rounded border px-0.5 font-mono text-[9px] leading-tight font-medium transition-colors ${
                                                 onSelectRackCell ? 'cursor-pointer' : 'cursor-default'
                                               } ${
@@ -2559,7 +2732,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                         <button
                                           type="button"
                                           onClick={() => onSelectRackCell?.(exactTierQuery)}
-                                          title={`Tingkat ${tierDisp} tanpa box (menyelimuti box 1–${totalBoxes} · ${fullTierCount} item) — Klik exact match`}
+                                          title={`Tingkat ${tierDisp} tanpa box (${tierFilterLoc} · ${fullTierCount} item) — Klik filter di Stok`}
                                           className={`flex min-h-9 w-full flex-col items-center justify-center rounded px-1 font-mono text-[8px] leading-tight font-semibold transition-colors ${
                                             onSelectRackCell ? 'cursor-pointer' : 'cursor-default'
                                           } ${
@@ -2587,7 +2760,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
 
                           {/* Column Box footer aligned with grid */}
                           <div className="flex items-center gap-1 px-0.5 pt-0.5">
-                            <span className="w-4 shrink-0 text-right font-mono text-[8px] text-slate-400">
+                            <span className="w-6 shrink-0 text-right font-mono text-[8px] text-slate-400">
                               B
                             </span>
                             <div
@@ -2596,14 +2769,22 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                 gridTemplateColumns: `repeat(${displayCols}, minmax(0, 1fr))`,
                               }}
                             >
-                              {Array.from({ length: displayCols }, (_, i) => (
-                                <span
-                                  key={i}
-                                  className="text-center font-mono text-[8px] font-semibold text-slate-400"
-                                >
-                                  {laneCount > 1 ? `K${i + 1}` : `.${orderedBoxes[i]}`}
-                                </span>
-                              ))}
+                              {Array.from({ length: displayCols }, (_, i) => {
+                                const bNum = orderedBoxes[i];
+                                const bLabel =
+                                  boxChoiceOpts.length > 0 && bNum >= 1 && bNum <= boxChoiceOpts.length
+                                    ? boxChoiceOpts[bNum - 1].slice(0, 4)
+                                    : null;
+                                return (
+                                  <span
+                                    key={i}
+                                    className="truncate text-center font-mono text-[8px] font-semibold text-slate-400"
+                                    title={bLabel ? `Box ${boxChoiceOpts[bNum - 1]}` : undefined}
+                                  >
+                                    {laneCount > 1 ? `K${i + 1}` : bLabel || `.${bNum}`}
+                                  </span>
+                                );
+                              })}
                             </div>
                             {rackHasFullTier && (
                               <span className="w-[58px] shrink-0 text-center font-mono text-[7px] font-semibold text-amber-700 dark:text-amber-400">

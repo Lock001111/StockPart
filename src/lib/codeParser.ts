@@ -398,6 +398,127 @@ export function buildTemplateSamples(segments: CustomLocationSegment[] = []): st
 }
 
 /**
+ * Finds the best enabled CustomLocationRule registered for a given map rackArea code.
+ * Prefers template rules over legacy simple rules.
+ */
+export function getCustomRuleForArea(
+  areaRaw: string,
+  customRules: CustomLocationRule[] = [],
+): CustomLocationRule | null {
+  const target = (areaRaw || '').trim().toUpperCase();
+  if (!target || !customRules || customRules.length === 0) return null;
+  const matching = customRules.filter(
+    (r) => r.enabled && r.rackArea.trim().toUpperCase() === target,
+  );
+  if (matching.length === 0) return null;
+  const templateOne = matching.find((r) => r.mode === 'template' && (r.segments?.length || 0) > 0);
+  return templateOne || matching[0];
+}
+
+/**
+ * Reconstructs a human-readable location search string from a CustomLocationRule's
+ * Susunan (segments) or legacy pattern, matching the original stock format rather than
+ * the internal map rackArea code.
+ */
+export function formatCustomRuleLocationText(
+  rule: CustomLocationRule,
+  tier: number | null,
+  box: number | null,
+  stackPos?: 'atas' | 'bawah' | null,
+): string | null {
+  if (rule.mode === 'template') {
+    const active = getActiveTemplateSegments(rule.segments || []);
+    if (active.length === 0) return null;
+
+    // First determine which segments will be emitted vs skipped
+    const emitted: (string | null)[] = active.map((seg) => {
+      if (seg.kind === 'text') {
+        return normalizeTokenText(seg.value || '') || null;
+      }
+      if (seg.kind === 'number') {
+        if (seg.role === 'tier') {
+          return tier !== null && tier >= 0 ? String(tier) : null;
+        }
+        if (seg.role === 'box') {
+          return box !== null && box >= 0 ? String(box) : null;
+        }
+        if (seg.optional) return null;
+        const start =
+          Number.isFinite(seg.startFrom) && (seg.startFrom ?? 1) >= 0
+            ? Math.floor(seg.startFrom!)
+            : 1;
+        return String(start);
+      }
+      // choice
+      const opts = (seg.options || []).map((o) => normalizeTokenText(o)).filter(Boolean);
+      if (opts.length === 0) return null;
+      if (seg.role === 'tier') {
+        if (tier !== null && tier >= 1 && tier <= opts.length) return opts[tier - 1];
+        return null;
+      }
+      if (seg.role === 'box') {
+        if (box !== null && box >= 1 && box <= opts.length) return opts[box - 1];
+        return null;
+      }
+      if (seg.role === 'stack') {
+        if (stackPos === 'bawah') {
+          return opts.find((o) => /\bbawah\b/i.test(o)) || null;
+        }
+        if (stackPos === 'atas') {
+          return opts.find((o) => /\batas\b/i.test(o)) || null;
+        }
+        return null;
+      }
+      if (seg.optional) return null;
+      return opts.length === 1 ? opts[0] : null;
+    });
+
+    // Drop connector text immediately preceding a skipped dynamic segment (e.g. "No." when box is null)
+    const parts: string[] = [];
+    for (let i = 0; i < active.length; i++) {
+      const seg = active[i];
+      const val = emitted[i];
+      if (!val) continue;
+      if (seg.kind === 'text' && i > 0 && i + 1 < active.length) {
+        const nextSeg = active[i + 1];
+        if (nextSeg.kind !== 'text' && emitted[i + 1] === null) {
+          continue;
+        }
+      }
+      // Also drop trailing connector text if every following dynamic segment was skipped
+      if (seg.kind === 'text' && i > 0) {
+        const hasLaterNonTextEmitted = active
+          .slice(i + 1)
+          .some((s, off) => s.kind !== 'text' && emitted[i + 1 + off] !== null);
+        const hasLaterNonTextSkipped = active
+          .slice(i + 1)
+          .some((s, off) => s.kind !== 'text' && emitted[i + 1 + off] === null);
+        if (!hasLaterNonTextEmitted && hasLaterNonTextSkipped) {
+          continue;
+        }
+      }
+      parts.push(val);
+    }
+
+    const joined = parts.join(' ').replace(/\s+/g, ' ').trim();
+    return joined || null;
+  }
+
+  // Legacy simple rule: use first registered pattern instead of rackArea code
+  const prefix = normalizeTokenText(rule.patterns?.[0] || '');
+  if (!prefix) return null;
+  if (tier !== null && box !== null) {
+    if (rule.parseOrder === 'box-tier') {
+      return `${prefix} ${box}.${tier}`;
+    }
+    return `${prefix} ${tier}.${box}`;
+  }
+  if (tier !== null) return `${prefix} ${tier}`;
+  if (box !== null) return `${prefix} ${box}`;
+  return prefix;
+}
+
+/**
  * Matches a normalized location string against a single template-mode CustomLocationRule.
  */
 export function matchTemplateLocationRule(

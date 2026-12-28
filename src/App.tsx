@@ -812,6 +812,62 @@ export default function App() {
     }
   }, []);
 
+  const settingsJsonRef = useRef<string>('');
+  useEffect(() => {
+    try {
+      settingsJsonRef.current = JSON.stringify(settings);
+    } catch {
+      // ignore
+    }
+  }, [settings]);
+
+  const refreshMapData = useCallback(async () => {
+    try {
+      const [latestParts, latestOverrides] = await Promise.all([
+        loadAllParts(),
+        loadAllPartOverrides(),
+      ]);
+      if (latestParts.length > 0) {
+        setParts((prev) => {
+          if (prev.length !== latestParts.length) return latestParts;
+          for (let i = 0; i < prev.length; i++) {
+            if (
+              prev[i].id !== latestParts[i].id ||
+              prev[i].lokasi !== latestParts[i].lokasi ||
+              prev[i].saldo !== latestParts[i].saldo ||
+              prev[i].relocationNote !== latestParts[i].relocationNote ||
+              prev[i].updatedAt !== latestParts[i].updatedAt
+            ) {
+              return latestParts;
+            }
+          }
+          return prev;
+        });
+      }
+      setPartOverrides((prev) => {
+        if (prev.length !== latestOverrides.length) return latestOverrides;
+        for (let i = 0; i < prev.length; i++) {
+          if (
+            prev[i].originalKode !== latestOverrides[i].originalKode ||
+            prev[i].adjustedLokasi !== latestOverrides[i].adjustedLokasi ||
+            prev[i].adjustedKode !== latestOverrides[i].adjustedKode
+          ) {
+            return latestOverrides;
+          }
+        }
+        return prev;
+      });
+      const rawSettings = localStorage.getItem(SETTINGS_KEY);
+      if (rawSettings && rawSettings !== settingsJsonRef.current) {
+        const nextSettings = loadSavedSettings();
+        settingsJsonRef.current = rawSettings;
+        setSettings(nextSettings);
+      }
+    } catch {
+      // silent background refresh failure should not disrupt map view
+    }
+  }, []);
+
   useEffect(() => {
     bootData(false);
   }, [bootData]);
@@ -2168,6 +2224,7 @@ export default function App() {
               setView('stock');
               logActivity('navigation', 'Filter Rak dari Peta', `Lokasi ${cellCode}`);
             }}
+            onRefreshData={refreshMapData}
             onUpdateLayout={(next, summary) => {
               handleUpdateSettings({ warehouseLayout: next });
               notify('Layout peta gudang disimpan.');

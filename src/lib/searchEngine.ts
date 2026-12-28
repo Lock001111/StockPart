@@ -9,7 +9,12 @@ import type {
   SparePart,
 } from '../types';
 import { extractSynonymGroupTokens } from '../constants/defaults';
-import { extractDisplayPartCode, normalizeDashes, parseRackLocation } from './codeParser';
+import {
+  extractDisplayPartCode,
+  matchCustomLocationRule,
+  normalizeDashes,
+  parseRackLocation,
+} from './codeParser';
 
 /**
  * Normalize dimensions inside text so "40 x 50 x 25", "40×50×25", "40*50*25", "40 - 50 - 25"
@@ -311,6 +316,10 @@ export function filterAndSortParts(
       : null;
   const cfLokasiHasCell =
     !!cfLokasiParsed?.area && (cfLokasiParsed.box !== null || cfLokasiParsed.tier !== null);
+  const cfLokasiTemplateHit =
+    cfLokasi.value && cfLokasi.isExact && customLocationRules && customLocationRules.length > 0
+      ? matchCustomLocationRule(cfLokasi.value, customLocationRules, '', 'template')
+      : null;
 
   // Pre-parse global query
   const qNorm = normalizeDashes(trimmedQ).toLowerCase();
@@ -410,7 +419,27 @@ export function filterAndSortParts(
         if (cfLokasi.isExact) {
           const partLocNorm = normalizeDashes(part.lokasi).replace(/\s+/g, ' ').trim().toLowerCase();
           const qLocNorm = normalizeDashes(cfLokasi.value).replace(/\s+/g, ' ').trim().toLowerCase();
-          if (partLocNorm !== qLocNorm) continue;
+          if (partLocNorm !== qLocNorm) {
+            if (cfLokasiTemplateHit) {
+              const partTplHit = matchCustomLocationRule(
+                part.lokasi,
+                customLocationRules || [],
+                part.relocationNote || '',
+                'template',
+              );
+              const qP = cfLokasiTemplateHit.parsed;
+              const pP = partTplHit?.parsed;
+              const sameTemplateCell =
+                !!partTplHit &&
+                partTplHit.rule.id === cfLokasiTemplateHit.rule.id &&
+                pP?.tier === qP.tier &&
+                pP?.box === qP.box &&
+                (qP.stackPos ? pP?.stackPos === qP.stackPos : true);
+              if (!sameTemplateCell) continue;
+            } else {
+              continue;
+            }
+          }
         } else {
           const locRaw = `${part.lokasi} ${part.relocationNote || ''}`.trim();
           const locNorm = normalizeDashes(locRaw).toLowerCase();
