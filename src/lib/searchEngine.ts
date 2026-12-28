@@ -330,12 +330,19 @@ export function filterAndSortParts(
       ? tokenizeSmartQueryWithAliases(qNorm, qCanonical, matchMode, aliasLookup)
       : [];
 
+  const archiveIdSet = options.archiveFilter ? new Set(options.archiveFilter.partIds) : null;
+
   const matched: SparePart[] = [];
 
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
 
-    // 0. Quick filter: only parts with saldo > 0
+    // 0a. Exact archive match filter (from Dimensi -> Arsip Cerdas jump)
+    if (archiveIdSet && !archiveIdSet.has(part.id)) {
+      continue;
+    }
+
+    // 0b. Quick filter: only parts with saldo > 0
     if (options.inStockOnly && !(part.saldo !== null && part.saldo > 0)) {
       continue;
     }

@@ -121,7 +121,7 @@ interface NavSnapshot {
   warehouseInfoScrollTop: number;
   warehouseCanvasScroll: { left: number; top: number };
   settingsActiveTab: SettingTab;
-  settingsFormatSubTab: 'code' | 'location' | 'insights';
+  settingsFormatSubTab: 'code' | 'location' | 'registered' | 'insights';
   settingsLocationViewMode: 'grouped' | 'list';
   scrollTop: number;
 }
@@ -137,7 +137,7 @@ const VIEW_LABELS: Record<AppView, string> = {
 const SETTINGS_KEY = 'gp_settings_v1';
 const SETTINGS_VERSION_KEY = 'gp_settings_version';
 const BEARING_CATALOG_SEEDED_KEY = 'gp_bearing_catalog_seeded_v1';
-const REF_CATALOGS_SEEDED_KEY = 'gp_ref_catalogs_seeded_v1';
+const REF_CATALOGS_SEEDED_KEY = 'gp_ref_catalogs_seeded_v3';
 const LOC_SPACE_UNDO_KEY = 'gp_loc_space_undo_v1';
 const LEGACY_A1_NOTE = 'Kelompok A rak 1 (cth: A.1 - 3.4 atau A.1 - 5 penuh)';
 
@@ -373,7 +373,9 @@ export default function App() {
   const [partAdjustMode, setPartAdjustMode] = useState<'code' | 'location' | null>(null);
   const [settingsRequestedTab, setSettingsRequestedTab] = useState<SettingTab | null>(null);
   const [settingsActiveTab, setSettingsActiveTab] = useState<SettingTab>('dimensions');
-  const [settingsFormatSubTab, setSettingsFormatSubTab] = useState<'code' | 'location' | 'insights'>('code');
+  const [settingsFormatSubTab, setSettingsFormatSubTab] = useState<
+    'code' | 'location' | 'registered' | 'insights'
+  >('code');
   const [settingsLocationViewMode, setSettingsLocationViewMode] = useState<'grouped' | 'list'>('grouped');
   const [locationSpaceUndoHistory, setLocationSpaceUndoHistory] = useState<LocationSpaceUndoBatch[]>([]);
   const [partModalOpen, setPartModalOpen] = useState(false);
@@ -734,11 +736,45 @@ export default function App() {
           let finalRefs = storedRefs;
           try {
             if (localStorage.getItem(REF_CATALOGS_SEEDED_KEY) !== '1') {
+              const stdById = new Map(ALL_STANDARD_REFS.map((r) => [r.id, r]));
               const existingIds = new Set(storedRefs.map((r) => r.id));
-              const missingRefs = ALL_STANDARD_REFS.filter((r) => !existingIds.has(r.id));
-              if (missingRefs.length > 0) {
-                await upsertDimensionRefs(missingRefs);
-                finalRefs = [...storedRefs, ...missingRefs];
+              const hadLegacyV1 =
+                localStorage.getItem('gp_ref_catalogs_seeded_v1') === '1' ||
+                localStorage.getItem('gp_ref_catalogs_seeded_v2') === '1';
+              // If user intentionally wiped all refs on v1/v2 (storedRefs empty & legacy flag set), don't re-populate
+              const toUpsert: SavedDimensionRef[] = [];
+              if (!(hadLegacyV1 && storedRefs.length === 0)) {
+                for (const stdRef of ALL_STANDARD_REFS) {
+                  if (!existingIds.has(stdRef.id)) {
+                    toUpsert.push(stdRef);
+                  }
+                }
+              }
+              const upgradedStored = storedRefs.map((r) => {
+                const stdRef = stdById.get(r.id);
+                if (!stdRef) return r;
+                const needsUpgrade =
+                  (!r.searchCodes && !!stdRef.searchCodes) ||
+                  (!r.specValues && !!stdRef.specValues) ||
+                  (Object.keys(r.values || {}).length === 0 && Object.keys(stdRef.values || {}).length > 0);
+                if (!needsUpgrade) return r;
+                const patched: SavedDimensionRef = {
+                  ...r,
+                  values:
+                    Object.keys(r.values || {}).length > 0 ? r.values : stdRef.values,
+                  orderSnapshot:
+                    r.orderSnapshot.length > 0 ? r.orderSnapshot : stdRef.orderSnapshot,
+                  ...(stdRef.specValues ? { specValues: { ...stdRef.specValues, ...(r.specValues || {}) } } : {}),
+                  ...(stdRef.searchCodes ? { searchCodes: r.searchCodes || stdRef.searchCodes } : {}),
+                };
+                toUpsert.push(patched);
+                return patched;
+              });
+              if (toUpsert.length > 0) {
+                await upsertDimensionRefs(toUpsert);
+                const upgradedIds = new Set(upgradedStored.map((r) => r.id));
+                const newlyAdded = toUpsert.filter((r) => !upgradedIds.has(r.id));
+                finalRefs = [...upgradedStored, ...newlyAdded];
               }
               localStorage.setItem(BEARING_CATALOG_SEEDED_KEY, '1');
               localStorage.setItem(REF_CATALOGS_SEEDED_KEY, '1');
@@ -1325,11 +1361,11 @@ export default function App() {
       setLocationSpaceUndoHistory((prev) => [batch, ...prev].slice(0, 30));
 
       notify(
-        `${changed.length.toLocaleString('id-ID')} lokasi disesuaikan spasi/titiknya. Tersimpan di Catatan Penyesuaian.`,
+        `${changed.length.toLocaleString('id-ID')} lokasi disesuaikan (${label}). Tersimpan di Catatan Penyesuaian.`,
       );
       logActivity(
         'crud',
-        'Sesuaikan Spasi & Titik Lokasi',
+        'Penyesuaian Cepat Lokasi',
         `${label} (${changed.length} item)`,
         undoItems
           .slice(0, 8)
@@ -2070,6 +2106,7 @@ export default function App() {
               setSearchOptions((prev) => ({
                 ...prev,
                 query: '',
+                archiveFilter: null,
                 columnFilters: { ...EMPTY_COLUMN_FILTERS, machineCode: code },
               }));
               setPage(1);
@@ -2124,6 +2161,7 @@ export default function App() {
               setSearchOptions((prev) => ({
                 ...prev,
                 query: '',
+                archiveFilter: null,
                 columnFilters: { ...EMPTY_COLUMN_FILTERS, lokasi: cellCode },
               }));
               setPage(1);
@@ -2160,6 +2198,28 @@ export default function App() {
             }}
             onSearchInStock={(partTypeId, tupleQuery, opts) => {
               pushNavSnapshot();
+              if (opts?.archiveFilter) {
+                setSearchOptions((prev) => ({
+                  ...prev,
+                  engineMode: 'smart',
+                  matchMode: 'and',
+                  inStockOnly: opts.inStockOnly ?? prev.inStockOnly,
+                  includeHashtags: opts.includeHashtags ?? prev.includeHashtags,
+                  includeNotes: opts.includeNotes ?? prev.includeNotes,
+                  activePartTypeId: partTypeId,
+                  query: '',
+                  archiveFilter: opts.archiveFilter,
+                  columnFilters: { ...EMPTY_COLUMN_FILTERS },
+                }));
+                setPage(1);
+                setView('stock');
+                logActivity(
+                  'navigation',
+                  'Arsip Dimensi ke Stok',
+                  `${opts.archiveFilter.label} (${opts.archiveFilter.partIds.length} part)`,
+                );
+                return;
+              }
               const useSmart = !!opts?.isSmart;
               const cleanedQuery = useSmart
                 ? tupleQuery
@@ -2170,12 +2230,13 @@ export default function App() {
               setSearchOptions((prev) => ({
                 ...prev,
                 engineMode: useSmart ? 'smart' : 'defined',
-                matchMode: useSmart ? 'and' : prev.matchMode,
+                matchMode: opts?.matchMode ?? (useSmart ? 'and' : prev.matchMode),
                 inStockOnly: opts?.inStockOnly ?? prev.inStockOnly,
                 includeHashtags: opts?.includeHashtags ?? prev.includeHashtags,
                 includeNotes: opts?.includeNotes ?? prev.includeNotes,
                 activePartTypeId: partTypeId,
                 query: cleanedQuery,
+                archiveFilter: null,
                 columnFilters: { ...EMPTY_COLUMN_FILTERS },
               }));
               setPage(1);

@@ -168,6 +168,10 @@ export interface SavedDimensionRef {
   queryKey: string; // e.g. "40x50x25"
   orderSnapshot: string[];
   values: Record<string, number>;
+  /** Optional categorical/text specification values (especially for electrical/custom parts, e.g. VIN, POLE, OUT, BRAND) */
+  specValues?: Record<string, string>;
+  /** Optional explicit model/type codes extracted for Archive Smart Search (e.g. ["6003"], ["LC1D18M7", "LC1D18"]) */
+  searchCodes?: string[];
   source: 'manual' | 'online-auto';
   referenceTitle: string;
   referenceUrl?: string;
@@ -200,6 +204,11 @@ export interface SearchOptions {
   includeNotes: boolean;
   activePartTypeId: string; // Used to interpret Defined Search dimension order
   inStockOnly?: boolean;
+  /** Optional exact part ID filter populated when jumping from Dimensi -> Arsip Cerdas */
+  archiveFilter?: {
+    label: string;
+    partIds: string[];
+  } | null;
   columnFilters: ColumnFilters;
 }
 

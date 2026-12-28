@@ -69,6 +69,7 @@ import {
   findSimilarNameGroups,
   findStoreNotesInNames,
 } from '../lib/partIntelligence';
+import { getArchiveCountByType } from '../lib/archiveSearch';
 import type {
   ActivityLogCategory,
   ActivityLogEntry,
@@ -144,8 +145,8 @@ interface SettingsViewProps {
   onClearRequestedTab?: () => void;
   persistedActiveTab?: SettingTab;
   onActiveTabChange?: (tab: SettingTab) => void;
-  persistedFormatSubTab?: 'code' | 'location' | 'insights';
-  onFormatSubTabChange?: (sub: 'code' | 'location' | 'insights') => void;
+  persistedFormatSubTab?: 'code' | 'location' | 'registered' | 'insights';
+  onFormatSubTabChange?: (sub: 'code' | 'location' | 'registered' | 'insights') => void;
   persistedLocationViewMode?: 'grouped' | 'list';
   onLocationViewModeChange?: (mode: 'grouped' | 'list') => void;
   initialScrollTop?: number;
@@ -274,6 +275,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setLocalActiveTab(tab);
     onActiveTabChange?.(tab);
   };
+  const archiveCountByType = useMemo(
+    () => getArchiveCountByType(settings.dimensionTypes, savedRefs),
+    [settings.dimensionTypes, savedRefs],
+  );
   const [expandedDimId, setExpandedDimId] = useState<string | null>(null);
   const [synSearch, setSynSearch] = useState('');
   const [synStatusFilter, setSynStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
@@ -283,26 +288,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [dimCatFilter, setDimCatFilter] = useState<'all' | 'mechanical' | 'electrical' | 'custom'>('all');
   const [collapsedDimGroups, setCollapsedDimGroups] = useState<Record<string, boolean>>({});
   const [showColorNotice, setShowColorNotice] = useState(false);
+  const [showRefsInfo, setShowRefsInfo] = useState(false);
+  const [showFormatInfo, setShowFormatInfo] = useState(false);
 
   // Format Kode & Lokasi state
-  const [localFormatSubTab, setLocalFormatSubTab] = useState<'code' | 'location' | 'insights'>(
-    persistedFormatSubTab || 'code',
-  );
+  const [localFormatSubTab, setLocalFormatSubTab] = useState<
+    'code' | 'location' | 'registered' | 'insights'
+  >(persistedFormatSubTab || 'code');
   const formatSubTab = persistedFormatSubTab !== undefined ? persistedFormatSubTab : localFormatSubTab;
-  const setFormatSubTab = (sub: 'code' | 'location' | 'insights') => {
+  const setFormatSubTab = (sub: 'code' | 'location' | 'registered' | 'insights') => {
     setLocalFormatSubTab(sub);
     onFormatSubTabChange?.(sub);
   };
   const [insightMode, setInsightMode] = useState<'categories' | 'meta' | 'similar' | 'store'>('categories');
   const [formatSearch, setFormatSearch] = useState('');
+  const [locationKindFilter, setLocationKindFilter] = useState<string>('all');
   const [includeEmptyLocations, setIncludeEmptyLocations] = useState(false);
   const [formatPage, setFormatPage] = useState(1);
   const [formatPageSize, setFormatPageSize] = useState<number>(settings.defaultPageSize || 25);
   const [formatScanTick, setFormatScanTick] = useState(0);
   const [batchFixingLocations, setBatchFixingLocations] = useState(false);
   const [fixingSpaceKey, setFixingSpaceKey] = useState<string | null>(null);
+  const [expandedBuiltinFormatId, setExpandedBuiltinFormatId] = useState<string | null>('rack-box');
+  const [expandedCustomRuleIds, setExpandedCustomRuleIds] = useState<Record<string, boolean>>({});
   const [changesSearch, setChangesSearch] = useState('');
   const [changesFilter, setChangesFilter] = useState<'all' | 'space_dot' | 'manual'>('all');
+  const [changesPage, setChangesPage] = useState(1);
+  const [changesPageSize, setChangesPageSize] = useState<number>(settings.defaultPageSize || 25);
   const [expandedBatchIds, setExpandedBatchIds] = useState<Record<string, boolean>>({});
   const [localLocationViewMode, setLocalLocationViewMode] = useState<'grouped' | 'list'>(
     persistedLocationViewMode || 'grouped',
@@ -348,14 +360,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const logScrollRef = useRef<HTMLDivElement | null>(null);
   const formatTableScrollRef = useRef<HTMLDivElement | null>(null);
   const formatGroupedScrollRef = useRef<HTMLDivElement | null>(null);
+  const changesScrollRef = useRef<HTMLDivElement | null>(null);
   const prevLogPageRef = useRef(logPage);
   const prevFormatPageRef = useRef(formatPage);
+  const prevChangesPageRef = useRef(changesPage);
   const didRestoreScrollRef = useRef(false);
 
   useEffect(() => {
     const def = settings.defaultPageSize || 25;
     setFormatPageSize(def);
     setLogPageSize(def);
+    setChangesPageSize(def);
   }, [settings.defaultPageSize]);
 
   useEffect(() => {
@@ -388,6 +403,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   }, [formatPage]);
 
+  // Reset scroll ONLY inside the paginated Catatan Penyesuaian container (never the outer main page)
+  useEffect(() => {
+    if (prevChangesPageRef.current !== changesPage) {
+      prevChangesPageRef.current = changesPage;
+      if (changesScrollRef.current) changesScrollRef.current.scrollTop = 0;
+    }
+  }, [changesPage]);
+
+  // Reset Catatan Penyesuaian page to 1 when search/filter changes
+  useEffect(() => {
+    setChangesPage(1);
+  }, [changesSearch, changesFilter]);
+
   useEffect(() => {
     if (requestedTab) {
       setActiveTab(requestedTab);
@@ -409,19 +437,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     referenceUrl: string;
     notes: string;
     valuesText: string;
-  }>({ referenceTitle: '', referenceUrl: '', notes: '', valuesText: '' });
+    specValuesText: string;
+    searchCodesText: string;
+  }>({
+    referenceTitle: '',
+    referenceUrl: '',
+    notes: '',
+    valuesText: '',
+    specValuesText: '',
+    searchCodesText: '',
+  });
   const [newRefDraft, setNewRefDraft] = useState<{
     partTypeId: string;
     queryKey: string;
     referenceTitle: string;
     referenceUrl: string;
     notes: string;
+    valuesText: string;
+    specValuesText: string;
+    searchCodesText: string;
   }>({
     partTypeId: settings.dimensionTypes[0]?.id || '',
     queryKey: '',
     referenceTitle: '',
     referenceUrl: '',
     notes: '',
+    valuesText: '',
+    specValuesText: '',
+    searchCodesText: '',
   });
 
   useEffect(() => {
@@ -430,6 +473,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     else onOverlayChange('settings-color-notice', null);
     return () => onOverlayChange('settings-color-notice', null);
   }, [showColorNotice, onOverlayChange]);
+
+  useEffect(() => {
+    if (!onOverlayChange) return;
+    if (showRefsInfo) onOverlayChange('settings-refs-info', () => setShowRefsInfo(false));
+    else onOverlayChange('settings-refs-info', null);
+    return () => onOverlayChange('settings-refs-info', null);
+  }, [showRefsInfo, onOverlayChange]);
+
+  useEffect(() => {
+    if (!onOverlayChange) return;
+    if (showFormatInfo) onOverlayChange('settings-format-info', () => setShowFormatInfo(false));
+    else onOverlayChange('settings-format-info', null);
+    return () => onOverlayChange('settings-format-info', null);
+  }, [showFormatInfo, onOverlayChange]);
 
   const customLocationRules = settings.customLocationRules || [];
 
@@ -554,6 +611,56 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     };
   }, [nonEmptyInvalidLocations, smartLocationGroups, customLocationRules]);
 
+  // Detect deterministic suggested fixes per Smart Group (for 'Typo Format Standar' quick-apply button)
+  const groupTypoFixesMap = useMemo(() => {
+    const sugById = new Map<string, string>();
+    for (const x of nonEmptyInvalidLocations) {
+      if (x.suggested && x.suggested.trim() !== x.part.lokasi.trim()) {
+        sugById.set(x.part.id, x.suggested.trim());
+      }
+    }
+    const map = new Map<string, { part: SparePart; suggestedLokasi: string }[]>();
+    for (const group of smartLocationGroups) {
+      if (group.kindLabel !== 'Typo Format Standar') continue;
+      const items: { part: SparePart; suggestedLokasi: string }[] = [];
+      for (const p of group.parts) {
+        const sug = sugById.get(p.id);
+        if (sug) items.push({ part: p, suggestedLokasi: sug });
+      }
+      if (items.length > 0) map.set(group.id, items);
+    }
+    return map;
+  }, [nonEmptyInvalidLocations, smartLocationGroups]);
+
+  // Group-kind filter options derived from active smartLocationGroups
+  const locationKindOptions = useMemo(() => {
+    const counts = new Map<string, { kindLabel: string; groupCount: number; partCount: number }>();
+    for (const g of smartLocationGroups) {
+      const cur = counts.get(g.kindLabel) || { kindLabel: g.kindLabel, groupCount: 0, partCount: 0 };
+      cur.groupCount += 1;
+      cur.partCount += g.totalParts;
+      counts.set(g.kindLabel, cur);
+    }
+    return Array.from(counts.values()).sort((a, b) => b.partCount - a.partCount);
+  }, [smartLocationGroups]);
+
+  // Built-in standard rack formats + live match counts in stock
+  const builtinFormatStats = useMemo(() => {
+    let rackBox = 0;
+    let fullTier = 0;
+    let areaBox = 0;
+    let stackedPos = 0;
+    for (const p of allParts) {
+      const raw = normalizeDashes((p.lokasi || '').trim()).replace(/\s+/g, ' ');
+      if (!raw) continue;
+      if (/\b(?:atas|bawah)\b/i.test(raw)) stackedPos++;
+      if (/^(?:[IVX]+|[A-Z]{1,2})\.\d+\s*-\s*\d+\.\d+/i.test(raw)) rackBox++;
+      else if (/^(?:[IVX]+|[A-Z]{1,2})\.\d+\s*-\s*\d+(?:\s|$)/i.test(raw)) fullTier++;
+      else if (/^(?:[IVX]+|[A-Z]{1,2})\s*-\s*(?:[A-Z]|\d+)\.\d+/i.test(raw)) areaBox++;
+    }
+    return { rackBox, fullTier, areaBox, stackedPos };
+  }, [allParts]);
+
   const selectedGroup = useMemo(
     () => (selectedGroupId ? smartLocationGroups.find((g) => g.id === selectedGroupId) || null : null),
     [selectedGroupId, smartLocationGroups],
@@ -561,15 +668,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const filteredSmartGroups = useMemo(() => {
     const q = formatSearch.trim().toLowerCase();
-    if (!q) return smartLocationGroups;
-    return smartLocationGroups.filter(
-      (g) =>
+    return smartLocationGroups.filter((g) => {
+      if (locationKindFilter !== 'all' && g.kindLabel !== locationKindFilter) return false;
+      if (!q) return true;
+      return (
         g.label.toLowerCase().includes(q) ||
         g.kindLabel.toLowerCase().includes(q) ||
         g.suggestedRule.rackArea.toLowerCase().includes(q) ||
-        g.variants.some((v) => v.text.toLowerCase().includes(q)),
-    );
-  }, [smartLocationGroups, formatSearch]);
+        g.variants.some((v) => v.text.toLowerCase().includes(q))
+      );
+    });
+  }, [smartLocationGroups, formatSearch, locationKindFilter]);
 
   const ruleMatchCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -734,6 +843,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (selectedGroup) {
       const idSet = new Set(selectedGroup.parts.map((p) => p.id));
       base = base.filter((x) => idSet.has(x.part.id));
+    } else if (locationKindFilter !== 'all') {
+      const idSet = new Set<string>();
+      for (const g of smartLocationGroups) {
+        if (g.kindLabel === locationKindFilter) {
+          for (const p of g.parts) idSet.add(p.id);
+        }
+      }
+      base = base.filter((x) => idSet.has(x.part.id));
     }
     const q = formatSearch.trim().toLowerCase();
     if (!q) return base;
@@ -747,6 +864,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     invalidLocationsAll,
     nonEmptyInvalidLocations,
     selectedGroup,
+    locationKindFilter,
+    smartLocationGroups,
     formatSearch,
   ]);
 
@@ -773,10 +892,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setLogPage(1);
   }, [logSearch, logCategory, logDateFrom, logDateTo]);
 
-  // Reset format pagination when switching sub-tab, empty toggle, group, or search
+  // Reset format pagination when switching sub-tab, empty toggle, group, kind filter, or search
   useEffect(() => {
     setFormatPage(1);
-  }, [formatSubTab, formatSearch, includeEmptyLocations, selectedGroupId, locationViewMode]);
+  }, [formatSubTab, formatSearch, includeEmptyLocations, selectedGroupId, locationViewMode, locationKindFilter]);
 
   const logTotal = filteredLogs.length;
   const logPageSizeOptions = useMemo(() => buildPageSizeOptions(logTotal), [logTotal]);
@@ -1911,6 +2030,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   const isOpen = expandedDimId === dt.id;
                   const catKey = classifyDim(dt);
                   const isElec = catKey !== 'mechanical';
+                  const archCount = archiveCountByType.get(dt.id) || 0;
                   const pDraft = paramDraft[dt.id] || {
                     label: '',
                     short: '',
@@ -1945,6 +2065,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           >
                             {catKey === 'electrical' ? 'Elektrik' : catKey === 'custom' ? 'Kustom' : 'Mekanik'}
                           </span>
+                          {archCount > 0 && (
+                            <span
+                              title={`Pencarian Cerdas via Arsip aktif (${archCount} referensi tersimpan)`}
+                              className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
+                            >
+                              <Sparkles className="h-2.5 w-2.5" />
+                              Arsip · {archCount}
+                            </span>
+                          )}
                           {!isElec && dt.dimensionOrder.length > 0 ? (
                             <span className="font-mono text-[11px] text-blue-700 dark:text-blue-300">
                               {dt.dimensionOrder.join(' × ')}
@@ -2456,7 +2585,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     const vals = Object.entries(r.values || {})
                       .map(([k, v]) => `${k} ${v}`)
                       .join(' ');
-                    return `${r.referenceTitle} ${r.partTypeName} ${r.queryKey} ${r.notes || ''} ${r.source} ${vals}`
+                    const specs = Object.entries(r.specValues || {})
+                      .map(([k, v]) => `${k} ${v}`)
+                      .join(' ');
+                    const codes = (r.searchCodes || []).join(' ');
+                    return `${r.referenceTitle} ${r.partTypeName} ${r.queryKey} ${r.notes || ''} ${r.source} ${vals} ${specs} ${codes}`
                       .toLowerCase()
                       .includes(q);
                   })
@@ -2494,16 +2627,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 });
               return out;
             };
+            const parseSpecValuesDraft = (raw: string): Record<string, string> => {
+              const out: Record<string, string> = {};
+              raw
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+                .forEach((pair) => {
+                  const idx = pair.indexOf('=');
+                  if (idx <= 0) return;
+                  const k = pair.slice(0, idx).trim();
+                  const vStr = pair.slice(idx + 1).trim();
+                  if (!k || !vStr) return;
+                  out[k] = vStr;
+                });
+              return out;
+            };
+            const parseSearchCodesDraft = (raw: string): string[] => {
+              const seen = new Set<string>();
+              const out: string[] = [];
+              raw
+                .split(',')
+                .map((s) => s.trim())
+                .filter((s) => s.length >= 2)
+                .forEach((code) => {
+                  const upper = code.toUpperCase();
+                  if (!seen.has(upper)) {
+                    seen.add(upper);
+                    out.push(code);
+                  }
+                });
+              return out;
+            };
             return (
               <div className="space-y-4">
                 <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
+                    <div className="min-w-0 flex-1">
                       <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
                         Arsip Referensi Dimensi Tersimpan Offline ({savedRefs.length})
                       </h2>
                       <p className="mt-1 text-slate-500 dark:text-slate-400">
-                        Kelola referensi ukuran & spesifikasi yang disimpan offline dari menu Dimensi maupun input manual. Data ini tetap tersedia tanpa koneksi internet.
+                        Kelola referensi ukuran &amp; spesifikasi yang disimpan offline dari menu Dimensi maupun input manual. Data ini tetap tersedia tanpa koneksi internet.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -2578,19 +2743,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           )}
                         </>
                       )}
-                    </div>
-                  </div>
-
-                  {/* Summary of offline catalog families */}
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    {STANDARD_CATALOG_SUMMARY.map((c) => (
-                      <span
-                        key={c.key}
-                        className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300"
+                      <button
+                        type="button"
+                        onClick={() => setShowRefsInfo(true)}
+                        title="Lihat jumlah arsip per tipe part & rincian katalog standar"
+                        aria-label="Informasi jumlah arsip per part"
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer"
                       >
-                        {c.label}: <strong className="font-mono">{c.count}</strong>
-                      </span>
-                    ))}
+                        <Info className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Manual Add Form */}
@@ -2640,13 +2802,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             settings.dimensionTypes[0];
                           if (!targetType) return;
                           const now = new Date().toISOString();
+                          const parsedVals = parseValuesDraft(newRefDraft.valuesText);
+                          const parsedSpecs = parseSpecValuesDraft(newRefDraft.specValuesText);
+                          const parsedCodes = parseSearchCodesDraft(newRefDraft.searchCodesText);
                           await onSaveRef({
                             id: `ref_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                             partTypeId: targetType.id,
                             partTypeName: targetType.name,
                             queryKey: newRefDraft.queryKey.trim(),
                             orderSnapshot: [...targetType.dimensionOrder],
-                            values: {},
+                            values: parsedVals,
+                            ...(Object.keys(parsedSpecs).length > 0 ? { specValues: parsedSpecs } : {}),
+                            ...(parsedCodes.length > 0 ? { searchCodes: parsedCodes } : {}),
                             source: 'manual',
                             referenceTitle: newRefDraft.referenceTitle.trim(),
                             referenceUrl: newRefDraft.referenceUrl.trim() || undefined,
@@ -2659,6 +2826,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             referenceTitle: '',
                             referenceUrl: '',
                             notes: '',
+                            valuesText: '',
+                            specValuesText: '',
+                            searchCodesText: '',
                           }));
                         }}
                         className="inline-flex h-8 items-center justify-center gap-1.5 rounded bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
@@ -2666,6 +2836,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <Plus className="h-3.5 w-3.5" />
                         Simpan Manual
                       </button>
+                    </div>
+                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <input
+                        type="text"
+                        value={newRefDraft.searchCodesText}
+                        onChange={(e) => setNewRefDraft((prev) => ({ ...prev, searchCodesText: e.target.value }))}
+                        placeholder="Kode seri pencarian (koma: 6003, LC1D18M7)"
+                        title="Kode seri model untuk Pencarian Cerdas via Arsip"
+                        className="h-8 rounded border border-slate-300 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                      />
+                      <input
+                        type="text"
+                        value={newRefDraft.valuesText}
+                        onChange={(e) => setNewRefDraft((prev) => ({ ...prev, valuesText: e.target.value }))}
+                        placeholder="Nilai angka (cth: ID=17, OD=35, W=10 atau KW=2.2)"
+                        className="h-8 rounded border border-slate-300 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                      />
+                      <input
+                        type="text"
+                        value={newRefDraft.specValuesText}
+                        onChange={(e) => setNewRefDraft((prev) => ({ ...prev, specValuesText: e.target.value }))}
+                        placeholder="Spesifikasi teks (cth: POLE=3P, BRAND=Siemens)"
+                        className="h-8 rounded border border-slate-300 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                      />
                     </div>
                     <input
                       type="text"
@@ -2734,24 +2928,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {!hasSelection ? (
                       <div className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
                         <p>
-                          Pilih <strong>Tipe Part</strong> pada dropdown di atas atau ketik kata kunci pencarian untuk melihat daftar arsip dimensi.
+                          Pilih <strong>Tipe Part</strong> pada dropdown di atas, ketik kata kunci pencarian, atau klik tombol{' '}
+                          <button
+                            type="button"
+                            onClick={() => setShowRefsInfo(true)}
+                            className="font-semibold text-blue-600 underline underline-offset-2 hover:text-blue-700 dark:text-blue-400 cursor-pointer"
+                          >
+                            Info (i)
+                          </button>{' '}
+                          di pojok kanan atas untuk melihat jumlah arsip per tipe part.
                         </p>
-                        {typeOptions.some((o) => o.count > 0) && (
-                          <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-                            {typeOptions
-                              .filter((o) => o.count > 0)
-                              .map((o) => (
-                                <button
-                                  key={o.id}
-                                  type="button"
-                                  onClick={() => setRefTypeFilter(o.id)}
-                                  className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 cursor-pointer"
-                                >
-                                  {o.name} ({o.count})
-                                </button>
-                              ))}
-                          </div>
-                        )}
                       </div>
                     ) : filteredRefs.length === 0 ? (
                       <div className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
@@ -2763,6 +2949,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       filteredRefs.map((ref) => {
                         const isEditing = editingRefId === ref.id;
                         const valuesEntries = Object.entries(ref.values || {});
+                        const specValuesEntries = Object.entries(ref.specValues || {});
                         return (
                           <div key={ref.id} className="p-3">
                             {isEditing ? (
@@ -2787,15 +2974,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     className="h-8 rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
                                   />
                                 </div>
-                                <input
-                                  type="text"
-                                  value={editRefDraft.valuesText}
-                                  onChange={(e) =>
-                                    setEditRefDraft((prev) => ({ ...prev, valuesText: e.target.value }))
-                                  }
-                                  placeholder="Nilai parameter (cth: ID=40, OD=50, W=35)"
-                                  className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                                />
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                  <input
+                                    type="text"
+                                    value={editRefDraft.searchCodesText}
+                                    onChange={(e) =>
+                                      setEditRefDraft((prev) => ({ ...prev, searchCodesText: e.target.value }))
+                                    }
+                                    placeholder="Kode seri pencarian (koma: 6003, LC1D18)"
+                                    className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editRefDraft.valuesText}
+                                    onChange={(e) =>
+                                      setEditRefDraft((prev) => ({ ...prev, valuesText: e.target.value }))
+                                    }
+                                    placeholder="Nilai angka (cth: ID=40, OD=50, W=35)"
+                                    className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editRefDraft.specValuesText}
+                                    onChange={(e) =>
+                                      setEditRefDraft((prev) => ({ ...prev, specValuesText: e.target.value }))
+                                    }
+                                    placeholder="Spesifikasi teks (cth: POLE=3P, BRAND=SMC)"
+                                    className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                                  />
+                                </div>
                                 <textarea
                                   rows={2}
                                   value={editRefDraft.notes}
@@ -2817,12 +3024,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     type="button"
                                     disabled={!editRefDraft.referenceTitle.trim()}
                                     onClick={async () => {
+                                      const nextSpecs = parseSpecValuesDraft(editRefDraft.specValuesText);
+                                      const nextCodes = parseSearchCodesDraft(editRefDraft.searchCodesText);
                                       await onSaveRef({
                                         ...ref,
                                         referenceTitle: editRefDraft.referenceTitle.trim(),
                                         referenceUrl: editRefDraft.referenceUrl.trim() || undefined,
                                         notes: editRefDraft.notes.trim(),
                                         values: parseValuesDraft(editRefDraft.valuesText),
+                                        specValues: Object.keys(nextSpecs).length > 0 ? nextSpecs : undefined,
+                                        searchCodes: nextCodes.length > 0 ? nextCodes : undefined,
                                       });
                                       setEditingRefId(null);
                                     }}
@@ -2849,9 +3060,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       {ref.source}
                                     </span>
                                   </div>
-                                  {valuesEntries.length > 0 && (
+                                  {(valuesEntries.length > 0 || specValuesEntries.length > 0) && (
                                     <div className="mt-1 font-mono text-[10px] text-slate-600 tabular-nums dark:text-slate-300">
-                                      {valuesEntries.map(([k, v]) => `${k}: ${v}`).join(' · ')}
+                                      {[
+                                        ...valuesEntries.map(([k, v]) => `${k}: ${v}`),
+                                        ...specValuesEntries.map(([k, v]) => `${k}: ${v}`),
+                                      ].join(' · ')}
+                                    </div>
+                                  )}
+                                  {ref.searchCodes && ref.searchCodes.length > 0 && (
+                                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                                      <span className="text-[10px] text-slate-400">Kode cari:</span>
+                                      {ref.searchCodes.slice(0, 6).map((c) => (
+                                        <span
+                                          key={c}
+                                          className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
+                                        >
+                                          {c}
+                                        </span>
+                                      ))}
+                                      {ref.searchCodes.length > 6 && (
+                                        <span className="text-[10px] text-slate-400">
+                                          +{ref.searchCodes.length - 6}
+                                        </span>
+                                      )}
                                     </div>
                                   )}
                                   {ref.notes && (
@@ -2887,6 +3119,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                         valuesText: Object.entries(ref.values || {})
                                           .map(([k, v]) => `${k}=${v}`)
                                           .join(', '),
+                                        specValuesText: Object.entries(ref.specValues || {})
+                                          .map(([k, v]) => `${k}=${v}`)
+                                          .join(', '),
+                                        searchCodesText: (ref.searchCodes || []).join(', '),
                                       });
                                     }}
                                     className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
@@ -3448,15 +3684,268 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             const safeFmtPage = Math.min(Math.max(1, formatPage), fmtTotalPages);
             const fmtStartIdx = (safeFmtPage - 1) * effSize;
 
+            const customRuleFormNode = ruleFormOpen ? (
+              <form
+                onSubmit={handleSaveCustomRule}
+                className="rounded-md border border-blue-200 bg-white p-3 text-xs shadow-2xs dark:border-blue-900 dark:bg-slate-900"
+              >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    {editingRuleId ? 'Edit Format Lokasi Kustom' : 'Daftarkan Format Lokasi Baru'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRuleFormOpen(false);
+                      setEditingRuleId(null);
+                      setRuleError('');
+                    }}
+                    className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    aria-label="Tutup form format lokasi"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {ruleError && (
+                  <div className="mb-2 rounded border border-red-300 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
+                    {ruleError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                  <label className="block sm:col-span-4">
+                    <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                      Nama Format / Kelompok
+                    </span>
+                    <input
+                      type="text"
+                      value={ruleDraft.name}
+                      onChange={(e) => setRuleDraft((prev) => ({ ...prev, name: e.target.value }))}
+                      placeholder="cth: Almari Coklat"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </label>
+                  <label className="block sm:col-span-3">
+                    <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                      Jenis Pencocokan
+                    </span>
+                    <select
+                      value={ruleDraft.matchType}
+                      onChange={(e) =>
+                        setRuleDraft((prev) => ({
+                          ...prev,
+                          matchType: e.target.value as 'contains' | 'prefix',
+                        }))
+                      }
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      <option value="contains">Mengandung Teks (Frasa)</option>
+                      <option value="prefix">Diawali Kode / Awalan</option>
+                    </select>
+                  </label>
+                  <label className="block sm:col-span-5">
+                    <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                      Pola Teks (pisahkan koma jika lebih dari 1)
+                    </span>
+                    <input
+                      type="text"
+                      value={ruleDraft.patternsText}
+                      onChange={(e) =>
+                        setRuleDraft((prev) => ({ ...prev, patternsText: e.target.value }))
+                      }
+                      placeholder={
+                        ruleDraft.matchType === 'prefix' ? 'cth: AL' : 'cth: almari coklat, lemari coklat'
+                      }
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </label>
+
+                  <label className="block sm:col-span-4">
+                    <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                      Kode Rak/Area di Peta
+                    </span>
+                    <input
+                      type="text"
+                      value={ruleDraft.rackArea}
+                      onChange={(e) =>
+                        setRuleDraft((prev) => ({
+                          ...prev,
+                          rackArea: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''),
+                        }))
+                      }
+                      placeholder="cth: ALMARICOKLAT"
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </label>
+                  <label className="block sm:col-span-4">
+                    <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                      Urutan Angka (jika ada 2 angka)
+                    </span>
+                    <select
+                      value={ruleDraft.parseOrder}
+                      onChange={(e) =>
+                        setRuleDraft((prev) => ({
+                          ...prev,
+                          parseOrder: e.target.value as 'auto' | 'tier-box' | 'box-tier',
+                        }))
+                      }
+                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      <option value="auto">Otomatis (Tingkat.Kotak / Tanda Strip)</option>
+                      <option value="tier-box">Tingkat lalu Kotak (cth: C.3 = T.3 K.3)</option>
+                      <option value="box-tier">Kotak lalu Tingkat (cth: 1 - 5 = K.1 T.5)</option>
+                    </select>
+                  </label>
+                  <div className="grid grid-cols-2 gap-2 sm:col-span-4">
+                    <label className="block">
+                      <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                        Kotak Default (opt)
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={ruleDraft.defaultBox}
+                        onChange={(e) =>
+                          setRuleDraft((prev) => ({ ...prev, defaultBox: e.target.value }))
+                        }
+                        placeholder="cth: 1"
+                        className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                        Tingkat Default (opt)
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={ruleDraft.defaultTier}
+                        onChange={(e) =>
+                          setRuleDraft((prev) => ({ ...prev, defaultTier: e.target.value }))
+                        }
+                        placeholder="cth: 1"
+                        className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 dark:border-slate-800">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Pratinjau kecocokan di stok:{' '}
+                    <strong className="font-mono text-blue-700 dark:text-blue-400">
+                      {ruleDraftPreviewCount.toLocaleString('id-ID')} item
+                    </strong>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRuleFormOpen(false);
+                        setEditingRuleId(null);
+                        setRuleError('');
+                      }}
+                      className="h-7 rounded border border-slate-300 px-3 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      className="h-7 rounded bg-blue-600 px-3 text-[11px] font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                    >
+                      {editingRuleId ? 'Simpan Perubahan' : 'Daftarkan Format'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            ) : null;
+
+            const builtinFormatSpecs = [
+              {
+                id: 'rack-box',
+                title: 'Rak Bernomor & Kotak',
+                syntax: 'KELOMPOK.RAK - TINGKAT.BOX',
+                badge: 'Standar Utama',
+                count: builtinFormatStats.rackBox,
+                summary: 'Digunakan untuk rak terkelompok (A–Z atau Romawi) dengan nomor rak, tingkat, dan nomor kotak.',
+                tokens: [
+                  { seg: 'A', role: 'Kelompok Rak (huruf / Romawi)' },
+                  { seg: '.', role: 'Pemisah titik (tanpa spasi)' },
+                  { seg: '1', role: 'Nomor Rak' },
+                  { seg: ' - ', role: 'Pemisah strip dengan spasi' },
+                  { seg: '3', role: 'Tingkat / Shelf' },
+                  { seg: '.', role: 'Pemisah titik' },
+                  { seg: '4', role: 'Nomor Box / Kotak' },
+                ],
+                mapRule: 'Membentuk area "A.1" di Peta Gudang. Jika box > 5 per tingkat, otomatis menyusun 2 kolom mengular (1–5 lalu 6–10).',
+                validExamples: ['A.1 - 3.4', 'C.2 - 1.5', 'E.1 - 2.8'],
+                invalidExamples: ['A1 - 3.4 (kurang titik)', 'A.1 - 3 . 4 (spasi berlebih)', 'RAK A.1 - 3.4'],
+              },
+              {
+                id: 'full-tier',
+                title: 'Tingkat Penuh (Barang Besar Tanpa Box)',
+                syntax: 'KELOMPOK.RAK - TINGKAT',
+                badge: 'Tanpa Box',
+                count: builtinFormatStats.fullTier,
+                summary: 'Menandai barang berukuran besar yang menempati seluruh lebar tingkat tanpa nomor kotak.',
+                tokens: [
+                  { seg: 'A', role: 'Kelompok Rak' },
+                  { seg: '.', role: 'Pemisah titik' },
+                  { seg: '1', role: 'Nomor Rak' },
+                  { seg: ' - ', role: 'Pemisah strip' },
+                  { seg: '5', role: 'Nomor Tingkat Penuh' },
+                ],
+                mapRule: 'Di Informasi Rak Peta Gudang, tampil sebagai kontainer memanjang yang menyelimuti seluruh tingkat terkait.',
+                validExamples: ['A.1 - 5', 'B.2 - 1', 'D.3 - 4'],
+                invalidExamples: ['A.1 (belum ada tingkat)', 'A1 - 5'],
+              },
+              {
+                id: 'area-romawi',
+                title: 'Area / Romawi Tanpa Nomor Rak',
+                syntax: 'AREA - TINGKAT.BOX',
+                badge: 'Romawi / Area',
+                count: builtinFormatStats.areaBox,
+                summary: 'Untuk rak dengan kode area tunggal (misalnya Romawi VIII, IX, VI) yang langsung diikuti tingkat (huruf/angka) dan kotak.',
+                tokens: [
+                  { seg: 'VIII', role: 'Kode Area (Romawi / Huruf)' },
+                  { seg: ' - ', role: 'Pemisah strip' },
+                  { seg: 'B', role: 'Tingkat (A–Z atau Angka)' },
+                  { seg: '.', role: 'Pemisah titik' },
+                  { seg: '1', role: 'Nomor Box / Kotak' },
+                ],
+                mapRule: 'Membentuk area langsung bernama kode tersebut (mis. "VIII", "IX") dengan tingkat huruf/angka berurutan.',
+                validExamples: ['VIII - B.1', 'IX - 2.2', 'VI - D.4'],
+                invalidExamples: ['RAK VIII - C.2', 'VIII - B (kurang nomor box)', 'VIII B.1'],
+              },
+              {
+                id: 'stacked-pos',
+                title: 'Kotak Bertumpuk Atas / Bawah',
+                syntax: '<FORMAT STANDAR> Atas | Bawah',
+                badge: 'Posisi Tumpuk',
+                count: builtinFormatStats.stackedPos,
+                summary: 'Akhiran opsional untuk membedakan 2 kotak yang ditumpuk dalam 1 sel tingkat yang sama.',
+                tokens: [
+                  { seg: 'E.1 - 3.1', role: 'Format Rak/Area Standar' },
+                  { seg: ' ', role: 'Spasi pemisah' },
+                  { seg: 'Atas / Bawah', role: 'Label posisi tumpuk' },
+                ],
+                mapRule: 'Di Peta Gudang ditampilkan dalam 1 kotak sel dengan pembagian baris/indikator Atas dan Bawah.',
+                validExamples: ['E.1 - 3.1 Bawah', 'E.1 - 3.1 Atas', 'IV - D.1 Bawah'],
+                invalidExamples: ['E.1-3.1-Bawah'],
+              },
+            ];
+
             return (
               <section className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                {/* Clean Header + Top-right Info button */}
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
                       Pemeriksaan Format Kode &amp; Lokasi Sparepart
                     </h2>
                     <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      Tinjau data dengan format kode atau penulisan lokasi rak yang belum standar. Item yang sudah disesuaikan tidak lagi muncul kecuali dikembalikan ke format semula.
+                      Tinjau kode &amp; lokasi yang belum standar, sesuaikan cepat per grup, atau lihat detail format terdaftar.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -3472,7 +3961,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      Cek Ulang Format
+                      <span>Cek Ulang Format</span>
                     </button>
                     {formatSubTab === 'location' && fixableLocations.length > 0 && onBatchApplySuggestedLocations && (
                       <button
@@ -3494,11 +3983,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           : `Terapkan Semua Saran Pasti (${fixableLocations.length.toLocaleString('id-ID')})`}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => setShowFormatInfo(true)}
+                      title="Panduan Standar Format Kode & Lokasi Rak"
+                      aria-label="Informasi standar format kode dan lokasi"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      <Info className="h-4 w-4" />
+                    </button>
                   </div>
                 </div>
 
-                {/* Sub-tabs: Kode vs Lokasi vs Insights */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 dark:border-slate-800">
+                {/* Sub-tabs + Search row */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5 dark:border-slate-800">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
@@ -3543,6 +4041,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                     <button
                       type="button"
+                      onClick={() => setFormatSubTab('registered')}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 sm:px-3 text-xs font-medium transition-colors cursor-pointer ${
+                        formatSubTab === 'registered'
+                          ? 'border-blue-600 bg-blue-600 text-white'
+                          : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <BookmarkCheck className="h-3.5 w-3.5" />
+                      <span>Format Terdaftar</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                          formatSubTab === 'registered'
+                            ? 'bg-white/20 text-white'
+                            : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {4 + customLocationRules.length}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setFormatSubTab('insights')}
                       className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 sm:px-3 text-xs font-medium transition-colors cursor-pointer ${
                         formatSubTab === 'insights'
@@ -3555,355 +4074,143 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                   </div>
 
-                  <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-                    {formatSubTab === 'location' && (
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
-                        <input
-                          type="checkbox"
-                          checked={includeEmptyLocations}
-                          onChange={(e) => setIncludeEmptyLocations(e.target.checked)}
-                        />
-                        <span>Sertakan lokasi kosong ({emptyLocationCount.toLocaleString('id-ID')})</span>
-                      </label>
-                    )}
-                    <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[200px] sm:flex-1">
-                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                      <input
-                        type="text"
-                        value={formatSearch}
-                        onChange={(e) => setFormatSearch(e.target.value)}
-                        placeholder="Cari kode, nama barang, lokasi, alasan..."
-                        className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-7 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                      />
-                      {formatSearch && (
-                        <button
-                          type="button"
-                          onClick={() => setFormatSearch('')}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                          aria-label="Hapus pencarian format"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
+                  {(formatSubTab === 'code' || formatSubTab === 'location') && (
+                    <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                      {formatSubTab === 'location' && (
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={includeEmptyLocations}
+                            onChange={(e) => setIncludeEmptyLocations(e.target.checked)}
+                          />
+                          <span>Sertakan lokasi kosong ({emptyLocationCount.toLocaleString('id-ID')})</span>
+                        </label>
                       )}
+                      <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[200px] sm:flex-1">
+                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          value={formatSearch}
+                          onChange={(e) => setFormatSearch(e.target.value)}
+                          placeholder="Cari kode, nama barang, lokasi, alasan..."
+                          className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-7 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        />
+                        {formatSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setFormatSearch('')}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                            aria-label="Hapus pencarian format"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
 
-                {/* Format guidelines explanation banner */}
-                {formatSubTab !== 'insights' && (
-                  <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
-                    {formatSubTab === 'code' ? (
-                      <span>
-                        <strong>Standar Kode:</strong> Pola numerik <code className="font-mono">100 -100101</code> (3 digit - 6 digit) atau subkode huruf <code className="font-mono">E-401.001</code>. Kode tidak sesuai format dikeluarkan dari tabel utama agar tidak mengganggu pengelompokan dan dapat disesuaikan manual.
-                      </span>
-                    ) : (
-                      <span>
-                        <strong>Standar Lokasi Rak:</strong> Gunakan <code className="font-mono">KELOMPOK.RAK - TINGKAT.BOX</code> (cth: <code className="font-mono">A.1 - 3.4</code> = Kelompok A, Rak 1, Tingkat 3, Box 4), <code className="font-mono">A.1 - 5</code> (tingkat penuh tanpa box), <code className="font-mono">E.1 - 3.1 Bawah</code> (2 kotak ditumpuk dalam 1 tingkat), format Romawi <code className="font-mono">VIII - B.1</code>, atau{' '}
-                        <strong>daftarkan format lokasi kustom</strong> (mis. <code className="font-mono">Almari Coklat</code>, <code className="font-mono">Almari Kaca</code>, <code className="font-mono">AL</code>).
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {/* Custom Location Format Registration + Smart Grouping Controls (only on Lokasi Rak sub-tab) */}
+                {/* Compact Registered-Formats Bar + Inline Form (when opened from Lokasi Rak) + Smart Grouping Filters */}
                 {formatSubTab === 'location' && (
-                  <div className="space-y-3">
-                    {/* Registered Custom Location Rules Box */}
-                    <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/70">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                            Format Lokasi Kustom Terdaftar ({customLocationRules.length})
-                          </h3>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Lokasi yang cocok dengan aturan aktif otomatis dianggap valid &amp; terpetakan ke Kode Rak yang dipilih.
-                          </p>
-                        </div>
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px] dark:border-slate-800 dark:bg-slate-950/60">
+                      <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-300">
+                        <span className="font-semibold text-slate-800 dark:text-slate-100">
+                          Format Lokasi Terdaftar:
+                        </span>
+                        <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] border border-slate-200 dark:border-slate-700 dark:bg-slate-900">
+                          4 Bawaan
+                        </span>
+                        <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] border border-slate-200 dark:border-slate-700 dark:bg-slate-900">
+                          {customLocationRules.length} Kustom ({customLocationRules.filter((r) => r.enabled).length} aktif)
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setFormatSubTab('registered')}
+                          className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          Lihat Detail &amp; Kelola →
+                        </button>
                         <button
                           type="button"
                           onClick={openNewRuleForm}
-                          className="inline-flex h-7 items-center gap-1 rounded-md border border-blue-600 bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 cursor-pointer"
+                          className="inline-flex h-7 items-center gap-1 rounded bg-blue-600 px-2.5 text-[11px] font-semibold text-white hover:bg-blue-700 cursor-pointer"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           Daftarkan Format Baru
                         </button>
                       </div>
-
-                      {customLocationRules.length > 0 && (
-                        <div className="mt-2.5 grid grid-cols-1 gap-1.5 md:grid-cols-2">
-                          {customLocationRules.map((rule) => {
-                            const hitCount = ruleMatchCounts.get(rule.id) || 0;
-                            return (
-                              <div
-                                key={rule.id}
-                                className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-[11px] ${
-                                  rule.enabled
-                                    ? 'border-emerald-200 bg-white dark:border-emerald-900/60 dark:bg-slate-900'
-                                    : 'border-slate-200 bg-slate-100/80 opacity-65 dark:border-slate-800 dark:bg-slate-900/50'
-                                }`}
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                      {rule.name}
-                                    </span>
-                                    <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300">
-                                      Peta: {rule.rackArea}
-                                    </span>
-                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                                      {hitCount.toLocaleString('id-ID')} item
-                                    </span>
-                                  </div>
-                                  <div className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400">
-                                    {rule.matchType === 'prefix' ? 'Diawali: ' : 'Mengandung: '}
-                                    <span className="font-mono text-slate-700 dark:text-slate-300">
-                                      {rule.patterns.join(', ')}
-                                    </span>
-                                  </div>
-                                </div>
-                                <div className="flex shrink-0 items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleToggleCustomRule(rule.id)}
-                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
-                                      rule.enabled
-                                        ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                                        : 'border-slate-300 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                                    }`}
-                                    title={rule.enabled ? 'Nonaktifkan aturan ini' : 'Aktifkan aturan ini'}
-                                  >
-                                    {rule.enabled ? 'Aktif' : 'Nonaktif'}
-                                  </button>
-                                  <IconBtn
-                                    size="sm"
-                                    tooltip="Edit format lokasi"
-                                    onClick={() => openEditRuleForm(rule)}
-                                  >
-                                    <Pencil className="h-3 w-3" />
-                                  </IconBtn>
-                                  <IconBtn
-                                    size="sm"
-                                    tone="danger"
-                                    tooltip="Hapus format lokasi"
-                                    onClick={() => handleDeleteCustomRule(rule.id)}
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                  </IconBtn>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {/* Inline Custom Location Rule Form */}
-                      {ruleFormOpen && (
-                        <form
-                          onSubmit={handleSaveCustomRule}
-                          className="mt-3 rounded-md border border-blue-200 bg-white p-3 text-xs dark:border-blue-900 dark:bg-slate-900"
-                        >
-                          <div className="mb-2 flex items-center justify-between gap-2">
-                            <span className="font-semibold text-slate-900 dark:text-slate-100">
-                              {editingRuleId ? 'Edit Format Lokasi Kustom' : 'Daftarkan Format Lokasi Baru'}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRuleFormOpen(false);
-                                setEditingRuleId(null);
-                                setRuleError('');
-                              }}
-                              className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                              aria-label="Tutup form format lokasi"
-                            >
-                              <X className="h-4 w-4" />
-                            </button>
-                          </div>
-
-                          {ruleError && (
-                            <div className="mb-2 rounded border border-red-300 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
-                              {ruleError}
-                            </div>
-                          )}
-
-                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                            <label className="block sm:col-span-4">
-                              <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                                Nama Format / Kelompok
-                              </span>
-                              <input
-                                type="text"
-                                value={ruleDraft.name}
-                                onChange={(e) => setRuleDraft((prev) => ({ ...prev, name: e.target.value }))}
-                                placeholder="cth: Almari Coklat"
-                                className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                              />
-                            </label>
-                            <label className="block sm:col-span-3">
-                              <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                                Jenis Pencocokan
-                              </span>
-                              <select
-                                value={ruleDraft.matchType}
-                                onChange={(e) =>
-                                  setRuleDraft((prev) => ({
-                                    ...prev,
-                                    matchType: e.target.value as 'contains' | 'prefix',
-                                  }))
-                                }
-                                className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                              >
-                                <option value="contains">Mengandung Teks (Frasa)</option>
-                                <option value="prefix">Diawali Kode / Awalan</option>
-                              </select>
-                            </label>
-                            <label className="block sm:col-span-5">
-                              <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                                Pola Teks (pisahkan koma jika lebih dari 1)
-                              </span>
-                              <input
-                                type="text"
-                                value={ruleDraft.patternsText}
-                                onChange={(e) =>
-                                  setRuleDraft((prev) => ({ ...prev, patternsText: e.target.value }))
-                                }
-                                placeholder={
-                                  ruleDraft.matchType === 'prefix' ? 'cth: AL' : 'cth: almari coklat, lemari coklat'
-                                }
-                                className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                              />
-                            </label>
-
-                            <label className="block sm:col-span-4">
-                              <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                                Kode Rak/Area di Peta
-                              </span>
-                              <input
-                                type="text"
-                                value={ruleDraft.rackArea}
-                                onChange={(e) =>
-                                  setRuleDraft((prev) => ({
-                                    ...prev,
-                                    rackArea: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''),
-                                  }))
-                                }
-                                placeholder="cth: ALMARICOKLAT"
-                                className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                              />
-                            </label>
-                            <label className="block sm:col-span-4">
-                              <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                                Urutan Angka (jika ada 2 angka)
-                              </span>
-                              <select
-                                value={ruleDraft.parseOrder}
-                                onChange={(e) =>
-                                  setRuleDraft((prev) => ({
-                                    ...prev,
-                                    parseOrder: e.target.value as 'auto' | 'tier-box' | 'box-tier',
-                                  }))
-                                }
-                                className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                              >
-                                <option value="auto">Otomatis (Tingkat.Kotak / Tanda Strip)</option>
-                                <option value="tier-box">Tingkat lalu Kotak (cth: C.3 = T.3 K.3)</option>
-                                <option value="box-tier">Kotak lalu Tingkat (cth: 1 - 5 = K.1 T.5)</option>
-                              </select>
-                            </label>
-                            <div className="grid grid-cols-2 gap-2 sm:col-span-4">
-                              <label className="block">
-                                <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                                  Kotak Default (opt)
-                                </span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  value={ruleDraft.defaultBox}
-                                  onChange={(e) =>
-                                    setRuleDraft((prev) => ({ ...prev, defaultBox: e.target.value }))
-                                  }
-                                  placeholder="cth: 1"
-                                  className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                                />
-                              </label>
-                              <label className="block">
-                                <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                                  Tingkat Default (opt)
-                                </span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  value={ruleDraft.defaultTier}
-                                  onChange={(e) =>
-                                    setRuleDraft((prev) => ({ ...prev, defaultTier: e.target.value }))
-                                  }
-                                  placeholder="cth: 1"
-                                  className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                                />
-                              </label>
-                            </div>
-                          </div>
-
-                          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 dark:border-slate-800">
-                            <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                              Pratinjau kecocokan di stok:{' '}
-                              <strong className="font-mono text-blue-700 dark:text-blue-400">
-                                {ruleDraftPreviewCount.toLocaleString('id-ID')} item
-                              </strong>
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRuleFormOpen(false);
-                                  setEditingRuleId(null);
-                                  setRuleError('');
-                                }}
-                                className="h-7 rounded border border-slate-300 px-3 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
-                              >
-                                Batal
-                              </button>
-                              <button
-                                type="submit"
-                                className="h-7 rounded bg-blue-600 px-3 text-[11px] font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                              >
-                                {editingRuleId ? 'Simpan Perubahan' : 'Daftarkan Format'}
-                              </button>
-                            </div>
-                          </div>
-                        </form>
-                      )}
                     </div>
 
-                    {/* Smart Grouping vs Flat List toggle bar + 1-click whitespace fix */}
+                    {customRuleFormNode}
+
+                    {/* Toolbar: Smart Grouping vs Semua Item + Group Kind Filter + Batch Spasi/Titik */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="inline-flex rounded-md border border-slate-300 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-950">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setLocationViewMode('grouped');
-                            setSelectedGroupId(null);
-                          }}
-                          className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-[11px] font-medium cursor-pointer ${
-                            locationViewMode === 'grouped'
-                              ? 'bg-blue-600 text-white'
-                              : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
-                          }`}
-                        >
-                          <Layers className="h-3.5 w-3.5" />
-                          <span>Smart Grouping ({filteredSmartGroups.length})</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLocationViewMode('list')}
-                          className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-[11px] font-medium cursor-pointer ${
-                            locationViewMode === 'list'
-                              ? 'bg-blue-600 text-white'
-                              : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
-                          }`}
-                        >
-                          <span>Semua Item ({filteredFormatLocations.length.toLocaleString('id-ID')})</span>
-                        </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex rounded-md border border-slate-300 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-950">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLocationViewMode('grouped');
+                              setSelectedGroupId(null);
+                            }}
+                            className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-[11px] font-medium cursor-pointer ${
+                              locationViewMode === 'grouped'
+                                ? 'bg-blue-600 text-white'
+                                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                            }`}
+                          >
+                            <Layers className="h-3.5 w-3.5" />
+                            <span>Smart Grouping ({filteredSmartGroups.length})</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLocationViewMode('list')}
+                            className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-[11px] font-medium cursor-pointer ${
+                              locationViewMode === 'list'
+                                ? 'bg-blue-600 text-white'
+                                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                            }`}
+                          >
+                            <span>Semua Item ({filteredFormatLocations.length.toLocaleString('id-ID')})</span>
+                          </button>
+                        </div>
+
+                        {/* Group Category Filter */}
+                        {locationKindOptions.length > 0 && (
+                          <div className="flex items-center gap-1">
+                            <select
+                              value={locationKindFilter}
+                              onChange={(e) => {
+                                setLocationKindFilter(e.target.value);
+                                setSelectedGroupId(null);
+                              }}
+                              aria-label="Filter jenis pengelompokan lokasi"
+                              className="h-8 max-w-full rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                            >
+                              <option value="all">
+                                Semua Pengelompokan ({smartLocationGroups.length} grup)
+                              </option>
+                              {locationKindOptions.map((opt) => (
+                                <option key={opt.kindLabel} value={opt.kindLabel}>
+                                  {opt.kindLabel} ({opt.groupCount} grup · {opt.partCount.toLocaleString('id-ID')} item)
+                                </option>
+                              ))}
+                            </select>
+                            {locationKindFilter !== 'all' && (
+                              <button
+                                type="button"
+                                onClick={() => setLocationKindFilter('all')}
+                                title="Reset filter pengelompokan"
+                                className="inline-flex h-8 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-500 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -3923,7 +4230,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               }
                             }}
                             title="Sesuaikan otomatis semua lokasi yang hanya berbeda spasi atau tanda titik (tanpa membuat format kustom baru). Perubahan dicatat & dapat dikembalikan."
-                            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-teal-600 bg-teal-600 px-2.5 text-[11px] font-semibold text-white hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-teal-600 bg-teal-600 px-2.5 text-[11px] font-semibold text-white hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
                           >
                             <Sparkles className="h-3.5 w-3.5" />
                             {fixingSpaceKey === '__all__'
@@ -3935,7 +4242,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {selectedGroup && locationViewMode === 'list' && (
                           <div className="flex items-center gap-2 rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] text-blue-800 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-200">
                             <span>
-                              Menampilkan grup: <strong>{selectedGroup.label}</strong>
+                              Grup: <strong>{selectedGroup.label}</strong>
                             </span>
                             <button
                               type="button"
@@ -3959,7 +4266,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <strong className="font-mono">
                               {(locationSpaceUndoHistory.length + partOverrides.length).toLocaleString('id-ID')}
                             </strong>{' '}
-                            catatan penyesuaian ({locationSpaceUndoHistory.length} batch spasi/titik, {partOverrides.length} manual).
+                            catatan penyesuaian ({locationSpaceUndoHistory.length} batch cepat, {partOverrides.length} manual).
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -3986,8 +4293,288 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 )}
 
-                {/* Table / Smart Grouping / Read-only Insights content */}
-                {formatSubTab === 'insights' ? (() => {
+                {/* Table / Registered Formats / Smart Grouping / Read-only Insights content */}
+                {formatSubTab === 'registered' ? (
+                  <div className="space-y-4">
+                    {/* Built-in Standard Location Formats */}
+                    <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            Format Lokasi Standar Bawaan ({builtinFormatSpecs.length} pola)
+                          </h3>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Klik <strong>Detail Penyusunan</strong> pada tiap format untuk melihat struktur segmen, aturan Peta Gudang, dan contoh penulisan.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        {builtinFormatSpecs.map((spec) => {
+                          const isExp = expandedBuiltinFormatId === spec.id;
+                          return (
+                            <div
+                              key={spec.id}
+                              className="rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-semibold text-xs text-slate-900 dark:text-slate-100">
+                                      {spec.title}
+                                    </span>
+                                    <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                                      {spec.badge}
+                                    </span>
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                      {spec.count.toLocaleString('id-ID')} item cocok
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                    {spec.syntax}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedBuiltinFormatId((cur) => (cur === spec.id ? null : spec.id))
+                                  }
+                                  className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                                >
+                                  <span>Detail Penyusunan</span>
+                                  {isExp ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                                </button>
+                              </div>
+
+                              {isExp && (
+                                <div className="space-y-2.5 border-t border-slate-200 bg-slate-50/70 px-3 py-3 text-[11px] dark:border-slate-800 dark:bg-slate-950/50">
+                                  <p className="text-slate-600 dark:text-slate-300">{spec.summary}</p>
+                                  <div>
+                                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                                      Susunan Segmen Pola
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {spec.tokens.map((tk, idx) => (
+                                        <div
+                                          key={`${spec.id}-tok-${idx}`}
+                                          className="flex flex-col rounded border border-slate-200 bg-white px-2 py-1 dark:border-slate-700 dark:bg-slate-900"
+                                        >
+                                          <code className="font-mono text-xs font-bold text-blue-700 dark:text-blue-300">
+                                            {tk.seg === ' ' ? '␣ (spasi)' : tk.seg}
+                                          </code>
+                                          <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                            {tk.role}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                  <div className="rounded border border-indigo-200 bg-indigo-50/60 px-2.5 py-1.5 text-indigo-900 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200">
+                                    <strong>Pemetaan Peta Gudang:</strong> {spec.mapRule}
+                                  </div>
+                                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    <div className="rounded border border-emerald-200 bg-emerald-50/50 p-2 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+                                      <div className="mb-1 font-semibold text-emerald-800 dark:text-emerald-300">
+                                        Contoh Valid
+                                      </div>
+                                      <div className="flex flex-wrap gap-1 font-mono text-[10px]">
+                                        {spec.validExamples.map((ex) => (
+                                          <span
+                                            key={ex}
+                                            className="rounded bg-white px-1.5 py-0.5 text-emerald-700 border border-emerald-200 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300"
+                                          >
+                                            {ex}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
+                                    <div className="rounded border border-amber-200 bg-amber-50/50 p-2 dark:border-amber-900/60 dark:bg-amber-950/30">
+                                      <div className="mb-1 font-semibold text-amber-800 dark:text-amber-300">
+                                        Perlu Penyesuaian
+                                      </div>
+                                      <div className="flex flex-wrap gap-1 font-mono text-[10px]">
+                                        {spec.invalidExamples.map((ex) => (
+                                          <span
+                                            key={ex}
+                                            className="rounded bg-white px-1.5 py-0.5 text-amber-700 border border-amber-200 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-300"
+                                          >
+                                            {ex}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Custom Location Rules Section */}
+                    <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            Format Lokasi Kustom Terdaftar ({customLocationRules.length})
+                          </h3>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Format kustom aktif otomatis dianggap valid &amp; dipetakan ke Kode Rak/Area Peta sesuai detail penyusunannya.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={openNewRuleForm}
+                          className="inline-flex h-8 items-center gap-1 rounded-md bg-blue-600 px-3 text-[11px] font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Daftarkan Format Baru
+                        </button>
+                      </div>
+
+                      {ruleFormOpen && <div className="mb-3">{customRuleFormNode}</div>}
+
+                      {customLocationRules.length === 0 ? (
+                        <div className="rounded-md border border-dashed border-slate-300 bg-white px-4 py-6 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
+                          Belum ada format lokasi kustom terdaftar. Tambahkan lewat tombol{' '}
+                          <strong>Daftarkan Format Baru</strong> atau dari menu <strong>Lokasi Rak → Smart Grouping</strong>.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {customLocationRules.map((rule) => {
+                            const hitCount = ruleMatchCounts.get(rule.id) || 0;
+                            const isExp = !!expandedCustomRuleIds[rule.id];
+                            const orderLabel =
+                              rule.parseOrder === 'tier-box'
+                                ? 'Tingkat lalu Kotak (cth: C.3 → Tingkat C, Kotak 3)'
+                                : rule.parseOrder === 'box-tier'
+                                  ? 'Kotak lalu Tingkat (cth: 1 - 5 → Kotak 1, Tingkat 5)'
+                                  : 'Otomatis (Tingkat.Kotak atau tanda strip)';
+                            const firstPattern = rule.patterns[0] || rule.name;
+                            const sampleLoc =
+                              rule.matchType === 'prefix'
+                                ? `${firstPattern} - 1.2`
+                                : `${firstPattern} 1.2`;
+                            return (
+                              <div
+                                key={rule.id}
+                                className={`rounded-md border transition-colors ${
+                                  rule.enabled
+                                    ? 'border-emerald-200 bg-white dark:border-emerald-900/60 dark:bg-slate-900'
+                                    : 'border-slate-200 bg-slate-100/80 opacity-75 dark:border-slate-800 dark:bg-slate-900/50'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-[11px]">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-semibold text-xs text-slate-900 dark:text-slate-100">
+                                        {rule.name}
+                                      </span>
+                                      <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300">
+                                        Peta: {rule.rackArea}
+                                      </span>
+                                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                        {hitCount.toLocaleString('id-ID')} item cocok
+                                      </span>
+                                    </div>
+                                    <div className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400">
+                                      {rule.matchType === 'prefix' ? 'Diawali: ' : 'Mengandung: '}
+                                      <span className="font-mono text-slate-700 dark:text-slate-300">
+                                        {rule.patterns.join(', ')}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedCustomRuleIds((prev) => ({
+                                          ...prev,
+                                          [rule.id]: !prev[rule.id],
+                                        }))
+                                      }
+                                      className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                                    >
+                                      <span>Detail Penyusunan</span>
+                                      {isExp ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleCustomRule(rule.id)}
+                                      className={`h-7 rounded border px-2 text-[10px] font-semibold cursor-pointer ${
+                                        rule.enabled
+                                          ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                          : 'border-slate-300 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      {rule.enabled ? 'Aktif' : 'Nonaktif'}
+                                    </button>
+                                    <IconBtn
+                                      size="sm"
+                                      tooltip="Edit format lokasi"
+                                      onClick={() => openEditRuleForm(rule)}
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                    </IconBtn>
+                                    <IconBtn
+                                      size="sm"
+                                      tone="danger"
+                                      tooltip="Hapus format lokasi"
+                                      onClick={() => handleDeleteCustomRule(rule.id)}
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </IconBtn>
+                                  </div>
+                                </div>
+
+                                {isExp && (
+                                  <div className="grid grid-cols-1 gap-2 border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[11px] sm:grid-cols-2 dark:border-slate-800 dark:bg-slate-950/50">
+                                    <div>
+                                      <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                        Aturan Pencocokan
+                                      </span>
+                                      <div className="mt-0.5 text-slate-800 dark:text-slate-200">
+                                        {rule.matchType === 'prefix' ? 'Diawali awalan/kode:' : 'Mengandung kata/frasa:'}{' '}
+                                        <span className="font-mono font-semibold">{rule.patterns.join(' | ')}</span>
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                        Target Area di Peta Gudang
+                                      </span>
+                                      <div className="mt-0.5 font-mono font-semibold text-indigo-700 dark:text-indigo-300">
+                                        {rule.rackArea}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                        Urutan Baca Angka Tingkat &amp; Kotak
+                                      </span>
+                                      <div className="mt-0.5 text-slate-800 dark:text-slate-200">{orderLabel}</div>
+                                    </div>
+                                    <div>
+                                      <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                        Koordinat Default &amp; Contoh
+                                      </span>
+                                      <div className="mt-0.5 text-slate-800 dark:text-slate-200">
+                                        Tingkat: <strong className="font-mono">{rule.defaultTier ?? '-'}</strong> · Kotak:{' '}
+                                        <strong className="font-mono">{rule.defaultBox ?? '-'}</strong> · Cth:{' '}
+                                        <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] border border-slate-200 dark:border-slate-700 dark:bg-slate-900">
+                                          {sampleLoc}
+                                        </code>
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : formatSubTab === 'insights' ? (() => {
                   const catCounts = new Map<string, { label: string; color: string; count: number; samples: string[] }>();
                   const brandCounts = new Map<string, number>();
                   const matCounts = new Map<string, number>();
@@ -4223,7 +4810,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800/80">
                               {(() => {
                                 const groupSpaceFixes = groupSpaceFixesMap.get(group.id) || [];
-                                if (groupSpaceFixes.length === 0 || !onBatchNormalizeLocationSpaces) return null;
+                                const groupTypoFixes = groupTypoFixesMap.get(group.id) || [];
+                                if (!onBatchNormalizeLocationSpaces) return null;
+
+                                const hasNonSpaceTypo =
+                                  group.kindLabel === 'Typo Format Standar' &&
+                                  groupTypoFixes.length > groupSpaceFixes.length;
+
+                                if (hasNonSpaceTypo) {
+                                  return (
+                                    <button
+                                      type="button"
+                                      disabled={fixingSpaceKey !== null}
+                                      onClick={async () => {
+                                        setFixingSpaceKey(group.id);
+                                        try {
+                                          await onBatchNormalizeLocationSpaces(
+                                            groupTypoFixes,
+                                            `Typo format standar: ${group.label}`,
+                                          );
+                                        } finally {
+                                          setFixingSpaceKey(null);
+                                        }
+                                      }}
+                                      title="Terapkan langsung saran format standar untuk grup ini (hapus awalan kata berlebih/spasi/titik, tercatat & dapat di-undo)"
+                                      className="inline-flex h-7 items-center gap-1 rounded border border-emerald-600 bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                                    >
+                                      <CheckCircle2 className="h-3 w-3" />
+                                      {fixingSpaceKey === group.id
+                                        ? 'Menyesuaikan...'
+                                        : `Sesuaikan Cepat (${groupTypoFixes.length})`}
+                                    </button>
+                                  );
+                                }
+
+                                if (groupSpaceFixes.length === 0) return null;
                                 return (
                                   <button
                                     type="button"
@@ -4531,6 +5152,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 })
               : [];
 
+            type ChangeLogEntry =
+              | { kind: 'batch'; sortTs: string; batch: LocationSpaceUndoBatch }
+              | { kind: 'override'; sortTs: string; ov: PartOverride };
+
+            const changeEntries: ChangeLogEntry[] = [
+              ...filteredBatches.map(
+                (batch): ChangeLogEntry => ({
+                  kind: 'batch',
+                  sortTs: batch.timestamp || '',
+                  batch,
+                }),
+              ),
+              ...filteredOverrides.map(
+                (ov): ChangeLogEntry => ({
+                  kind: 'override',
+                  sortTs: ov.updatedAt || '',
+                  ov,
+                }),
+              ),
+            ].sort((a, b) => b.sortTs.localeCompare(a.sortTs));
+
+            const chgTotal = changeEntries.length;
+            const chgSizeOpts = buildPageSizeOptions(chgTotal);
+            const effChgSize = changesPageSize >= chgTotal && chgTotal > 0 ? chgTotal : changesPageSize;
+            const chgTotalPages = Math.max(1, Math.ceil(chgTotal / Math.max(1, effChgSize)));
+            const safeChgPage = Math.min(Math.max(1, changesPage), chgTotalPages);
+            const chgStartIdx = (safeChgPage - 1) * effChgSize;
+            const visibleChangeEntries = changeEntries.slice(chgStartIdx, chgStartIdx + effChgSize);
+
             return (
               <div className="space-y-4">
                 <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
@@ -4540,7 +5190,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         Catatan Penyesuaian Format &amp; Data
                       </h2>
                       <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                        Semua penyesuaian spasi/titik maupun perubahan kode &amp; lokasi manual dicatat di sini. Jika suatu item dikembalikan ke format semula, rekomendasinya otomatis muncul kembali di menu Format Kode &amp; Lokasi.
+                        Semua penyesuaian cepat per grup maupun perubahan kode &amp; lokasi manual dicatat di sini. Jika dikembalikan ke format semula, rekomendasinya otomatis muncul kembali di Format Kode &amp; Lokasi.
                       </p>
                     </div>
                     <button
@@ -4578,7 +5228,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="flex flex-wrap items-center gap-1">
                       {([
                         ['all', `Semua (${locationSpaceUndoHistory.length + partOverrides.length})`],
-                        ['space_dot', `Spasi & Titik (${locationSpaceUndoHistory.length})`],
+                        ['space_dot', `Batch Cepat (${locationSpaceUndoHistory.length})`],
                         ['manual', `Manual Kode/Lokasi (${partOverrides.length})`],
                       ] as const).map(([key, label]) => (
                         <button
@@ -4598,213 +5248,284 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </section>
 
-                {filteredBatches.length === 0 && filteredOverrides.length === 0 ? (
+                {chgTotal === 0 ? (
                   <section className="rounded-lg border border-slate-200 bg-white p-8 text-center text-xs italic text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
                     Belum ada catatan penyesuaian untuk filter saat ini.
                   </section>
                 ) : (
-                  <>
-                    {/* Section 1: Batch Space & Dot Normalizations */}
-                    {filteredBatches.length > 0 && (
-                      <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
-                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                            Normalisasi Spasi &amp; Titik Lokasi ({filteredBatches.length} batch)
-                          </h3>
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Dapat dikembalikan per batch atau per item
-                          </span>
-                        </div>
-                        <div className="space-y-2.5">
-                          {filteredBatches.map((batch) => {
-                            const isExp = !!expandedBatchIds[batch.id];
-                            const visibleItems = isExp ? batch.items : batch.items.slice(0, 6);
-                            return (
-                              <div
-                                key={batch.id}
-                                className="rounded-md border border-teal-200 bg-teal-50/40 p-3 dark:border-teal-900/60 dark:bg-teal-950/20"
-                              >
-                                <div className="flex flex-wrap items-start justify-between gap-2">
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-2">
+                  <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>
+                        Menampilkan <strong className="font-mono text-slate-800 dark:text-slate-200">{chgTotal.toLocaleString('id-ID')}</strong> catatan (terbaru lebih dulu)
+                      </span>
+                      <span>Dapat dikembalikan per batch atau per item</span>
+                    </div>
+
+                    {/* Inner scrollable paginated list (scroll resets only inside this container) */}
+                    <div
+                      ref={changesScrollRef}
+                      className="max-h-[540px] space-y-2.5 overflow-y-auto overflow-x-hidden pr-0.5"
+                    >
+                      {visibleChangeEntries.map((entry) => {
+                        if (entry.kind === 'batch') {
+                          const batch = entry.batch;
+                          const isExp = !!expandedBatchIds[batch.id];
+                          const visibleItems = isExp ? batch.items : batch.items.slice(0, 6);
+                          return (
+                            <div
+                              key={`batch-${batch.id}`}
+                              className="rounded-md border border-teal-200 bg-teal-50/40 p-3 dark:border-teal-900/60 dark:bg-teal-950/20"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="rounded bg-teal-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                      Batch Cepat
+                                    </span>
+                                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                      {batch.label}
+                                    </span>
+                                    <span className="rounded bg-teal-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
+                                      {batch.items.length.toLocaleString('id-ID')} item
+                                    </span>
+                                    <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                      {formatTimestampId(batch.timestamp)}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                  {onRevertLocationSpaceBatch && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onRevertLocationSpaceBatch(batch.id)}
+                                      className="inline-flex h-7 items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900 cursor-pointer"
+                                    >
+                                      <Undo2 className="h-3 w-3" />
+                                      Kembalikan Semua
+                                    </button>
+                                  )}
+                                  {onDismissLocationSpaceUndo && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onDismissLocationSpaceUndo(batch.id)}
+                                      title="Hapus catatan batch ini tanpa mengubah data stok"
+                                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800 cursor-pointer"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="mt-2.5 space-y-1.5">
+                                {visibleItems.map((u) => (
+                                  <div
+                                    key={`${batch.id}-${u.partId}`}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] dark:border-slate-800 dark:bg-slate-900"
+                                  >
+                                    <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
                                       <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                        {batch.label}
+                                        {extractDisplayPartCode(u.kode)}
                                       </span>
-                                      <span className="rounded bg-teal-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
-                                        {batch.items.length.toLocaleString('id-ID')} item
+                                      <span className="text-amber-700 line-through dark:text-amber-400">
+                                        {u.prevLokasi}
                                       </span>
-                                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                                        {formatTimestampId(batch.timestamp)}
+                                      <span className="text-slate-400">→</span>
+                                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                        {u.nextLokasi}
                                       </span>
                                     </div>
-                                  </div>
-                                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                                    {onRevertLocationSpaceBatch && (
+                                    {onRevertLocationSpaceItem && (
                                       <button
                                         type="button"
-                                        onClick={() => onRevertLocationSpaceBatch(batch.id)}
-                                        className="inline-flex h-7 items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900 cursor-pointer"
+                                        onClick={() => onRevertLocationSpaceItem(batch.id, u.partId)}
+                                        className="inline-flex h-6 items-center gap-1 rounded border border-amber-300 bg-amber-50/80 px-2 text-[10px] font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 cursor-pointer"
                                       >
                                         <Undo2 className="h-3 w-3" />
-                                        Kembalikan Semua
-                                      </button>
-                                    )}
-                                    {onDismissLocationSpaceUndo && (
-                                      <button
-                                        type="button"
-                                        onClick={() => onDismissLocationSpaceUndo(batch.id)}
-                                        title="Hapus catatan batch ini tanpa mengubah data stok"
-                                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800 cursor-pointer"
-                                      >
-                                        <X className="h-3.5 w-3.5" />
+                                        Kembalikan
                                       </button>
                                     )}
                                   </div>
-                                </div>
-
-                                <div className="mt-2.5 space-y-1.5">
-                                  {visibleItems.map((u) => (
-                                    <div
-                                      key={`${batch.id}-${u.partId}`}
-                                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] dark:border-slate-800 dark:bg-slate-900"
-                                    >
-                                      <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
-                                        <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                          {extractDisplayPartCode(u.kode)}
-                                        </span>
-                                        <span className="text-amber-700 line-through dark:text-amber-400">
-                                          {u.prevLokasi}
-                                        </span>
-                                        <span className="text-slate-400">→</span>
-                                        <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                                          {u.nextLokasi}
-                                        </span>
-                                      </div>
-                                      {onRevertLocationSpaceItem && (
-                                        <button
-                                          type="button"
-                                          onClick={() => onRevertLocationSpaceItem(batch.id, u.partId)}
-                                          className="inline-flex h-6 items-center gap-1 rounded border border-amber-300 bg-amber-50/80 px-2 text-[10px] font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 cursor-pointer"
-                                        >
-                                          <Undo2 className="h-3 w-3" />
-                                          Kembalikan
-                                        </button>
-                                      )}
-                                    </div>
-                                  ))}
-                                </div>
-
-                                {batch.items.length > 6 && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setExpandedBatchIds((prev) => ({ ...prev, [batch.id]: !prev[batch.id] }))
-                                    }
-                                    className="mt-2 inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-blue-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-blue-300 cursor-pointer"
-                                  >
-                                    {isExp
-                                      ? 'Ringkas daftar item'
-                                      : `Tampilkan semua ${batch.items.length.toLocaleString('id-ID')} item`}
-                                  </button>
-                                )}
+                                ))}
                               </div>
-                            );
-                          })}
-                        </div>
-                      </section>
-                    )}
 
-                    {/* Section 2: Manual Part Overrides */}
-                    {filteredOverrides.length > 0 && (
-                      <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
-                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                            Penyesuaian Kode &amp; Lokasi Manual ({filteredOverrides.length})
-                          </h3>
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Otomatis diterapkan saat impor ulang file bulanan
-                          </span>
-                        </div>
-                        <div className="divide-y divide-slate-200/80 dark:divide-slate-800">
-                          {filteredOverrides.map((ov) => (
-                            <div
-                              key={ov.originalKode}
-                              className="flex flex-wrap items-start justify-between gap-2 py-2.5 text-xs"
-                            >
-                              <div className="min-w-0 flex-1 space-y-0.5">
-                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                  {ov.originalKode !== ov.adjustedKode ? (
-                                    <span className="font-mono">
-                                      <span className="text-amber-800 line-through dark:text-amber-300">
-                                        {ov.originalKode}
-                                      </span>
-                                      <span className="mx-1.5 text-slate-400">→</span>
-                                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                                        {ov.adjustedKode}
-                                      </span>
-                                    </span>
-                                  ) : (
-                                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                                      {extractDisplayPartCode(ov.originalKode)}
-                                    </span>
-                                  )}
-                                  {ov.adjustedLokasi && (
-                                    <span className="font-mono text-[11px] text-blue-700 dark:text-blue-300">
-                                      {ov.prevLokasi ? (
-                                        <>
-                                          Lokasi:{' '}
-                                          <span className="line-through opacity-70">{ov.prevLokasi}</span> →{' '}
-                                          <strong>{ov.adjustedLokasi}</strong>
-                                        </>
-                                      ) : (
-                                        `Lokasi → ${ov.adjustedLokasi}`
-                                      )}
-                                    </span>
-                                  )}
-                                </div>
-                                {(ov.adjustedNamaBarang || ov.reason || ov.updatedAt) && (
-                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                                    {ov.adjustedNamaBarang && (
-                                      <span className="text-slate-700 dark:text-slate-300">
-                                        {ov.adjustedNamaBarang}
-                                      </span>
-                                    )}
-                                    {ov.reason && <span>· {ov.reason}</span>}
-                                    {ov.updatedAt && (
-                                      <span className="font-mono text-[10px]">
-                                        · {formatTimestampId(ov.updatedAt)}
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                                {onRevertPartOverride && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onRevertPartOverride(ov.originalKode)}
-                                    title="Kembalikan kode/lokasi item ini ke kondisi sebelum disesuaikan dan hapus override"
-                                    className="inline-flex h-7 items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2 text-[11px] font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 cursor-pointer"
-                                  >
-                                    <Undo2 className="h-3 w-3" />
-                                    Kembalikan ke Asli
-                                  </button>
-                                )}
-                                <IconBtn
-                                  size="sm"
-                                  tone="danger"
-                                  tooltip="Hapus catatan override saja (data stok tetap seperti sekarang)"
-                                  onClick={() => onDeleteOverride(ov.originalKode)}
+                              {batch.items.length > 6 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedBatchIds((prev) => ({ ...prev, [batch.id]: !prev[batch.id] }))
+                                  }
+                                  className="mt-2 inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-blue-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-blue-300 cursor-pointer"
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </IconBtn>
-                              </div>
+                                  {isExp
+                                    ? 'Ringkas daftar item'
+                                    : `Tampilkan semua ${batch.items.length.toLocaleString('id-ID')} item`}
+                                </button>
+                              )}
                             </div>
+                          );
+                        }
+
+                        const ov = entry.ov;
+                        return (
+                          <div
+                            key={`ov-${ov.originalKode}`}
+                            className="flex flex-wrap items-start justify-between gap-2 rounded-md border border-slate-200 bg-slate-50/50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/50"
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 dark:bg-blue-950/70 dark:text-blue-300">
+                                  Override Manual
+                                </span>
+                                {ov.originalKode !== ov.adjustedKode ? (
+                                  <span className="font-mono">
+                                    <span className="text-amber-800 line-through dark:text-amber-300">
+                                      {ov.originalKode}
+                                    </span>
+                                    <span className="mx-1.5 text-slate-400">→</span>
+                                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                      {ov.adjustedKode}
+                                    </span>
+                                  </span>
+                                ) : (
+                                  <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                                    {extractDisplayPartCode(ov.originalKode)}
+                                  </span>
+                                )}
+                                {ov.adjustedLokasi && (
+                                  <span className="font-mono text-[11px] text-blue-700 dark:text-blue-300">
+                                    {ov.prevLokasi ? (
+                                      <>
+                                        Lokasi:{' '}
+                                        <span className="line-through opacity-70">{ov.prevLokasi}</span> →{' '}
+                                        <strong>{ov.adjustedLokasi}</strong>
+                                      </>
+                                    ) : (
+                                      `Lokasi → ${ov.adjustedLokasi}`
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                              {(ov.adjustedNamaBarang || ov.reason || ov.updatedAt) && (
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {ov.adjustedNamaBarang && (
+                                    <span className="text-slate-700 dark:text-slate-300">
+                                      {ov.adjustedNamaBarang}
+                                    </span>
+                                  )}
+                                  {ov.reason && <span>· {ov.reason}</span>}
+                                  {ov.updatedAt && (
+                                    <span className="font-mono text-[10px]">
+                                      · {formatTimestampId(ov.updatedAt)}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                              {onRevertPartOverride && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRevertPartOverride(ov.originalKode)}
+                                  title="Kembalikan kode/lokasi item ini ke kondisi sebelum disesuaikan dan hapus override"
+                                  className="inline-flex h-7 items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2 text-[11px] font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 cursor-pointer"
+                                >
+                                  <Undo2 className="h-3 w-3" />
+                                  Kembalikan ke Asli
+                                </button>
+                              )}
+                              <IconBtn
+                                size="sm"
+                                tone="danger"
+                                tooltip="Hapus catatan override saja (data stok tetap seperti sekarang)"
+                                onClick={() => onDeleteOverride(ov.originalKode)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </IconBtn>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Pagination bar matching Stock / Format / Logs */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                      <div className="flex items-center gap-2">
+                        <span>Baris:</span>
+                        <select
+                          value={effChgSize}
+                          onChange={(e) => {
+                            setChangesPageSize(Number(e.target.value));
+                            setChangesPage(1);
+                          }}
+                          aria-label="Jumlah baris catatan penyesuaian per halaman"
+                          className="h-7 rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        >
+                          {chgSizeOpts.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt === chgTotal && chgTotal > 25
+                                ? `Semua (${opt.toLocaleString('id-ID')})`
+                                : opt.toLocaleString('id-ID')}
+                            </option>
                           ))}
+                        </select>
+                        <span className="font-mono tabular-nums">
+                          {`${chgStartIdx + 1}–${Math.min(chgStartIdx + effChgSize, chgTotal)}`} /{' '}
+                          {chgTotal.toLocaleString('id-ID')}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <IconBtn
+                          size="sm"
+                          tooltip="Halaman pertama"
+                          disabled={safeChgPage <= 1}
+                          onClick={() => setChangesPage(1)}
+                        >
+                          <ChevronsLeft className="h-4 w-4" />
+                        </IconBtn>
+                        <IconBtn
+                          size="sm"
+                          tooltip="Sebelumnya"
+                          disabled={safeChgPage <= 1}
+                          onClick={() => setChangesPage(safeChgPage - 1)}
+                        >
+                          <ChevronLeft className="h-4 w-4" />
+                        </IconBtn>
+                        <div className="flex items-center gap-1 px-1 font-mono tabular-nums">
+                          <input
+                            type="number"
+                            min={1}
+                            max={chgTotalPages}
+                            value={safeChgPage}
+                            onChange={(e) => {
+                              const n = Number.parseInt(e.target.value, 10);
+                              if (Number.isFinite(n)) setChangesPage(Math.min(Math.max(1, n), chgTotalPages));
+                            }}
+                            aria-label="Nomor halaman catatan penyesuaian"
+                            className="h-7 w-14 rounded border border-slate-300 bg-white px-1.5 text-center text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                          <span>/ {chgTotalPages.toLocaleString('id-ID')}</span>
                         </div>
-                      </section>
-                    )}
-                  </>
+                        <IconBtn
+                          size="sm"
+                          tooltip="Berikutnya"
+                          disabled={safeChgPage >= chgTotalPages}
+                          onClick={() => setChangesPage(safeChgPage + 1)}
+                        >
+                          <ChevronRight className="h-4 w-4" />
+                        </IconBtn>
+                        <IconBtn
+                          size="sm"
+                          tooltip="Halaman terakhir"
+                          disabled={safeChgPage >= chgTotalPages}
+                          onClick={() => setChangesPage(chgTotalPages)}
+                        >
+                          <ChevronsRight className="h-4 w-4" />
+                        </IconBtn>
+                      </div>
+                    </div>
+                  </section>
                 )}
               </div>
             );
@@ -4950,6 +5671,170 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowColorNotice(false)}
+                className="rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer"
+              >
+                Mengerti
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Info Modal: Jumlah Arsip Dimensi per Part (#6) */}
+      {showRefsInfo && (() => {
+        const refCountsMap = new Map<string, { id: string; name: string; count: number }>();
+        for (const dt of settings.dimensionTypes) {
+          refCountsMap.set(dt.id, { id: dt.id, name: dt.name, count: 0 });
+        }
+        for (const r of savedRefs) {
+          const cur = refCountsMap.get(r.partTypeId);
+          if (cur) cur.count += 1;
+          else refCountsMap.set(r.partTypeId, { id: r.partTypeId, name: r.partTypeName || r.partTypeId, count: 1 });
+        }
+        const rows = Array.from(refCountsMap.values());
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+            <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                    <Info className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Informasi Jumlah Arsip Dimensi
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Total tersimpan: <strong className="font-mono">{savedRefs.length.toLocaleString('id-ID')}</strong> arsip
+                    </p>
+                  </div>
+                </div>
+                <IconBtn size="sm" tooltip="Tutup" onClick={() => setShowRefsInfo(false)}>
+                  <X className="h-4 w-4" />
+                </IconBtn>
+              </div>
+
+              <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+                <div>
+                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Arsip Tersimpan per Tipe Part (klik untuk memfilter)
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    {rows.map((o) => (
+                      <button
+                        key={o.id}
+                        type="button"
+                        onClick={() => {
+                          setRefTypeFilter(o.id);
+                          setShowRefsInfo(false);
+                        }}
+                        className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-left text-[11px] hover:border-blue-400 hover:bg-blue-50/70 dark:border-slate-800 dark:bg-slate-950 dark:hover:border-blue-700 dark:hover:bg-blue-950/40 cursor-pointer"
+                      >
+                        <span className="truncate font-medium text-slate-800 dark:text-slate-200">{o.name}</span>
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                            o.count > 0
+                              ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
+                              : 'bg-slate-200/80 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                          }`}
+                        >
+                          {o.count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Rincian Katalog Standar Bawaan ({ALL_STANDARD_REFS.length} referensi)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {STANDARD_CATALOG_SUMMARY.map((c) => (
+                      <span
+                        key={c.key}
+                        className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300"
+                      >
+                        {c.label}: <strong className="font-mono">{c.count}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end border-t border-slate-200 px-5 py-3 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowRefsInfo(false)}
+                  className="rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Info Modal: Standar Format Kode & Lokasi Rak (#5) */}
+      {showFormatInfo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                  <Info className="h-4 w-4" />
+                </span>
+                <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Panduan Standar Kode &amp; Lokasi Rak
+                </h3>
+              </div>
+              <IconBtn size="sm" tooltip="Tutup" onClick={() => setShowFormatInfo(false)}>
+                <X className="h-4 w-4" />
+              </IconBtn>
+            </div>
+
+            <div className="mt-3.5 space-y-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                <div className="mb-1 font-semibold text-slate-900 dark:text-slate-100">
+                  Standar Lokasi Rak
+                </div>
+                <p>
+                  Gunakan <code className="font-mono font-semibold">KELOMPOK.RAK - TINGKAT.BOX</code> (cth:{' '}
+                  <code className="font-mono">A.1 - 3.4</code> = Kelompok A, Rak 1, Tingkat 3, Box 4),{' '}
+                  <code className="font-mono">A.1 - 5</code> (tingkat penuh tanpa box),{' '}
+                  <code className="font-mono">E.1 - 3.1 Bawah</code> (2 kotak ditumpuk dalam 1 tingkat), format Romawi{' '}
+                  <code className="font-mono">VIII - B.1</code>, atau <strong>daftarkan format lokasi kustom</strong> (mis.{' '}
+                  <code className="font-mono">Almari Coklat</code>, <code className="font-mono">Almari Kaca</code>,{' '}
+                  <code className="font-mono">AL</code>).
+                </p>
+              </div>
+
+              <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                <div className="mb-1 font-semibold text-slate-900 dark:text-slate-100">
+                  Standar Kode Sparepart
+                </div>
+                <p>
+                  Pola numerik <code className="font-mono font-semibold">100 -100101</code> (3 digit - 6 digit) atau subkode huruf{' '}
+                  <code className="font-mono font-semibold">E-401.001</code>. Kode tidak sesuai format dipisahkan dari tabel utama agar tidak mengganggu pengelompokan dan dapat disesuaikan manual.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setFormatSubTab('registered');
+                  setShowFormatInfo(false);
+                }}
+                className="inline-flex h-8 items-center gap-1 rounded border border-blue-200 bg-blue-50 px-3 text-xs font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 cursor-pointer"
+              >
+                Lihat Format Terdaftar &amp; Detail
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFormatInfo(false)}
                 className="rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer"
               >
                 Mengerti

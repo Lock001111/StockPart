@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeftRight,
   BookmarkCheck,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Globe,
   Hash,
@@ -17,6 +18,7 @@ import {
   Trash2,
   X,
   Zap,
+  ArrowLeftRight,
 } from 'lucide-react';
 import {
   buildKeywordsWithPartName,
@@ -26,6 +28,11 @@ import {
   formatTimestampId,
 } from '../constants/defaults';
 import { extractDisplayPartCode, normalizeDashes } from '../lib/codeParser';
+import {
+  findArchiveAssistedStockMatches,
+  getArchiveCountByType,
+  matchArchiveRefsByParamsWithMeta,
+} from '../lib/archiveSearch';
 import {
   autoDetectStandardCode,
   convertInchMm,
@@ -43,6 +50,7 @@ import type {
   PartDimensionType,
   SavedDimensionRef,
   SearchSynonymGroup,
+  SmartMatchMode,
   SparePart,
 } from '../types';
 import { IconBtn } from './IconBtn';
@@ -64,6 +72,8 @@ export interface DimensionViewState {
   matchedTypeId: string | null;
   inputs: Record<string, string>;
   showNearby: boolean;
+  enableArchiveSmartSearch?: boolean;
+  includeNextElectricalRating?: boolean;
   inStockOnly?: boolean;
   includeHashtags?: boolean;
   includeNotes?: boolean;
@@ -83,7 +93,18 @@ interface DimensionFinderViewProps {
   onSaveRef: (ref: SavedDimensionRef) => void;
   onDeleteRef: (id: string) => void;
   onUpdateDimensionTypes: (next: PartDimensionType[]) => void;
-  onSearchInStock: (partTypeId: string, query: string, opts?: { inStockOnly?: boolean; includeHashtags?: boolean; includeNotes?: boolean; isSmart?: boolean }) => void;
+  onSearchInStock: (
+    partTypeId: string,
+    query: string,
+    opts?: {
+      inStockOnly?: boolean;
+      includeHashtags?: boolean;
+      includeNotes?: boolean;
+      isSmart?: boolean;
+      matchMode?: SmartMatchMode;
+      archiveFilter?: { label: string; partIds: string[] };
+    },
+  ) => void;
   onCheckLocation?: (part: SparePart) => void;
   onOverlayChange?: (id: string, closer: (() => void) | null) => void;
   initialScrollTop?: number;
@@ -133,6 +154,13 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   const lastEscRef = useRef<number>(0);
   const [inputs, setInputs] = useState<Record<string, string>>(persistedState?.inputs ?? {});
   const [showNearby, setShowNearby] = useState<boolean>(persistedState?.showNearby ?? false);
+  const [enableArchiveSmartSearch, setEnableArchiveSmartSearch] = useState<boolean>(
+    persistedState?.enableArchiveSmartSearch ?? true,
+  );
+  const [includeNextElectricalRating, setIncludeNextElectricalRating] = useState<boolean>(
+    persistedState?.includeNextElectricalRating ?? false,
+  );
+  const [showArchiveDirectory, setShowArchiveDirectory] = useState<boolean>(false);
   const [inStockOnly, setInStockOnly] = useState<boolean>(persistedState?.inStockOnly ?? false);
   const [includeHashtags, setIncludeHashtags] = useState<boolean>(persistedState?.includeHashtags ?? true);
   const [includeNotes, setIncludeNotes] = useState<boolean>(persistedState?.includeNotes ?? true);
@@ -147,6 +175,8 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       matchedTypeId,
       inputs,
       showNearby,
+      enableArchiveSmartSearch,
+      includeNextElectricalRating,
       inStockOnly,
       includeHashtags,
       includeNotes,
@@ -157,6 +187,8 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     matchedTypeId,
     inputs,
     showNearby,
+    enableArchiveSmartSearch,
+    includeNextElectricalRating,
     inStockOnly,
     includeHashtags,
     includeNotes,
@@ -182,6 +214,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   const [refTitle, setRefTitle] = useState('');
   const [refUrl, setRefUrl] = useState('');
   const [refNotes, setRefNotes] = useState('');
+  const [refSearchCodes, setRefSearchCodes] = useState('');
   const [refArchiveFilter, setRefArchiveFilter] = useState('');
   const [toastMsg, setToastMsg] = useState('');
   const [detectedStd, setDetectedStd] = useState<AutoDetectedStandard | null>(null);
@@ -855,22 +888,155 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     includeNotes,
   ]);
 
+  // Archive capability map & smart search (Mechanical + Electrical)
+  const archiveCountByType = useMemo(
+    () => getArchiveCountByType(dimensionTypes, savedRefs),
+    [dimensionTypes, savedRefs],
+  );
+  const activeArchiveCount = activeType ? archiveCountByType.get(activeType.id) || 0 : 0;
+
+  const archiveTypesMeta = useMemo(() => {
+    const classify = (dt: PartDimensionType): 'mechanical' | 'electrical' | 'custom' => {
+      if (dt.category === 'electrical' || dt.template === 'electrical') return 'electrical';
+      if (dt.category === 'custom' || dt.category === 'other' || (!dt.category && dt.template === 'generic')) {
+        return 'custom';
+      }
+      return 'mechanical';
+    };
+    const mechAll = dimensionTypes.filter((d) => classify(d) === 'mechanical');
+    const elecAll = dimensionTypes.filter((d) => classify(d) === 'electrical');
+    const customAll = dimensionTypes.filter((d) => classify(d) === 'custom');
+    const withArchiveCount = dimensionTypes.filter((d) => (archiveCountByType.get(d.id) || 0) > 0).length;
+    return { mechAll, elecAll, customAll, withArchiveCount, classify };
+  }, [dimensionTypes, archiveCountByType]);
+
+  const hasElectricalRatingParam = useMemo(
+    () =>
+      !!activeType &&
+      isElectricalOrGeneric &&
+      activeType.params.some((p) => p.key === 'KW' || p.key === 'AMP'),
+    [activeType, isElectricalOrGeneric],
+  );
+
+  const archiveSearchResult = useMemo(() => {
+    if (!enableArchiveSmartSearch || !areParamsComplete || !activeType || activeArchiveCount === 0) {
+      return { matchedRefs: [], matchedRefMeta: [], stockMatches: [], stockQueryCodes: [] };
+    }
+    const matchedRefMeta = matchArchiveRefsByParamsWithMeta({
+      activeType,
+      isElectricalOrGeneric,
+      filledSpecPairs,
+      computedValues: computed.values,
+      autoTargetKey,
+      savedRefs,
+      includeNextRatingUp: hasElectricalRatingParam && includeNextElectricalRating,
+    });
+    if (matchedRefMeta.length === 0) {
+      return { matchedRefs: [], matchedRefMeta: [], stockMatches: [], stockQueryCodes: [] };
+    }
+    const excludeIds = new Set(liveMatches.map((p) => p.id));
+    return findArchiveAssistedStockMatches({
+      activeType,
+      matchedRefs: matchedRefMeta.map((m) => m.ref),
+      matchedRefMeta,
+      parts,
+      machineMap,
+      excludePartIds: excludeIds,
+      inStockOnly,
+      includeHashtags,
+      includeNotes,
+      searchSynonyms,
+      limit: 250,
+    });
+  }, [
+    enableArchiveSmartSearch,
+    areParamsComplete,
+    activeType,
+    activeArchiveCount,
+    isElectricalOrGeneric,
+    filledSpecPairs,
+    computed.values,
+    autoTargetKey,
+    savedRefs,
+    hasElectricalRatingParam,
+    includeNextElectricalRating,
+    liveMatches,
+    parts,
+    machineMap,
+    inStockOnly,
+    includeHashtags,
+    includeNotes,
+    searchSynonyms,
+  ]);
+
+  const archiveStockQueryPayload = useMemo(() => {
+    const codes = archiveSearchResult.stockQueryCodes;
+    if (codes.length === 0) return null;
+    if (codes.length === 1) {
+      const c = codes[0];
+      const hasLetters = /[A-Za-z]/.test(c);
+      return {
+        query: hasLetters && c.replace(/[\s\-_/]+/g, '').length >= 6 ? c : `${searchPartLabel} ${c}`.trim(),
+        matchMode: 'and' as SmartMatchMode,
+      };
+    }
+    const allHaveLetters = codes.every((c) => /[A-Za-z]/.test(c));
+    if (allHaveLetters) {
+      return {
+        query: codes.slice(0, 8).join(' '),
+        matchMode: 'or' as SmartMatchMode,
+      };
+    }
+    return {
+      query: `${searchPartLabel} ${codes[0]}`.trim(),
+      matchMode: 'and' as SmartMatchMode,
+    };
+  }, [archiveSearchResult.stockQueryCodes, searchPartLabel]);
+
   const saveCurrentOffline = (source: 'manual' | 'online-auto') => {
     if (!activeType) return;
+    const numericVals: Record<string, number> = isElectricalOrGeneric ? {} : { ...computed.values };
+    const specVals: Record<string, string> = {};
+    for (const p of activeType.params) {
+      const raw = (inputs[p.key] || '').trim();
+      if (!raw) continue;
+      if ((p.inputType || 'number') === 'number') {
+        const parsed = Number.parseFloat(raw.replace(',', '.'));
+        if (Number.isFinite(parsed) && parsed > 0) {
+          numericVals[p.key] = parsed;
+        }
+      } else {
+        specVals[p.key] = raw;
+      }
+    }
+    const parsedSearchCodes = Array.from(
+      new Set(
+        refSearchCodes
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => s.length >= 2),
+      ),
+    );
+    const defaultTitle = isElectricalOrGeneric
+      ? `${activeType.name} ${queryTuple}`.trim()
+      : `${activeType.name} ${queryTuple.replace(/x/g, '×')} mm`;
     const ref: SavedDimensionRef = {
-      id: `ref_${activeType.id}_${queryTuple}`,
+      id: `ref_${activeType.id}_${(queryTuple || Date.now().toString()).toLowerCase().replace(/[^a-z0-9x.]+/g, '_')}`,
       partTypeId: activeType.id,
       partTypeName: activeType.name,
       queryKey: queryTuple,
       orderSnapshot: [...activeType.dimensionOrder],
-      values: { ...computed.values },
+      values: numericVals,
+      ...(Object.keys(specVals).length > 0 ? { specValues: specVals } : {}),
+      ...(parsedSearchCodes.length > 0 ? { searchCodes: parsedSearchCodes } : {}),
       source,
-      referenceTitle: refTitle.trim() || `${activeType.name} ${queryTuple.replace(/x/g, '×')} mm`,
+      referenceTitle: refTitle.trim() || defaultTitle,
       referenceUrl: refUrl.trim() || undefined,
       notes: refNotes.trim(),
       savedAt: new Date().toISOString(),
     };
     onSaveRef(ref);
+    if (parsedSearchCodes.length > 0) setRefSearchCodes('');
     flash(
       source === 'online-auto'
         ? 'Referensi online berhasil disimpan offline!'
@@ -931,7 +1097,9 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
   const handleOnlineLookup = () => {
     if (!activeType) return;
-    const defaultQ = `${activeType.name} ${queryTuple ? queryTuple.replace(/x/g, 'x') + ' mm' : ''}`.trim();
+    const defaultQ = isElectricalOrGeneric
+      ? `${activeType.name} ${queryTuple}`.trim()
+      : `${activeType.name} ${queryTuple ? queryTuple.replace(/x/g, 'x') + ' mm' : ''}`.trim();
     setOnlineQuery(defaultQ);
     onlineSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     if (isOnline && defaultQ) {
@@ -949,6 +1117,13 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     const next: Record<string, string> = {};
     if (r.values) {
       Object.entries(r.values).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+          next[k] = String(v);
+        }
+      });
+    }
+    if (r.specValues) {
+      Object.entries(r.specValues).forEach(([k, v]) => {
         if (v !== undefined && v !== null && String(v).trim() !== '') {
           next[k] = String(v);
         }
@@ -1189,48 +1364,61 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               value={activeType?.id || ''}
               onChange={(e) => handleSelectRegisteredType(e.target.value)}
               aria-label="Pilih jenis part terdaftar"
-              className="h-9 min-w-0 flex-1 max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:flex-none sm:max-w-[190px]"
+              className="h-9 min-w-0 flex-1 max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:flex-none sm:max-w-[230px]"
             >
               <option value="">Pilih Part Terdaftar...</option>
-              <optgroup label="Mekanis">
-                {dimensionTypes
-                  .filter(
-                    (d) =>
-                      d.category !== 'electrical' &&
-                      d.category !== 'other' &&
-                      d.template !== 'electrical' &&
-                      d.template !== 'generic',
-                  )
-                  .map((d) => (
+              <optgroup label="Mekanik">
+                {archiveTypesMeta.mechAll.map((d) => {
+                  const cnt = archiveCountByType.get(d.id) || 0;
+                  return (
                     <option key={d.id} value={d.id}>
-                      {d.name}
+                      {cnt > 0 ? `★ ${d.name} (${cnt} arsip)` : d.name}
                     </option>
-                  ))}
+                  );
+                })}
               </optgroup>
-              {dimensionTypes.some(
-                (d) =>
-                  d.category === 'electrical' ||
-                  d.category === 'other' ||
-                  d.template === 'electrical' ||
-                  d.template === 'generic',
-              ) && (
-                <optgroup label="Elektrik / Kustom">
-                  {dimensionTypes
-                    .filter(
-                      (d) =>
-                        d.category === 'electrical' ||
-                        d.category === 'other' ||
-                        d.template === 'electrical' ||
-                        d.template === 'generic',
-                    )
-                    .map((d) => (
+              {archiveTypesMeta.elecAll.length > 0 && (
+                <optgroup label="Elektrik">
+                  {archiveTypesMeta.elecAll.map((d) => {
+                    const cnt = archiveCountByType.get(d.id) || 0;
+                    return (
                       <option key={d.id} value={d.id}>
-                        {d.name}
+                        {cnt > 0 ? `⚡★ ${d.name} (${cnt} arsip)` : `⚡ ${d.name}`}
                       </option>
-                    ))}
+                    );
+                  })}
+                </optgroup>
+              )}
+              {archiveTypesMeta.customAll.length > 0 && (
+                <optgroup label="Kustom / Umum">
+                  {archiveTypesMeta.customAll.map((d) => {
+                    const cnt = archiveCountByType.get(d.id) || 0;
+                    return (
+                      <option key={d.id} value={d.id}>
+                        {cnt > 0 ? `★ ${d.name} (${cnt} arsip)` : d.name}
+                      </option>
+                    );
+                  })}
                 </optgroup>
               )}
             </select>
+            <button
+              type="button"
+              onClick={() => setShowArchiveDirectory((v) => !v)}
+              title="Lihat daftar part yang memiliki Pencarian Cerdas Berbasis Arsip (Mekanik & Elektrik)"
+              className={`inline-flex h-8 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                showArchiveDirectory
+                  ? 'border-indigo-600 bg-indigo-50 text-indigo-800 dark:border-indigo-500 dark:bg-indigo-950/60 dark:text-indigo-200'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+              <span className="hidden md:inline">Part Arsip</span>
+              <span className="font-mono text-[10px] font-semibold">
+                {archiveTypesMeta.withArchiveCount}/{dimensionTypes.length}
+              </span>
+              {showArchiveDirectory ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+            </button>
             {activeType && (
               <>
                 <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
@@ -1238,6 +1426,19 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   Terdeteksi:{' '}
                   <strong className="text-blue-700 dark:text-blue-300">{activeType.name}</strong>
                 </span>
+                {activeArchiveCount > 0 ? (
+                  <span
+                    title="Part ini mendukung Pencarian Cerdas Berbasis Arsip untuk menerjemahkan parameter menjadi kode seri standar"
+                    className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
+                  >
+                    <Sparkles className="h-2.5 w-2.5" />
+                    Arsip Cerdas · {activeArchiveCount}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                    Belum ada arsip
+                  </span>
+                )}
                 {!isElectricalOrGeneric && (
                   <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300">
                     <select
@@ -1287,6 +1488,76 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             </IconBtn>
           </div>
         </div>
+
+        {showArchiveDirectory && (
+          <div className="mt-2.5 rounded-md border border-indigo-200/80 bg-indigo-50/40 p-2.5 text-[11px] dark:border-indigo-900/60 dark:bg-indigo-950/25">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-indigo-950 dark:text-indigo-200">
+                <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>Status Pencarian Cerdas Berbasis Arsip ({archiveTypesMeta.withArchiveCount} jenis aktif)</span>
+              </div>
+              <span className="text-[10px] text-slate-600 dark:text-slate-400">
+                Badge <strong className="text-indigo-700 dark:text-indigo-300">Arsip · N</strong> menandakan part sudah memiliki katalog arsip untuk pencarian kode seri otomatis (klik untuk memilih)
+              </span>
+            </div>
+            <div className="space-y-2">
+              {[
+                { label: 'Mekanik', items: archiveTypesMeta.mechAll, isElec: false },
+                { label: 'Elektrik', items: archiveTypesMeta.elecAll, isElec: true },
+                { label: 'Kustom / Umum', items: archiveTypesMeta.customAll, isElec: false },
+              ]
+                .filter((grp) => grp.items.length > 0)
+                .map((grp) => (
+                  <div key={grp.label}>
+                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      {grp.label}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {grp.items.map((dt) => {
+                        const cnt = archiveCountByType.get(dt.id) || 0;
+                        const isSelected = activeType?.id === dt.id;
+                        return (
+                          <button
+                            key={dt.id}
+                            type="button"
+                            onClick={() => {
+                              handleSelectRegisteredType(dt.id);
+                              setShowArchiveDirectory(false);
+                            }}
+                            className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'border-blue-600 bg-blue-600 font-semibold text-white'
+                                : cnt > 0
+                                  ? 'border-indigo-200 bg-white text-slate-800 hover:border-indigo-400 hover:bg-indigo-50 dark:border-indigo-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-indigo-950/60'
+                                  : 'border-slate-200 bg-white/70 text-slate-500 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400'
+                            }`}
+                          >
+                            {grp.isElec && (
+                              <Zap className={`h-3 w-3 ${isSelected ? 'text-amber-200' : 'text-amber-500'}`} />
+                            )}
+                            <span>{dt.name}</span>
+                            {cnt > 0 ? (
+                              <span
+                                className={`rounded px-1 py-0.2 font-mono text-[10px] font-semibold ${
+                                  isSelected
+                                    ? 'bg-blue-700 text-white'
+                                    : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
+                                }`}
+                              >
+                                Arsip · {cnt}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] opacity-65">·</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
 
         {showConverter && (
           <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] dark:border-slate-700 dark:bg-slate-950/70">
@@ -1495,6 +1766,44 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {activeArchiveCount > 0 && (
+                  <label
+                    title="Sertakan pencarian kode seri standar dari Arsip Dimensi saat parameter diisi"
+                    className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+                      enableArchiveSmartSearch
+                        ? 'border-indigo-500 bg-indigo-50 text-indigo-800 dark:border-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-200'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={enableArchiveSmartSearch}
+                      onChange={(e) => setEnableArchiveSmartSearch(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-indigo-600"
+                    />
+                    <Sparkles className="h-3 w-3" />
+                    <span>Pencarian cerdas via Arsip</span>
+                  </label>
+                )}
+                {enableArchiveSmartSearch && hasElectricalRatingParam && activeArchiveCount > 0 && (
+                  <label
+                    title="Sertakan rating elektrik terdekat / 1 tingkat di atas (kW atau Ampere), misal 16A juga menampilkan 20A"
+                    className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+                      includeNextElectricalRating
+                        ? 'border-amber-500 bg-amber-50 text-amber-800 dark:border-amber-600 dark:bg-amber-950/50 dark:text-amber-200'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={includeNextElectricalRating}
+                      onChange={(e) => setIncludeNextElectricalRating(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-amber-600"
+                    />
+                    <Zap className="h-3 w-3" />
+                    <span>Rating +1 tingkat</span>
+                  </label>
+                )}
                 {!isElectricalOrGeneric && (
                   <label
                     className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
@@ -1532,7 +1841,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   <Search className="h-3.5 w-3.5" />
                   Cari Stok{effectiveMatchQuery ? ` (${effectiveMatchQuery})` : ''}
                 </button>
-                {activeType && !isElectricalOrGeneric && (
+                {activeType && (
                   <>
                     <button
                       type="button"
@@ -1728,6 +2037,139 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
           )}
         </div>
       )}
+
+      {/* Archive-Assisted Smart Search Panel (Mechanical + Electrical) */}
+      {enableArchiveSmartSearch &&
+        areParamsComplete &&
+        activeType &&
+        (archiveSearchResult.stockMatches.length > 0 || archiveSearchResult.matchedRefs.length > 0) && (
+          <div className="rounded-lg border border-indigo-200 bg-white p-3.5 dark:border-indigo-900/60 dark:bg-slate-900">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-indigo-950 dark:text-indigo-200">
+                <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>
+                  Kecocokan Cerdas via Arsip Dimensi ({archiveSearchResult.stockMatches.length} di stok)
+                </span>
+                {archiveSearchResult.matchedRefMeta.slice(0, 3).map(({ ref: r, isRatingStepUp, ratingStepLabel }) => (
+                  <span
+                    key={r.id}
+                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                      isRatingStepUp
+                        ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                        : 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300'
+                    }`}
+                    title={isRatingStepUp && ratingStepLabel ? `Rating +1 tingkat (${ratingStepLabel})` : undefined}
+                  >
+                    {r.referenceTitle.split('—')[0].trim()}
+                    {isRatingStepUp && <span className="text-[9px] font-sans">↑</span>}
+                  </span>
+                ))}
+                {archiveSearchResult.matchedRefs.length > 3 && (
+                  <span className="text-[10px] font-normal text-slate-500">
+                    +{archiveSearchResult.matchedRefs.length - 3} seri lain
+                  </span>
+                )}
+              </div>
+              {archiveSearchResult.stockMatches.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const partIds = archiveSearchResult.stockMatches.map((m) => m.part.id);
+                    const label = `${activeType.name}${effectiveMatchQuery ? ` (${effectiveMatchQuery})` : ''}`;
+                    onSearchInStock(activeType.id, archiveStockQueryPayload?.query || '', {
+                      inStockOnly,
+                      includeHashtags,
+                      includeNotes,
+                      isSmart: true,
+                      matchMode: archiveStockQueryPayload?.matchMode,
+                      archiveFilter: { label, partIds },
+                    });
+                  }}
+                  className="inline-flex h-7 items-center gap-1 rounded bg-indigo-600 px-2.5 text-[11px] font-medium text-white hover:bg-indigo-700 cursor-pointer"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  Lihat di Stok ({archiveSearchResult.stockMatches.length})
+                </button>
+              )}
+            </div>
+
+            {archiveSearchResult.stockMatches.length === 0 ? (
+              <p className="py-1 text-[11px] text-slate-600 dark:text-slate-400">
+                Parameter cocok dengan arsip standar{' '}
+                <strong className="font-mono text-indigo-700 dark:text-indigo-300">
+                  {archiveSearchResult.matchedRefs
+                    .slice(0, 4)
+                    .map((r) => r.referenceTitle.split('—')[0].trim())
+                    .join(', ')}
+                </strong>
+                , namun belum ditemukan item stok dengan kode seri tersebut.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[11px]">
+                  <thead className="border-b border-slate-200 bg-indigo-50/70 text-slate-700 dark:border-slate-800 dark:bg-indigo-950/30 dark:text-slate-300">
+                    <tr>
+                      <th className="px-2 py-1.5 font-semibold">Mesin</th>
+                      <th className="px-2 py-1.5 font-semibold">Kode</th>
+                      <th className="px-2 py-1.5 font-semibold">Nama Barang</th>
+                      <th className="px-2 py-1.5 font-semibold">Referensi Arsip</th>
+                      <th className="px-2 py-1.5 text-right font-semibold">Saldo</th>
+                      <th className="px-2 py-1.5 font-semibold">Lokasi Rak</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {archiveSearchResult.stockMatches.slice(0, 12).map(({ part: p, matchedCodes, reason, isRatingStepUp, ratingStepLabel }) => (
+                      <tr key={p.id} className="hover:bg-indigo-50/40 dark:hover:bg-slate-800/40">
+                        <td className="px-2 py-1.5 font-mono font-semibold text-slate-700 dark:text-slate-300">
+                          {p.machineCode}
+                        </td>
+                        <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100">
+                          {extractDisplayPartCode(p.kode)}
+                        </td>
+                        <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">
+                          {p.namaBarang || '-'}
+                        </td>
+                        <td className="px-2 py-1.5 text-[10px]">
+                          <span className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono font-medium text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300">
+                            {matchedCodes[0]}
+                          </span>
+                          {isRatingStepUp && (
+                            <span className="ml-1 inline-flex items-center rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[9px] font-medium text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                              +1 tingkat{ratingStepLabel ? ` (${ratingStepLabel})` : ''}
+                            </span>
+                          )}
+                          <span className="ml-1 text-slate-500 dark:text-slate-400">{reason}</span>
+                        </td>
+                        <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono font-semibold tabular-nums">
+                          {formatSaldoId(p.saldo, p.saldoRaw)} {p.satuan}
+                        </td>
+                        <td className="px-2 py-1.5 font-mono">
+                          {p.lokasi && onCheckLocation ? (
+                            <button
+                              type="button"
+                              onClick={() => onCheckLocation(p)}
+                              className="inline-flex items-center gap-1 text-blue-700 hover:underline dark:text-blue-300 cursor-pointer"
+                            >
+                              <MapPin className="h-3 w-3" />
+                              {p.lokasi}
+                            </button>
+                          ) : (
+                            p.lokasi || '-'
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {archiveSearchResult.stockMatches.length > 12 && (
+                  <div className="mt-1.5 text-center text-[11px] text-slate-500">
+                    Menampilkan 12 dari {archiveSearchResult.stockMatches.length} hasil arsip. Klik &quot;Lihat di Stok&quot; di atas untuk melihat semuanya.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
       {/* Bearing / Substitute Equivalent Suggestions (read-only) */}
       {equivalentMatches.length > 0 && (
@@ -2452,12 +2894,19 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
           )}
         </div>
 
-        <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-4">
+        <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
           <input
             value={refTitle}
             onChange={(e) => setRefTitle(e.target.value)}
             placeholder="Label referensi (opsional)"
             className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+          />
+          <input
+            value={refSearchCodes}
+            onChange={(e) => setRefSearchCodes(e.target.value)}
+            placeholder="Kode seri cari (cth: 6003, LC1D18)"
+            title="Pisahkan beberapa kode seri dengan koma untuk Pencarian Cerdas via Arsip"
+            className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
           />
           <input
             value={refUrl}
@@ -2468,7 +2917,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
           <input
             value={refNotes}
             onChange={(e) => setRefNotes(e.target.value)}
-            placeholder="Catatan material / standar (cth: NBR / Viton)"
+            placeholder="Catatan material / standar (cth: NBR)"
             className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
           />
           <button
@@ -2535,7 +2984,11 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             const valsText = Object.entries(r.values || {})
               .map(([k, v]) => `${k} ${v}`)
               .join(' ');
-            return `${r.referenceTitle} ${r.partTypeName} ${r.queryKey} ${r.notes || ''} ${valsText}`
+            const specText = Object.entries(r.specValues || {})
+              .map(([k, v]) => `${k} ${v}`)
+              .join(' ');
+            const codeText = (r.searchCodes || []).join(' ');
+            return `${r.referenceTitle} ${r.partTypeName} ${r.queryKey} ${r.notes || ''} ${valsText} ${specText} ${codeText}`
               .toLowerCase()
               .includes(rf);
           });
@@ -2552,7 +3005,12 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                 Ditemukan <strong className="font-mono text-slate-800 dark:text-slate-200">{filteredArchiveRefs.length}</strong> arsip cocok — klik salah satu untuk mengisi parameter & cek stok otomatis.
               </div>
               <div className="grid max-h-[380px] grid-cols-1 gap-2 overflow-y-auto pr-1 md:grid-cols-2 lg:grid-cols-3">
-                {filteredArchiveRefs.map((r) => (
+                {filteredArchiveRefs.map((r) => {
+                  const isNumericTuple =
+                    r.orderSnapshot.length > 0 &&
+                    /^\d+([.,]\d+)?(\s*[x×]\s*\d+([.,]\d+)?)*$/i.test(r.queryKey.trim());
+                  const specPairs = Object.entries(r.specValues || {});
+                  return (
                   <div
                     key={r.id}
                     role="button"
@@ -2581,8 +3039,22 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                         </span>
                       </div>
                       <div className="mt-1 font-mono text-[11px] text-blue-700 dark:text-blue-300">
-                        {r.partTypeName} · {r.orderSnapshot.join('×')} = {r.queryKey.replace(/x/g, '×')} mm
+                        {isNumericTuple
+                          ? `${r.partTypeName} · ${r.orderSnapshot.join('×')} = ${r.queryKey.replace(/x/gi, '×')} mm`
+                          : `${r.partTypeName} · ${r.queryKey}`}
                       </div>
+                      {specPairs.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {specPairs.slice(0, 4).map(([k, v]) => (
+                            <span
+                              key={k}
+                              className="rounded bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                            >
+                              {k}: {v}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {r.notes && <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">{r.notes}</p>}
                     </div>
                     <div className="flex items-center justify-between text-[10px] text-slate-400">
@@ -2600,7 +3072,8 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           );

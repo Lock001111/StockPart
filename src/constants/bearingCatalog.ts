@@ -147,6 +147,7 @@ export const STANDARD_BEARING_REFS: SavedDimensionRef[] = CATALOG_SPECS.map((spe
   queryKey: `${spec.idMm}x${spec.odMm}x${spec.wMm}`,
   orderSnapshot: ['ID', 'OD', 'W'],
   values: { ID: spec.idMm, OD: spec.odMm, W: spec.wMm },
+  searchCodes: [spec.code],
   source: 'manual',
   referenceTitle: `${spec.code} — ${spec.family}`,
   notes: spec.notes,

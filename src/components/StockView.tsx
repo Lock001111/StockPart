@@ -21,6 +21,7 @@ import {
   PinOff,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -326,6 +327,7 @@ export const StockView: React.FC<StockViewProps> = ({
   const hasAnyFilter =
     searchOptions.query.trim() !== '' ||
     !!searchOptions.inStockOnly ||
+    !!searchOptions.archiveFilter ||
     Object.values(searchOptions.columnFilters).some((v) => v.trim() !== '');
 
   const setColFilter = (key: keyof SearchOptions['columnFilters'], value: string) => {
@@ -338,6 +340,7 @@ export const StockView: React.FC<StockViewProps> = ({
     onChangeSearchOptions({
       query: '',
       inStockOnly: false,
+      archiveFilter: null,
       columnFilters: { ...EMPTY_COLUMN_FILTERS },
     });
   };
@@ -676,6 +679,23 @@ export const StockView: React.FC<StockViewProps> = ({
                   title="Klik untuk menghapus filter lokasi rak"
                 >
                   Rak {searchOptions.columnFilters.lokasi}
+                  <X className="h-3 w-3" />
+                </button>
+              </>
+            )}
+            {searchOptions.archiveFilter && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => onChangeSearchOptions({ archiveFilter: null })}
+                  className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 font-medium text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60 cursor-pointer"
+                  title="Klik untuk keluar dari filter exact hasil Arsip Dimensi"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>
+                    Arsip: {searchOptions.archiveFilter.label} ({searchOptions.archiveFilter.partIds.length})
+                  </span>
                   <X className="h-3 w-3" />
                 </button>
               </>

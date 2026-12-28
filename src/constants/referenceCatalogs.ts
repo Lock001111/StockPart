@@ -12,6 +12,8 @@ function makeRef(
   values: Record<string, number>,
   referenceTitle: string,
   notes: string,
+  specValues?: Record<string, string>,
+  searchCodes?: string[],
 ): SavedDimensionRef {
   return {
     id: `ref_std_${idSuffix.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
@@ -20,6 +22,8 @@ function makeRef(
     queryKey,
     orderSnapshot,
     values,
+    ...(specValues && Object.keys(specValues).length > 0 ? { specValues } : {}),
+    ...(searchCodes && searchCodes.length > 0 ? { searchCodes } : {}),
     source: 'manual',
     referenceTitle,
     notes,
@@ -58,6 +62,28 @@ const EXTENDED_BEARING_SPECS: Array<[string, string, number, number, number, str
   ['32208', 'Tapered Roller Bearing (32200)', 40, 80, 24.75, 'Tapered roller bearing beban berat 32208. d=40 × D=80 × T=24.75 mm.'],
   ['22206', 'Spherical Roller Bearing (22200)', 30, 62, 20, 'Spherical roller bearing double-row 22206. d=30 × D=62 × B=20 mm.'],
   ['22210', 'Spherical Roller Bearing (22200)', 50, 90, 23, 'Spherical roller bearing double-row 22210. d=50 × D=90 × B=23 mm.'],
+  // Popular SKF / NSK / NTN Self-Aligning, Angular Contact, Tapered & Cylindrical Bearings
+  ['1204', 'Self-Aligning Ball Bearing (1200)', 20, 47, 14, 'Self-aligning double-row ball bearing SKF/NSK/NTN 1204. d=20 × D=47 × B=14 mm.'],
+  ['1205', 'Self-Aligning Ball Bearing (1200)', 25, 52, 15, 'Self-aligning double-row ball bearing SKF/NSK/NTN 1205. d=25 × D=52 × B=15 mm.'],
+  ['1206', 'Self-Aligning Ball Bearing (1200)', 30, 62, 16, 'Self-aligning double-row ball bearing SKF/NSK/NTN 1206. d=30 × D=62 × B=16 mm.'],
+  ['2205', 'Self-Aligning Ball Bearing (2200)', 25, 52, 18, 'Self-aligning double-row ball bearing lebar 2205 (2RS/K). d=25 × D=52 × B=18 mm.'],
+  ['2206', 'Self-Aligning Ball Bearing (2200)', 30, 62, 20, 'Self-aligning double-row ball bearing lebar 2206 (2RS/K). d=30 × D=62 × B=20 mm.'],
+  ['7204', 'Angular Contact Ball Bearing (7200)', 20, 47, 14, 'Angular contact ball bearing SKF/NSK/NTN 7204 (B/BE). d=20 × D=47 × B=14 mm.'],
+  ['7205', 'Angular Contact Ball Bearing (7200)', 25, 52, 15, 'Angular contact ball bearing SKF/NSK/NTN 7205 (B/BE). d=25 × D=52 × B=15 mm.'],
+  ['7206', 'Angular Contact Ball Bearing (7200)', 30, 62, 16, 'Angular contact ball bearing SKF/NSK/NTN 7206 (B/BE). d=30 × D=62 × B=16 mm.'],
+  ['7305', 'Angular Contact Ball Bearing (7300)', 25, 62, 17, 'Angular contact ball bearing heavy 7305 (B/BE). d=25 × D=62 × B=17 mm.'],
+  ['7306', 'Angular Contact Ball Bearing (7300)', 30, 72, 19, 'Angular contact ball bearing heavy 7306 (B/BE). d=30 × D=72 × B=19 mm.'],
+  ['30207', 'Tapered Roller Bearing (30200)', 35, 72, 18.25, 'Tapered roller bearing SKF/NSK/NTN 30207. d=35 × D=72 × T=18.25 mm.'],
+  ['30208', 'Tapered Roller Bearing (30200)', 40, 80, 19.75, 'Tapered roller bearing SKF/NSK/NTN 30208. d=40 × D=80 × T=19.75 mm.'],
+  ['NU207', 'Cylindrical Roller Bearing (NU)', 35, 72, 17, 'Cylindrical roller bearing SKF/NSK/NTN NU207. d=35 × D=72 × B=17 mm.'],
+  ['NU208', 'Cylindrical Roller Bearing (NU)', 40, 80, 18, 'Cylindrical roller bearing SKF/NSK/NTN NU208. d=40 × D=80 × B=18 mm.'],
+  ['22207', 'Spherical Roller Bearing (22200)', 35, 72, 23, 'Spherical roller bearing SKF/NSK/NTN 22207. d=35 × D=72 × B=23 mm.'],
+  ['22209', 'Spherical Roller Bearing (22200)', 45, 85, 23, 'Spherical roller bearing SKF/NSK/NTN 22209. d=45 × D=85 × B=23 mm.'],
+  ['UC204', 'Insert Ball Bearing (UC)', 20, 47, 31, 'Insert bearing set-screw NTN/SKF/NSK UC204. Shaft(d)=20 × D=47 × B=31 mm.'],
+  ['UC205', 'Insert Ball Bearing (UC)', 25, 52, 34.1, 'Insert bearing set-screw NTN/SKF/NSK UC205. Shaft(d)=25 × D=52 × B=34.1 mm.'],
+  ['UC206', 'Insert Ball Bearing (UC)', 30, 62, 38.1, 'Insert bearing set-screw NTN/SKF/NSK UC206. Shaft(d)=30 × D=62 × B=38.1 mm.'],
+  ['UC207', 'Insert Ball Bearing (UC)', 35, 72, 42.9, 'Insert bearing set-screw NTN/SKF/NSK UC207. Shaft(d)=35 × D=72 × B=42.9 mm.'],
+  ['UC208', 'Insert Ball Bearing (UC)', 40, 80, 49.2, 'Insert bearing set-screw NTN/SKF/NSK UC208. Shaft(d)=40 × D=80 × B=49.2 mm.'],
 ];
 
 // ── 2. O-Ring (JIS B 2401 P / G / S & AS568 Dash Sizes) ──
@@ -138,17 +164,23 @@ const ORING_SPECS: Array<[string, string, number, number]> = [
 ];
 
 // ── 3. V-Belt & Timing Belt Profiles ──
-const VBELT_SPECS: Array<[string, number, number, number, string]> = [
-  ['Profil Z (M)', 10, 6, 1000, 'V-Belt profil Z/M: Lebar atas 10 mm × Tinggi 6 mm. Kode angka = panjang inci (mis. Z-30 ≈ 762 mm).'],
-  ['Profil A', 13, 8, 1000, 'V-Belt profil A: Lebar atas 13 mm × Tinggi 8 mm. Contoh A-51 = 51 inci ≈ 1295 mm (Li).'],
-  ['Profil B', 17, 11, 1000, 'V-Belt profil B: Lebar atas 17 mm × Tinggi 11 mm. Contoh B-68 = 68 inci ≈ 1727 mm (Li).'],
-  ['Profil C', 22, 14, 1000, 'V-Belt profil C: Lebar atas 22 mm × Tinggi 14 mm. Contoh C-75 = 75 inci ≈ 1905 mm (Li).'],
-  ['Profil SPZ', 9.7, 8, 1000, 'Narrow V-Belt SPZ: Lebar atas 9.7 mm × Tinggi 8 mm. Angka kode langsung mm (Lw).'],
-  ['Profil SPA', 12.7, 10, 1000, 'Narrow V-Belt SPA: Lebar atas 12.7 mm × Tinggi 10 mm. Angka kode langsung mm (Lw).'],
-  ['Profil SPB', 16.3, 13, 1000, 'Narrow V-Belt SPB: Lebar atas 16.3 mm × Tinggi 13 mm. Angka kode langsung mm (Lw).'],
-  ['A-51', 13, 8, 1295, 'V-Belt A-51: Panjang dalam Li ≈ 1295 mm (51"), lebar atas 13 mm, tebal 8 mm.'],
-  ['B-68', 17, 11, 1727, 'V-Belt B-68: Panjang dalam Li ≈ 1727 mm (68"), lebar atas 17 mm, tebal 11 mm.'],
-  ['C-75', 22, 14, 1905, 'V-Belt C-75: Panjang dalam Li ≈ 1905 mm (75"), lebar atas 22 mm, tebal 14 mm.'],
+const VBELT_SPECS: Array<[string, number, number, number, string, string]> = [
+  ['A-30', 13, 8, 762, 'A', 'V-Belt A-30: Panjang dalam Li ≈ 762 mm (30"), lebar atas 13 mm, tebal 8 mm.'],
+  ['A-36', 13, 8, 914, 'A', 'V-Belt A-36: Panjang dalam Li ≈ 914 mm (36"), lebar atas 13 mm, tebal 8 mm.'],
+  ['A-40', 13, 8, 1016, 'A', 'V-Belt A-40: Panjang dalam Li ≈ 1016 mm (40"), lebar atas 13 mm, tebal 8 mm.'],
+  ['A-45', 13, 8, 1143, 'A', 'V-Belt A-45: Panjang dalam Li ≈ 1143 mm (45"), lebar atas 13 mm, tebal 8 mm.'],
+  ['A-51', 13, 8, 1295, 'A', 'V-Belt A-51: Panjang dalam Li ≈ 1295 mm (51"), lebar atas 13 mm, tebal 8 mm.'],
+  ['A-60', 13, 8, 1524, 'A', 'V-Belt A-60: Panjang dalam Li ≈ 1524 mm (60"), lebar atas 13 mm, tebal 8 mm.'],
+  ['B-42', 17, 11, 1067, 'B', 'V-Belt B-42: Panjang dalam Li ≈ 1067 mm (42"), lebar atas 17 mm, tebal 11 mm.'],
+  ['B-52', 17, 11, 1321, 'B', 'V-Belt B-52: Panjang dalam Li ≈ 1321 mm (52"), lebar atas 17 mm, tebal 11 mm.'],
+  ['B-60', 17, 11, 1524, 'B', 'V-Belt B-60: Panjang dalam Li ≈ 1524 mm (60"), lebar atas 17 mm, tebal 11 mm.'],
+  ['B-68', 17, 11, 1727, 'B', 'V-Belt B-68: Panjang dalam Li ≈ 1727 mm (68"), lebar atas 17 mm, tebal 11 mm.'],
+  ['B-80', 17, 11, 2032, 'B', 'V-Belt B-80: Panjang dalam Li ≈ 2032 mm (80"), lebar atas 17 mm, tebal 11 mm.'],
+  ['C-75', 22, 14, 1905, 'C', 'V-Belt C-75: Panjang dalam Li ≈ 1905 mm (75"), lebar atas 22 mm, tebal 14 mm.'],
+  ['C-90', 22, 14, 2286, 'C', 'V-Belt C-90: Panjang dalam Li ≈ 2286 mm (90"), lebar atas 22 mm, tebal 14 mm.'],
+  ['SPZ-1000', 9.7, 8, 1000, 'SPZ', 'Narrow V-Belt SPZ-1000: Lw 1000 mm, lebar atas 9.7 mm × tinggi 8 mm.'],
+  ['SPA-1250', 12.7, 10, 1250, 'SPA', 'Narrow V-Belt SPA-1250: Lw 1250 mm, lebar atas 12.7 mm × tinggi 10 mm.'],
+  ['SPB-1400', 16.3, 13, 1400, 'SPB', 'Narrow V-Belt SPB-1400: Lw 1400 mm, lebar atas 16.3 mm × tinggi 13 mm.'],
 ];
 
 const TIMING_BELT_SPECS: Array<[string, number, number, number, string]> = [
@@ -276,7 +308,7 @@ const FLANGE_SPECS: Array<[string, string]> = [
   ['Triclover DN100 (4")', 'Ferrule OD 119 mm, pipa Ø101.6 mm.'],
 ];
 
-// ── 9. Festo Pneumatic Cylinders & QS Push-In Fittings ──
+// ── 9. Pneumatic Cylinders & Push-In Fittings (Festo, SMC, CKD) ──
 const PNEU_SPECS: Array<[string, string, string]> = [
   ['DSNU-16-50', 'pneumatic_cylinder', 'Silinder bulat ISO 6432: Bore 16 mm, Stroke 50 mm, port M5, drat rod M6.'],
   ['DSNU-20-100', 'pneumatic_cylinder', 'Silinder bulat ISO 6432: Bore 20 mm, Stroke 100 mm, port G1/8, drat rod M8.'],
@@ -287,6 +319,23 @@ const PNEU_SPECS: Array<[string, string, string]> = [
   ['ADVU-32-50', 'pneumatic_cylinder', 'Compact cylinder ADVU: Bore 32 mm, Stroke 50 mm, port G1/8.'],
   ['ADN-20-25', 'pneumatic_cylinder', 'Compact cylinder ISO 21287 ADN: Bore 20 mm, Stroke 25 mm, port M5.'],
   ['DFM-20-50', 'pneumatic_cylinder', 'Guided drive cylinder DFM: Bore 20 mm, Stroke 50 mm, twin guide rod.'],
+  // SMC Cylinders
+  ['SMC CDJ2B-16-50', 'pneumatic_cylinder', 'Silinder mini stainless SMC CJ2B: Bore 16 mm, Stroke 50 mm, port M5.'],
+  ['SMC CDJ2B-16-100', 'pneumatic_cylinder', 'Silinder mini stainless SMC CJ2B: Bore 16 mm, Stroke 100 mm, port M5.'],
+  ['SMC CQ2B-20-25', 'pneumatic_cylinder', 'Compact cylinder SMC CQ2B: Bore 20 mm, Stroke 25 mm, port M5.'],
+  ['SMC CQ2B-32-50', 'pneumatic_cylinder', 'Compact cylinder SMC CQ2B: Bore 32 mm, Stroke 50 mm, port Rc1/8.'],
+  ['SMC CQ2B-40-50', 'pneumatic_cylinder', 'Compact cylinder SMC CQ2B: Bore 40 mm, Stroke 50 mm, port Rc1/8.'],
+  ['SMC MBB-32-100', 'pneumatic_cylinder', 'Tie-rod cylinder SMC MB: Bore 32 mm, Stroke 100 mm, port Rc1/8.'],
+  ['SMC MBB-40-100', 'pneumatic_cylinder', 'Tie-rod cylinder SMC MB: Bore 40 mm, Stroke 100 mm, port Rc1/4.'],
+  ['SMC MGPM-20-50', 'pneumatic_cylinder', 'Guided compact cylinder SMC MGPM: Bore 20 mm, Stroke 50 mm, slide bearing.'],
+  ['SMC MGPM-25-50', 'pneumatic_cylinder', 'Guided compact cylinder SMC MGPM: Bore 25 mm, Stroke 50 mm, slide bearing.'],
+  // CKD Cylinders
+  ['CKD CMK2-20-50', 'pneumatic_cylinder', 'Silinder bulat CKD CMK2-CA/CB: Bore 20 mm, Stroke 50 mm, port Rc1/8.'],
+  ['CKD CMK2-25-100', 'pneumatic_cylinder', 'Silinder bulat CKD CMK2-CA/CB: Bore 25 mm, Stroke 100 mm, port Rc1/8.'],
+  ['CKD CMK2-32-100', 'pneumatic_cylinder', 'Silinder bulat CKD CMK2-CA/CB: Bore 32 mm, Stroke 100 mm, port Rc1/8.'],
+  ['CKD SSD-32-50', 'pneumatic_cylinder', 'Compact cylinder CKD Super Compact SSD: Bore 32 mm, Stroke 50 mm, port Rc1/8.'],
+  ['CKD SSD-40-50', 'pneumatic_cylinder', 'Compact cylinder CKD Super Compact SSD: Bore 40 mm, Stroke 50 mm, port Rc1/8.'],
+  // Festo QS Fittings
   ['QS-G1/8-6', 'pneumatic_fitting', 'Straight push-in drat G1/8 × tubing Ø6 mm.'],
   ['QS-G1/4-8', 'pneumatic_fitting', 'Straight push-in drat G1/4 × tubing Ø8 mm.'],
   ['QSL-G1/8-6', 'pneumatic_fitting', 'Elbow L push-in drat G1/8 × tubing Ø6 mm.'],
@@ -294,6 +343,15 @@ const PNEU_SPECS: Array<[string, string, string]> = [
   ['QSL-G1/4-10', 'pneumatic_fitting', 'Elbow L push-in drat G1/4 × tubing Ø10 mm.'],
   ['QSY-6', 'pneumatic_fitting', 'Y-branch push-in union tubing Ø6 mm.'],
   ['QST-8', 'pneumatic_fitting', 'T-branch push-in union tubing Ø8 mm.'],
+  // SMC KQ2 One-Touch Fittings
+  ['SMC KQ2H06-01AS', 'pneumatic_fitting', 'SMC Straight push-in drat R1/8 × tubing Ø6 mm (KQ2H).'],
+  ['SMC KQ2H08-02AS', 'pneumatic_fitting', 'SMC Straight push-in drat R1/4 × tubing Ø8 mm (KQ2H).'],
+  ['SMC KQ2L06-01AS', 'pneumatic_fitting', 'SMC Elbow L push-in drat R1/8 × tubing Ø6 mm (KQ2L).'],
+  ['SMC KQ2L08-02AS', 'pneumatic_fitting', 'SMC Elbow L push-in drat R1/4 × tubing Ø8 mm (KQ2L).'],
+  ['SMC KQ2L10-02AS', 'pneumatic_fitting', 'SMC Elbow L push-in drat R1/4 × tubing Ø10 mm (KQ2L).'],
+  ['SMC KQ2T06-00A', 'pneumatic_fitting', 'SMC Tee union tubing Ø6 mm (KQ2T).'],
+  ['SMC KQ2T08-00A', 'pneumatic_fitting', 'SMC Tee union tubing Ø8 mm (KQ2T).'],
+  ['SMC KQ2U06-00A', 'pneumatic_fitting', 'SMC Y-branch union tubing Ø6 mm (KQ2U).'],
 ];
 
 // ── 10. Bushing DU / MB ──
@@ -328,70 +386,541 @@ const CABLE_SPECS: Array<[string, number, number, number, string]> = [
 ];
 
 // ── 12. Batteries & Button Cells ──
-const BATTERY_SPECS: Array<[string, string]> = [
-  ['CR2025', 'Lithium 3V koin Ø20 × 2.5 mm (≈165 mAh). Pengganti darurat tipis CR2032.'],
-  ['CR2032', 'Lithium 3V koin Ø20 × 3.2 mm (≈225 mAh). Umum di PLC/BIOS/timbangan.'],
-  ['CR2430', 'Lithium 3V koin Ø24.5 × 3.0 mm (≈290 mAh).'],
-  ['CR2450', 'Lithium 3V koin Ø24.5 × 5.0 mm (≈600 mAh).'],
-  ['CR2477', 'Lithium 3V koin Ø24.5 × 7.7 mm (≈1000 mAh).'],
-  ['ER6C (AA)', 'Lithium Thionyl 3.6V AA (14×50 mm, ≈2000 mAh) untuk PLC Mitsubishi/Omron/Fanuc.'],
-  ['1/2AA (ER14250)', 'Lithium Thionyl 3.6V 1/2AA (14×25 mm, ≈1200 mAh) memori PLC/CNC.'],
-  ['LR44 / AG13', 'Alkaline 1.5V koin Ø11.6 × 5.4 mm (≈150 mAh).'],
-  ['SR626SW / 377', 'Silver Oxide 1.55V koin Ø6.8 × 2.6 mm (jam/indikator).'],
+const BATTERY_SPECS: Array<[string, number, string, string]> = [
+  ['CR2025', 3, '165mAh', 'Lithium 3V koin Ø20 × 2.5 mm (≈165 mAh). Pengganti darurat tipis CR2032.'],
+  ['CR2032', 3, '225mAh', 'Lithium 3V koin Ø20 × 3.2 mm (≈225 mAh). Umum di PLC/BIOS/timbangan.'],
+  ['CR2430', 3, '290mAh', 'Lithium 3V koin Ø24.5 × 3.0 mm (≈290 mAh).'],
+  ['CR2450', 3, '600mAh', 'Lithium 3V koin Ø24.5 × 5.0 mm (≈600 mAh).'],
+  ['CR2477', 3, '1000mAh', 'Lithium 3V koin Ø24.5 × 7.7 mm (≈1000 mAh).'],
+  ['ER6C (AA)', 3.6, '2000mAh', 'Lithium Thionyl 3.6V AA (14×50 mm, ≈2000 mAh) untuk PLC Mitsubishi/Omron/Fanuc.'],
+  ['ER14250 (1/2AA)', 3.6, '1200mAh', 'Lithium Thionyl 3.6V 1/2AA (14×25 mm, ≈1200 mAh) memori PLC/CNC.'],
+  ['LR44 / AG13', 1.5, '150mAh', 'Alkaline 1.5V koin Ø11.6 × 5.4 mm (≈150 mAh).'],
+  ['SR626SW / 377', 1.55, '28mAh', 'Silver Oxide 1.55V koin Ø6.8 × 2.6 mm (jam/indikator).'],
+];
+
+// ── 13. Standard Pneumatic PU / PTFE Tubing ──
+const HOSE_TUBING_SPECS: Array<[string, number, number, string, string[], string]> = [
+  ['PUN-4x0.75 / TU0425', 4, 2.5, 'PU', ['PUN-4', 'TU0425'], 'Selang PU pneumatik OD=4 mm × ID=2.5 mm.'],
+  ['PUN-6x1 / TU0640', 6, 4, 'PU', ['PUN-6', 'TU0640'], 'Selang PU pneumatik OD=6 mm × ID=4 mm.'],
+  ['PUN-8x1.25 / TU0855', 8, 5.5, 'PU', ['PUN-8', 'TU0855'], 'Selang PU pneumatik OD=8 mm × ID=5.5 mm (sering tertulis 8x5 atau 8x5.5).'],
+  ['PUN-10x1.5 / TU1065', 10, 6.5, 'PU', ['PUN-10', 'TU1065'], 'Selang PU pneumatik OD=10 mm × ID=6.5 mm.'],
+  ['PUN-12x1.75 / TU1280', 12, 8, 'PU', ['PUN-12', 'TU1280'], 'Selang PU pneumatik OD=12 mm × ID=8 mm.'],
+  ['PUN-16x2.5 / TU1611', 16, 11, 'PU', ['PUN-16', 'TU1611'], 'Selang PU pneumatik OD=16 mm × ID=11 mm.'],
+  ['PTFE 6x4', 6, 4, 'PTFE', ['PTFE 6x4'], 'Selang PTFE tahan panas/kimia OD=6 mm × ID=4 mm.'],
+  ['PTFE 8x6', 8, 6, 'PTFE', ['PTFE 8x6'], 'Selang PTFE tahan panas/kimia OD=8 mm × ID=6 mm.'],
+];
+
+// ── 14. Electrical: Inverter / VFD ──
+const INVERTER_SPECS: Array<[string, number, string, string, string[], string]> = [
+  ['ATV12H075M2', 0.75, '1P 220V', 'Schneider', ['ATV12H075M2', 'ATV12'], 'Inverter Schneider Altivar 12 0.75 kW (1 HP) input 1P 220V.'],
+  ['ATV310H075N4E', 0.75, '3P 380V', 'Schneider', ['ATV310H075N4E', 'ATV310H075N4'], 'Inverter Schneider Easy Altivar 310 0.75 kW input 3P 380V.'],
+  ['ATV310HU15N4E', 1.5, '3P 380V', 'Schneider', ['ATV310HU15N4E', 'ATV310HU15N4'], 'Inverter Schneider Easy Altivar 310 1.5 kW (2 HP) input 3P 380V.'],
+  ['ATV310HU22N4E', 2.2, '3P 380V', 'Schneider', ['ATV310HU22N4E', 'ATV310HU22N4'], 'Inverter Schneider Easy Altivar 310 2.2 kW (3 HP) input 3P 380V.'],
+  ['ATV310HU40N4E', 4, '3P 380V', 'Schneider', ['ATV310HU40N4E', 'ATV310HU40N4'], 'Inverter Schneider Easy Altivar 310 4.0 kW (5 HP) input 3P 380V.'],
+  ['ATV310HU55N4E', 5.5, '3P 380V', 'Schneider', ['ATV310HU55N4E', 'ATV310HU55N4'], 'Inverter Schneider Easy Altivar 310 5.5 kW (7.5 HP) input 3P 380V.'],
+  ['ATV310HU75N4E', 7.5, '3P 380V', 'Schneider', ['ATV310HU75N4E', 'ATV310HU75N4'], 'Inverter Schneider Easy Altivar 310 7.5 kW (10 HP) input 3P 380V.'],
+  ['ATV310HD11N4E', 11, '3P 380V', 'Schneider', ['ATV310HD11N4E', 'ATV310HD11N4'], 'Inverter Schneider Easy Altivar 310 11 kW (15 HP) input 3P 380V.'],
+  ['VFD007M21A', 0.75, '1P 220V', 'Delta', ['VFD007M21A', 'VFD-M 0.75'], 'Inverter Delta VFD-M 0.75 kW input 1P 220V.'],
+  ['VFD015M21A', 1.5, '1P 220V', 'Delta', ['VFD015M21A'], 'Inverter Delta VFD-M 1.5 kW input 1P 220V.'],
+  ['VFD015M43B', 1.5, '3P 380V', 'Delta', ['VFD015M43B', 'VFD015M43A'], 'Inverter Delta VFD-M 1.5 kW input 3P 380V.'],
+  ['VFD022M43B', 2.2, '3P 380V', 'Delta', ['VFD022M43B', 'VFD022M43A'], 'Inverter Delta VFD-M 2.2 kW input 3P 380V.'],
+  ['VFD037M43A', 3.7, '3P 380V', 'Delta', ['VFD037M43A'], 'Inverter Delta VFD-M 3.7 kW input 3P 380V.'],
+  ['VFD055M43A', 5.5, '3P 380V', 'Delta', ['VFD055M43A'], 'Inverter Delta VFD-M 5.5 kW input 3P 380V.'],
+  ['FR-D720S-042SC', 0.75, '1P 220V', 'Mitsubishi', ['FR-D720S-042SC', 'FR-D720S'], 'Inverter Mitsubishi FR-D700 0.75 kW input 1P 220V.'],
+  ['FR-D740-036SC', 1.5, '3P 380V', 'Mitsubishi', ['FR-D740-036SC', 'FR-D740-1.5'], 'Inverter Mitsubishi FR-D740 1.5 kW input 3P 380V.'],
+  ['FR-D740-050SC', 2.2, '3P 380V', 'Mitsubishi', ['FR-D740-050SC', 'FR-D740-2.2'], 'Inverter Mitsubishi FR-D740 2.2 kW input 3P 380V.'],
+  ['FR-D740-080SC', 3.7, '3P 380V', 'Mitsubishi', ['FR-D740-080SC'], 'Inverter Mitsubishi FR-D740 3.7 kW input 3P 380V.'],
+  ['FR-D740-120SC', 5.5, '3P 380V', 'Mitsubishi', ['FR-D740-120SC'], 'Inverter Mitsubishi FR-D740 5.5 kW input 3P 380V.'],
+  ['3G3MX2-AB007', 0.75, '1P 220V', 'Omron', ['3G3MX2-AB007'], 'Inverter Omron 3G3MX2 0.75 kW input 1P 220V.'],
+  ['3G3MX2-A4015', 1.5, '3P 380V', 'Omron', ['3G3MX2-A4015'], 'Inverter Omron 3G3MX2 1.5 kW input 3P 380V.'],
+  ['3G3MX2-A4022', 2.2, '3P 380V', 'Omron', ['3G3MX2-A4022'], 'Inverter Omron 3G3MX2 2.2 kW input 3P 380V.'],
+  // Siemens SINAMICS V20 & G120C
+  ['6SL3210-5BB17-5UV1', 0.75, '1P 220V', 'Siemens', ['6SL3210-5BB17-5UV1', 'V20 0.75kW'], 'Inverter Siemens SINAMICS V20 0.75 kW input 1P 220V.'],
+  ['6SL3210-5BB21-5UV1', 1.5, '1P 220V', 'Siemens', ['6SL3210-5BB21-5UV1', 'V20 1.5kW'], 'Inverter Siemens SINAMICS V20 1.5 kW input 1P 220V.'],
+  ['6SL3210-5BE22-2UV0', 2.2, '3P 380V', 'Siemens', ['6SL3210-5BE22-2UV0', 'V20 2.2kW'], 'Inverter Siemens SINAMICS V20 2.2 kW input 3P 380V.'],
+  ['6SL3210-5BE24-0UV0', 4, '3P 380V', 'Siemens', ['6SL3210-5BE24-0UV0', 'V20 4kW'], 'Inverter Siemens SINAMICS V20 4.0 kW input 3P 380V.'],
+  ['6SL3210-5BE25-5UV0', 5.5, '3P 380V', 'Siemens', ['6SL3210-5BE25-5UV0', 'V20 5.5kW'], 'Inverter Siemens SINAMICS V20 5.5 kW input 3P 380V.'],
+  ['G120C 2.2kW (6SL3210-1KE15)', 2.2, '3P 380V', 'Siemens', ['6SL3210-1KE15', 'G120C 2.2kW'], 'Inverter Siemens SINAMICS G120C 2.2 kW input 3P 380V.'],
+  ['G120C 5.5kW (6SL3210-1KE21)', 5.5, '3P 380V', 'Siemens', ['6SL3210-1KE21', 'G120C 5.5kW'], 'Inverter Siemens SINAMICS G120C 5.5 kW input 3P 380V.'],
+  // LS Electric Starvert iG5A / S100
+  ['SV008iG5A-2', 0.75, '1P 220V', 'LS', ['SV008iG5A-2', 'SV008iG5A'], 'Inverter LS Starvert iG5A 0.75 kW input 1P 220V.'],
+  ['SV015iG5A-4', 1.5, '3P 380V', 'LS', ['SV015iG5A-4', 'SV015iG5A'], 'Inverter LS Starvert iG5A 1.5 kW input 3P 380V.'],
+  ['SV022iG5A-4', 2.2, '3P 380V', 'LS', ['SV022iG5A-4', 'SV022iG5A'], 'Inverter LS Starvert iG5A 2.2 kW input 3P 380V.'],
+  ['SV037iG5A-4', 3.7, '3P 380V', 'LS', ['SV037iG5A-4', 'SV037iG5A'], 'Inverter LS Starvert iG5A 3.7 kW input 3P 380V.'],
+  ['SV055iG5A-4', 5.5, '3P 380V', 'LS', ['SV055iG5A-4', 'SV055iG5A'], 'Inverter LS Starvert iG5A 5.5 kW input 3P 380V.'],
+];
+
+// ── 15. Electrical: MCB (Miniature Circuit Breaker) ──
+const MCB_SPECS: Array<[string, number, string, string, string[], string]> = [
+  ['iC60N C2 1P', 2, '1P', 'Schneider', ['iC60N C2', 'C2 1P', 'A9F74102'], 'MCB Schneider Acti9 iC60N 1 Pole 2A kurva C (6kA).'],
+  ['iC60N C4 1P', 4, '1P', 'Schneider', ['iC60N C4', 'C4 1P', 'A9F74104'], 'MCB Schneider Acti9 iC60N 1 Pole 4A kurva C (6kA).'],
+  ['iC60N C6 1P', 6, '1P', 'Schneider', ['iC60N C6', 'C6 1P', 'C6N', 'A9F74106'], 'MCB Schneider Acti9 iC60N 1 Pole 6A kurva C (6kA).'],
+  ['iC60N C10 1P', 10, '1P', 'Schneider', ['iC60N C10', 'C10 1P', 'C10N', 'A9F74110'], 'MCB Schneider Acti9 iC60N 1 Pole 10A kurva C (6kA).'],
+  ['iC60N C16 1P', 16, '1P', 'Schneider', ['iC60N C16', 'C16 1P', 'C16N', 'A9F74116'], 'MCB Schneider Acti9 iC60N 1 Pole 16A kurva C (6kA).'],
+  ['iC60N C20 1P', 20, '1P', 'Schneider', ['iC60N C20', 'C20 1P', 'C20N', 'A9F74120'], 'MCB Schneider Acti9 iC60N 1 Pole 20A kurva C (6kA).'],
+  ['iC60N C25 1P', 25, '1P', 'Schneider', ['iC60N C25', 'C25 1P', 'C25N', 'A9F74125'], 'MCB Schneider Acti9 iC60N 1 Pole 25A kurva C (6kA).'],
+  ['iC60N C32 1P', 32, '1P', 'Schneider', ['iC60N C32', 'C32 1P', 'C32N', 'A9F74132'], 'MCB Schneider Acti9 iC60N 1 Pole 32A kurva C (6kA).'],
+  ['iC60N C6 3P', 6, '3P', 'Schneider', ['iC60N C6 3P', 'C6N 3P', 'A9F74306'], 'MCB Schneider Acti9 iC60N 3 Pole 6A kurva C (6kA).'],
+  ['iC60N C10 3P', 10, '3P', 'Schneider', ['iC60N C10 3P', 'C10N 3P', 'A9F74310'], 'MCB Schneider Acti9 iC60N 3 Pole 10A kurva C (6kA).'],
+  ['iC60N C16 3P', 16, '3P', 'Schneider', ['iC60N C16 3P', 'C16N 3P', 'A9F74316'], 'MCB Schneider Acti9 iC60N 3 Pole 16A kurva C (6kA).'],
+  ['iC60N C20 3P', 20, '3P', 'Schneider', ['iC60N C20 3P', 'C20N 3P', 'A9F74320'], 'MCB Schneider Acti9 iC60N 3 Pole 20A kurva C (6kA).'],
+  ['iC60N C25 3P', 25, '3P', 'Schneider', ['iC60N C25 3P', 'C25N 3P', 'A9F74325'], 'MCB Schneider Acti9 iC60N 3 Pole 25A kurva C (6kA).'],
+  ['iC60N C32 3P', 32, '3P', 'Schneider', ['iC60N C32 3P', 'C32N 3P', 'A9F74332'], 'MCB Schneider Acti9 iC60N 3 Pole 32A kurva C (6kA).'],
+  ['iC60N C40 3P', 40, '3P', 'Schneider', ['iC60N C40 3P', 'C40N 3P', 'A9F74340'], 'MCB Schneider Acti9 iC60N 3 Pole 40A kurva C (6kA).'],
+  ['iC60N C50 3P', 50, '3P', 'Schneider', ['iC60N C50 3P', 'C50N 3P', 'A9F74350'], 'MCB Schneider Acti9 iC60N 3 Pole 50A kurva C (6kA).'],
+  ['iC60N C63 3P', 63, '3P', 'Schneider', ['iC60N C63 3P', 'C63N 3P', 'A9F74363'], 'MCB Schneider Acti9 iC60N 3 Pole 63A kurva C (6kA).'],
+  ['SH201-C10', 10, '1P', 'ABB', ['SH201-C10', 'SH201 C10'], 'MCB ABB SH201 1 Pole 10A kurva C.'],
+  ['SH201-C16', 16, '1P', 'ABB', ['SH201-C16', 'SH201 C16'], 'MCB ABB SH201 1 Pole 16A kurva C.'],
+  ['SH203-C16', 16, '3P', 'ABB', ['SH203-C16', 'SH203 C16'], 'MCB ABB SH203 3 Pole 16A kurva C.'],
+  ['SH203-C32', 32, '3P', 'ABB', ['SH203-C32', 'SH203 C32'], 'MCB ABB SH203 3 Pole 32A kurva C.'],
+  // Siemens 5SY4 / 5SL6
+  ['5SL6106-7', 6, '1P', 'Siemens', ['5SL6106-7', '5SL6 C6 1P'], 'MCB Siemens 5SL6 1 Pole 6A kurva C (6kA).'],
+  ['5SL6110-7', 10, '1P', 'Siemens', ['5SL6110-7', '5SL6 C10 1P'], 'MCB Siemens 5SL6 1 Pole 10A kurva C (6kA).'],
+  ['5SL6116-7', 16, '1P', 'Siemens', ['5SL6116-7', '5SL6 C16 1P'], 'MCB Siemens 5SL6 1 Pole 16A kurva C (6kA).'],
+  ['5SL6316-7', 16, '3P', 'Siemens', ['5SL6316-7', '5SL6 C16 3P'], 'MCB Siemens 5SL6 3 Pole 16A kurva C (6kA).'],
+  ['5SL6332-7', 32, '3P', 'Siemens', ['5SL6332-7', '5SL6 C32 3P'], 'MCB Siemens 5SL6 3 Pole 32A kurva C (6kA).'],
+  // LS Electric BKN
+  ['BKN 1P C6', 6, '1P', 'LS', ['BKN C6 1P', 'BKN 1P C6'], 'MCB LS Electric BKN 1 Pole 6A kurva C (6kA).'],
+  ['BKN 1P C10', 10, '1P', 'LS', ['BKN C10 1P', 'BKN 1P C10'], 'MCB LS Electric BKN 1 Pole 10A kurva C (6kA).'],
+  ['BKN 1P C16', 16, '1P', 'LS', ['BKN C16 1P', 'BKN 1P C16'], 'MCB LS Electric BKN 1 Pole 16A kurva C (6kA).'],
+  ['BKN 3P C16', 16, '3P', 'LS', ['BKN C16 3P', 'BKN 3P C16'], 'MCB LS Electric BKN 3 Pole 16A kurva C (6kA).'],
+  ['BKN 3P C20', 20, '3P', 'LS', ['BKN C20 3P', 'BKN 3P C20'], 'MCB LS Electric BKN 3 Pole 20A kurva C (6kA).'],
+  ['BKN 3P C32', 32, '3P', 'LS', ['BKN C32 3P', 'BKN 3P C32'], 'MCB LS Electric BKN 3 Pole 32A kurva C (6kA).'],
+  // Chint NXB-63
+  ['NXB-63 1P C6', 6, '1P', 'Chint', ['NXB-63 C6', 'NXB-63 1P C6'], 'MCB Chint NXB-63 1 Pole 6A kurva C (6kA).'],
+  ['NXB-63 1P C10', 10, '1P', 'Chint', ['NXB-63 C10', 'NXB-63 1P C10'], 'MCB Chint NXB-63 1 Pole 10A kurva C (6kA).'],
+  ['NXB-63 1P C16', 16, '1P', 'Chint', ['NXB-63 C16', 'NXB-63 1P C16'], 'MCB Chint NXB-63 1 Pole 16A kurva C (6kA).'],
+  ['NXB-63 3P C16', 16, '3P', 'Chint', ['NXB-63 3P C16'], 'MCB Chint NXB-63 3 Pole 16A kurva C (6kA).'],
+  ['NXB-63 3P C25', 25, '3P', 'Chint', ['NXB-63 3P C25'], 'MCB Chint NXB-63 3 Pole 25A kurva C (6kA).'],
+  ['NXB-63 3P C32', 32, '3P', 'Chint', ['NXB-63 3P C32'], 'MCB Chint NXB-63 3 Pole 32A kurva C (6kA).'],
+  ['NXB-63 3P C40', 40, '3P', 'Chint', ['NXB-63 3P C40'], 'MCB Chint NXB-63 3 Pole 40A kurva C (6kA).'],
+];
+
+// ── 16. Electrical: Proximity & Photoelectric Sensors ──
+const SENSOR_SPECS: Array<[string, string, string, string, number, string[], string]> = [
+  ['Omron E2E-X2ME1', 'NPN', '12-24VDC', 'NO', 2, ['E2E-X2ME1'], 'Inductive proximity M8/M12 Omron E2E-X2ME1: NPN NO jarak 2 mm (shielded).'],
+  ['Omron E2E-X2MF1', 'NPN', '12-24VDC', 'NC', 2, ['E2E-X2MF1'], 'Inductive proximity Omron E2E-X2MF1: NPN NC jarak 2 mm.'],
+  ['Omron E2E-X2E1', 'NPN', '12-24VDC', 'NO', 2, ['E2E-X2E1'], 'Inductive proximity M12 Omron E2E-X2E1: NPN NO jarak 2 mm.'],
+  ['Omron E2E-X5ME1', 'NPN', '12-24VDC', 'NO', 5, ['E2E-X5ME1'], 'Inductive proximity M12/M18 Omron E2E-X5ME1: NPN NO jarak 5 mm.'],
+  ['Omron E2E-X5MF1', 'NPN', '12-24VDC', 'NC', 5, ['E2E-X5MF1'], 'Inductive proximity Omron E2E-X5MF1: NPN NC jarak 5 mm.'],
+  ['Omron E2E-X5MB1', 'PNP', '12-24VDC', 'NO', 5, ['E2E-X5MB1'], 'Inductive proximity M12/M18 Omron E2E-X5MB1: PNP NO jarak 5 mm.'],
+  ['Omron E2E-X5MC1', 'PNP', '12-24VDC', 'NC', 5, ['E2E-X5MC1'], 'Inductive proximity Omron E2E-X5MC1: PNP NC jarak 5 mm.'],
+  ['Omron E2E-X10ME1', 'NPN', '12-24VDC', 'NO', 10, ['E2E-X10ME1'], 'Inductive proximity M18 Omron E2E-X10ME1: NPN NO jarak 10 mm.'],
+  ['Omron E2E-X10MB1', 'PNP', '12-24VDC', 'NO', 10, ['E2E-X10MB1'], 'Inductive proximity M18 Omron E2E-X10MB1: PNP NO jarak 10 mm.'],
+  ['Omron E2E-X18ME1', 'NPN', '12-24VDC', 'NO', 18, ['E2E-X18ME1'], 'Inductive proximity M30 Omron E2E-X18ME1: NPN NO jarak 18 mm.'],
+  ['Autonics PR12-4DN', 'NPN', '12-24VDC', 'NO', 4, ['PR12-4DN'], 'Inductive proximity M12 Autonics PR12-4DN: NPN NO jarak 4 mm.'],
+  ['Autonics PR12-4DP', 'PNP', '12-24VDC', 'NO', 4, ['PR12-4DP'], 'Inductive proximity M12 Autonics PR12-4DP: PNP NO jarak 4 mm.'],
+  ['Autonics PR18-8DN', 'NPN', '12-24VDC', 'NO', 8, ['PR18-8DN'], 'Inductive proximity M18 Autonics PR18-8DN: NPN NO jarak 8 mm.'],
+  ['Autonics PR18-8DP', 'PNP', '12-24VDC', 'NO', 8, ['PR18-8DP'], 'Inductive proximity M18 Autonics PR18-8DP: PNP NO jarak 8 mm.'],
+  ['Autonics PR18-8AO', 'Relay', '220VAC', 'NO', 8, ['PR18-8AO'], 'Inductive proximity AC 2-wire Autonics PR18-8AO: 100-240VAC NO jarak 8 mm.'],
+  ['Omron E3Z-D61', 'NPN', '12-24VDC', 'NO/NC', 100, ['E3Z-D61', 'E3Z-D62'], 'Photoelectric diffuse Omron E3Z-D61: NPN selektif NO/NC jarak 100 mm.'],
+  ['Omron E3Z-D81', 'PNP', '12-24VDC', 'NO/NC', 100, ['E3Z-D81', 'E3Z-D82'], 'Photoelectric diffuse Omron E3Z-D81: PNP selektif NO/NC jarak 100 mm.'],
+];
+
+// ── 17. Electrical: Contactor / Relay / Timer / OLR ──
+const CONTACTOR_RELAY_SPECS: Array<[string, string, string, number, string, string[], string]> = [
+  ['Schneider LC1D09BD', 'Contactor', '24VDC', 9, 'Schneider', ['LC1D09BD', 'LC1D09'], 'Magnetic Contactor TeSys D 9A (AC-3) koil 24VDC.'],
+  ['Schneider LC1D09M7', 'Contactor', '220VAC', 9, 'Schneider', ['LC1D09M7', 'LC1D09'], 'Magnetic Contactor TeSys D 9A (AC-3) koil 220VAC.'],
+  ['Schneider LC1D12M7', 'Contactor', '220VAC', 12, 'Schneider', ['LC1D12M7', 'LC1D12'], 'Magnetic Contactor TeSys D 12A (AC-3) koil 220VAC.'],
+  ['Schneider LC1D18BD', 'Contactor', '24VDC', 18, 'Schneider', ['LC1D18BD', 'LC1D18'], 'Magnetic Contactor TeSys D 18A (AC-3) koil 24VDC.'],
+  ['Schneider LC1D18M7', 'Contactor', '220VAC', 18, 'Schneider', ['LC1D18M7', 'LC1D18'], 'Magnetic Contactor TeSys D 18A (AC-3) koil 220VAC.'],
+  ['Schneider LC1D18Q7', 'Contactor', '380VAC', 18, 'Schneider', ['LC1D18Q7', 'LC1D18'], 'Magnetic Contactor TeSys D 18A (AC-3) koil 380VAC.'],
+  ['Schneider LC1D25M7', 'Contactor', '220VAC', 25, 'Schneider', ['LC1D25M7', 'LC1D25'], 'Magnetic Contactor TeSys D 25A (AC-3) koil 220VAC.'],
+  ['Schneider LC1D32M7', 'Contactor', '220VAC', 32, 'Schneider', ['LC1D32M7', 'LC1D32'], 'Magnetic Contactor TeSys D 32A (AC-3) koil 220VAC.'],
+  ['Schneider LC1D40AM7', 'Contactor', '220VAC', 40, 'Schneider', ['LC1D40AM7', 'LC1D40M7', 'LC1D40'], 'Magnetic Contactor TeSys D 40A (AC-3) koil 220VAC.'],
+  ['Schneider LC1D50AM7', 'Contactor', '220VAC', 50, 'Schneider', ['LC1D50AM7', 'LC1D50M7', 'LC1D50'], 'Magnetic Contactor TeSys D 50A (AC-3) koil 220VAC.'],
+  ['Schneider LC1D65AM7', 'Contactor', '220VAC', 65, 'Schneider', ['LC1D65AM7', 'LC1D65M7', 'LC1D65'], 'Magnetic Contactor TeSys D 65A (AC-3) koil 220VAC.'],
+  ['Omron MY2N-GS 24VDC', 'Relay', '24VDC', 5, 'Omron', ['MY2N-GS', 'MY2N-J', 'MY2N'], 'Mini power relay 8 pin DPDT 5A koil 24VDC.'],
+  ['Omron MY2N-GS 220VAC', 'Relay', '220VAC', 5, 'Omron', ['MY2N-GS', 'MY2N-J', 'MY2N'], 'Mini power relay 8 pin DPDT 5A koil 220VAC.'],
+  ['Omron MY4N-GS 24VDC', 'Relay', '24VDC', 3, 'Omron', ['MY4N-GS', 'MY4N-J', 'MY4N'], 'Mini power relay 14 pin 4PDT 3A koil 24VDC.'],
+  ['Omron MY4N-GS 220VAC', 'Relay', '220VAC', 3, 'Omron', ['MY4N-GS', 'MY4N-J', 'MY4N'], 'Mini power relay 14 pin 4PDT 3A koil 220VAC.'],
+  ['Omron G2R-2-SN 24VDC', 'Relay', '24VDC', 5, 'Omron', ['G2R-2-SN', 'G2R-2'], 'Slim PCB/socket relay DPDT 5A koil 24VDC.'],
+  ['Omron H3CR-A8 100-240VAC', 'Timer', '220VAC', 5, 'Omron', ['H3CR-A8', 'H3CR'], 'Multi-range timer analog 8 pin DIN 48×48mm koil 100-240VAC.'],
+  ['Omron H3CR-A8 24VDC', 'Timer', '24VDC', 5, 'Omron', ['H3CR-A8', 'H3CR'], 'Multi-range timer analog 8 pin koil 12-48VDC/24VAC.'],
+  ['Schneider LRD16 (9-13A)', 'Overload (OLR)', '380VAC', 13, 'Schneider', ['LRD16'], 'Thermal overload relay TeSys 9–13A untuk kontaktor LC1D09–LC1D32.'],
+  ['Schneider LRD21 (12-18A)', 'Overload (OLR)', '380VAC', 18, 'Schneider', ['LRD21'], 'Thermal overload relay TeSys 12–18A untuk kontaktor LC1D18–LC1D32.'],
+  ['Schneider LRD32 (23-32A)', 'Overload (OLR)', '380VAC', 32, 'Schneider', ['LRD32'], 'Thermal overload relay TeSys 23–32A untuk kontaktor LC1D25–LC1D38.'],
+  // Siemens SIRIUS 3RT2
+  ['Siemens 3RT2016-1AN21', 'Contactor', '220VAC', 9, 'Siemens', ['3RT2016-1AN21', '3RT2016'], 'Contactor Siemens SIRIUS S00 9A (4kW) koil 220VAC.'],
+  ['Siemens 3RT2016-1BB41', 'Contactor', '24VDC', 9, 'Siemens', ['3RT2016-1BB41', '3RT2016'], 'Contactor Siemens SIRIUS S00 9A (4kW) koil 24VDC.'],
+  ['Siemens 3RT2017-1AN21', 'Contactor', '220VAC', 12, 'Siemens', ['3RT2017-1AN21', '3RT2017'], 'Contactor Siemens SIRIUS S00 12A (5.5kW) koil 220VAC.'],
+  ['Siemens 3RT2024-1AN20', 'Contactor', '220VAC', 12, 'Siemens', ['3RT2024-1AN20', '3RT2024'], 'Contactor Siemens SIRIUS S0 12A koil 220VAC.'],
+  ['Siemens 3RT2026-1AN20', 'Contactor', '220VAC', 25, 'Siemens', ['3RT2026-1AN20', '3RT2026'], 'Contactor Siemens SIRIUS S0 25A (11kW) koil 220VAC.'],
+  ['Siemens 3RT2027-1AN20', 'Contactor', '220VAC', 32, 'Siemens', ['3RT2027-1AN20', '3RT2027'], 'Contactor Siemens SIRIUS S0 32A (15kW) koil 220VAC.'],
+  // LS Electric Metasol MC
+  ['LS MC-9b 220VAC', 'Contactor', '220VAC', 9, 'LS', ['MC-9b', 'MC9b'], 'Contactor LS Metasol MC-9b 9A (AC-3) koil 220VAC.'],
+  ['LS MC-12b 220VAC', 'Contactor', '220VAC', 12, 'LS', ['MC-12b', 'MC12b'], 'Contactor LS Metasol MC-12b 12A (AC-3) koil 220VAC.'],
+  ['LS MC-18b 220VAC', 'Contactor', '220VAC', 18, 'LS', ['MC-18b', 'MC18b'], 'Contactor LS Metasol MC-18b 18A (AC-3) koil 220VAC.'],
+  ['LS MC-22b 220VAC', 'Contactor', '220VAC', 22, 'LS', ['MC-22b', 'MC22b'], 'Contactor LS Metasol MC-22b 22A (AC-3) koil 220VAC.'],
+  ['LS MC-32a 220VAC', 'Contactor', '220VAC', 32, 'LS', ['MC-32a', 'MC32a'], 'Contactor LS Metasol MC-32a 32A (AC-3) koil 220VAC.'],
+  ['LS MC-40a 220VAC', 'Contactor', '220VAC', 40, 'LS', ['MC-40a', 'MC40a'], 'Contactor LS Metasol MC-40a 40A (AC-3) koil 220VAC.'],
+  // Chint NXC
+  ['Chint NXC-09 220VAC', 'Contactor', '220VAC', 9, 'Chint', ['NXC-09', 'NXC09'], 'Contactor Chint NXC-09 9A (AC-3) koil 220VAC.'],
+  ['Chint NXC-12 220VAC', 'Contactor', '220VAC', 12, 'Chint', ['NXC-12', 'NXC12'], 'Contactor Chint NXC-12 12A (AC-3) koil 220VAC.'],
+  ['Chint NXC-18 220VAC', 'Contactor', '220VAC', 18, 'Chint', ['NXC-18', 'NXC18'], 'Contactor Chint NXC-18 18A (AC-3) koil 220VAC.'],
+  ['Chint NXC-25 220VAC', 'Contactor', '220VAC', 25, 'Chint', ['NXC-25', 'NXC25'], 'Contactor Chint NXC-25 25A (AC-3) koil 220VAC.'],
+  ['Chint NXC-32 220VAC', 'Contactor', '220VAC', 32, 'Chint', ['NXC-32', 'NXC32'], 'Contactor Chint NXC-32 32A (AC-3) koil 220VAC.'],
+  // Mitsubishi S-T
+  ['Mitsubishi S-T10 220VAC', 'Contactor', '220VAC', 9, 'Mitsubishi', ['S-T10'], 'Contactor Mitsubishi MS-T S-T10 9A (AC-3) koil 220VAC.'],
+  ['Mitsubishi S-T12 220VAC', 'Contactor', '220VAC', 12, 'Mitsubishi', ['S-T12'], 'Contactor Mitsubishi MS-T S-T12 12A (AC-3) koil 220VAC.'],
+  ['Mitsubishi S-T20 220VAC', 'Contactor', '220VAC', 20, 'Mitsubishi', ['S-T20'], 'Contactor Mitsubishi MS-T S-T20 20A (AC-3) koil 220VAC.'],
+  ['Mitsubishi S-T21 220VAC', 'Contactor', '220VAC', 21, 'Mitsubishi', ['S-T21'], 'Contactor Mitsubishi MS-T S-T21 21A (AC-3) koil 220VAC.'],
+  ['Mitsubishi S-T32 220VAC', 'Contactor', '220VAC', 32, 'Mitsubishi', ['S-T32'], 'Contactor Mitsubishi MS-T S-T32 32A (AC-3) koil 220VAC.'],
+];
+
+// ── 18. Electrical: MCCB / NFB ──
+const MCCB_SPECS: Array<[string, number, string, number, string, string[], string]> = [
+  ['EZC100F3063 (63A 3P)', 63, '3P', 10, 'Schneider', ['EZC100F3063', 'EZC100'], 'MCCB Schneider EasyPact EZC100F 3 Pole 63A 10kA.'],
+  ['EZC100F3100 (100A 3P)', 100, '3P', 10, 'Schneider', ['EZC100F3100', 'EZC100'], 'MCCB Schneider EasyPact EZC100F 3 Pole 100A 10kA.'],
+  ['NSX100F 63A 3P', 63, '3P', 36, 'Schneider', ['NSX100F', 'LV429632'], 'MCCB Schneider Compact NSX100F 3 Pole 63A 36kA.'],
+  ['NSX100F 100A 3P', 100, '3P', 36, 'Schneider', ['NSX100F', 'LV429630'], 'MCCB Schneider Compact NSX100F 3 Pole 100A 36kA.'],
+  ['NF125-CV 3P 100A', 100, '3P', 25, 'Mitsubishi', ['NF125-CV', 'NF125'], 'NFB / MCCB Mitsubishi WS-V NF125-CV 3 Pole 100A 25kA.'],
+  ['NM1-125S/3300 63A 3P', 63, '3P', 25, 'Chint', ['NM1-125S', 'NM1-125'], 'MCCB Chint NM1-125S 3 Pole 63A 25kA.'],
+  ['NM1-125S/3300 100A 3P', 100, '3P', 25, 'Chint', ['NM1-125S', 'NM1-125'], 'MCCB Chint NM1-125S 3 Pole 100A 25kA.'],
+  ['ABN103c 60A 3P', 60, '3P', 18, 'LS', ['ABN103c', 'ABN103'], 'MCCB LS Electric Susol ABN103c 3 Pole 60A 18kA.'],
+  ['ABN103c 100A 3P', 100, '3P', 18, 'LS', ['ABN103c', 'ABN103'], 'MCCB LS Electric Susol ABN103c 3 Pole 100A 18kA.'],
+  ['3VA1110-4ED32 100A 3P', 100, '3P', 36, 'Siemens', ['3VA1110-4ED32', '3VA1110'], 'MCCB Siemens SENTRON 3VA1 3 Pole 100A 36kA.'],
 ];
 
 export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
-  ...EXTENDED_BEARING_SPECS.map(([code, family, idMm, odMm, wMm, notes]) =>
-    makeRef(`brg_ext_${code}`, 'bearing', 'Bearing (Bola Radial)', `${idMm}x${odMm}x${wMm}`, ['ID', 'OD', 'W'], { ID: idMm, OD: odMm, W: wMm }, `${code} — ${family}`, notes),
-  ),
+  ...EXTENDED_BEARING_SPECS.map(([code, family, idMm, odMm, wMm, notes]) => {
+    const splitCodes = code
+      .split(/\s*\/\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return makeRef(
+      `brg_ext_${code}`,
+      'bearing',
+      'Bearing (Bola Radial)',
+      `${idMm}x${odMm}x${wMm}`,
+      ['ID', 'OD', 'W'],
+      { ID: idMm, OD: odMm, W: wMm },
+      `${code} — ${family}`,
+      notes,
+      undefined,
+      splitCodes,
+    );
+  }),
   ...ORING_SPECS.map(([code, family, cs, id]) => {
     const od = Number((id + 2 * cs).toFixed(2));
-    return makeRef(`oring_${code}`, 'oring', 'O-Ring', `${cs}x${id}`, ['CS', 'ID'], { CS: cs, ID: id, OD: od }, `${code} — ${family}`, `${family} ${code}: CS=${cs} mm × ID=${id} mm (OD ≈ ${od} mm).`);
+    const bareCode = code.replace(/^JIS\s+/i, '').trim();
+    const codes = bareCode !== code ? [code, bareCode] : [code];
+    return makeRef(
+      `oring_${code}`,
+      'oring',
+      'O-Ring',
+      `${cs}x${id}`,
+      ['CS', 'ID'],
+      { CS: cs, ID: id, OD: od },
+      `${code} — ${family}`,
+      `${family} ${code}: CS=${cs} mm × ID=${id} mm (OD ≈ ${od} mm).`,
+      undefined,
+      codes,
+    );
   }),
-  ...VBELT_SPECS.map(([code, topW, h, li, notes]) =>
-    makeRef(`vbelt_${code}`, 'v_belt', 'V-Belt', `${li}x${topW}x${h}`, ['ID', 'OD', 'W'], { ID: li, OD: topW, W: h }, `V-Belt ${code}`, notes),
-  ),
-  ...TIMING_BELT_SPECS.map(([code, pitch, w, lp, notes]) =>
-    makeRef(`tbelt_${code}`, 'timing_belt', 'Timing Belt', `${lp}x${pitch}x${w}`, ['ID', 'OD', 'W'], { ID: lp, OD: pitch, W: w }, `Timing Belt ${code}`, notes),
-  ),
-  ...OIL_SEAL_SPECS.map(([code, id, od, w, notes]) =>
-    makeRef(`oseal_${code}`, 'oil_seal', 'Oil Seal', `${id}x${od}x${w}`, ['ID', 'OD', 'W'], { ID: id, OD: od, W: w }, code, notes),
-  ),
-  ...HYD_SEAL_SPECS.map(([code, id, od, w, notes]) =>
-    makeRef(`hseal_${code}`, 'rod_wiper_seal', 'Rod / Wiper / Piston Seal', `${id}x${od}x${w}`, ['ID', 'OD', 'W'], { ID: id, OD: od, W: w }, code, notes),
-  ),
-  ...SNAP_RING_SPECS.map(([code, id, od, s, notes]) =>
-    makeRef(`snap_${code}`, 'snap_ring', 'Snap Ring / Circlip', `${id}x${od}x${s}`, ['ID', 'OD', 'W'], { ID: id, OD: od, W: s }, code, notes),
-  ),
-  ...CHAIN_SPECS.map(([code, notes]) =>
-    makeRef(`chain_${code}`, 'chain_sprocket', 'Rantai & Sprocket', code.split(' ')[0], [], {}, `Roller Chain ${code}`, notes),
-  ),
-  ...BOLT_SPECS.map(([code, m, head, l, notes]) =>
-    makeRef(`bolt_${code}`, 'fastener', 'Baut / Screw / Ring', `${m}x${l}`, ['ID', 'W'], { ID: m, OD: head, W: l }, `Baut Metrik ${code}`, notes),
-  ),
-  ...FLANGE_SPECS.map(([code, notes]) =>
-    makeRef(`flange_${code}`, 'pipe_fitting', 'Fitting Pipa & Flendes', code, [], {}, code, notes),
-  ),
-  ...PNEU_SPECS.map(([code, ptId, notes]) =>
+  ...VBELT_SPECS.map(([code, topW, h, li, profile, notes]) =>
     makeRef(
-      `pneu_${code}`,
-      ptId,
-      ptId === 'pneumatic_cylinder' ? 'Silinder Pneumatik' : 'Push-In Fitting Pneumatik',
-      code,
-      [],
-      {},
-      `Festo ${code}`,
+      `vbelt_${code}`,
+      'v_belt',
+      'V-Belt',
+      `${li}x${topW}x${h}`,
+      ['ID', 'OD', 'W'],
+      { ID: li, OD: topW, W: h },
+      `V-Belt ${code}`,
       notes,
+      { PROFILE: profile },
+      [code, code.replace(/-/g, '')],
     ),
   ),
-  ...BUSHING_SPECS.map(([code, id, od, l]) =>
-    makeRef(`bush_${code}`, 'bushing', 'Bushing / Sleeve / DU Bush', `${id}x${od}x${l}`, ['ID', 'OD', 'W'], { ID: id, OD: od, W: l }, `Bushing ${code}`, `Dry bushing/DU/MB ${code}: ID=${id} mm × OD=${od} mm × L=${l} mm.`),
+  ...TIMING_BELT_SPECS.map(([code, pitch, w, lp, notes]) =>
+    makeRef(
+      `tbelt_${code}`,
+      'timing_belt',
+      'Timing Belt',
+      `${lp}x${pitch}x${w}`,
+      ['ID', 'OD', 'W'],
+      { ID: lp, OD: pitch, W: w },
+      `Timing Belt ${code}`,
+      notes,
+      { PROFILE: code.replace(/^HTD\s+/i, '') },
+      [code],
+    ),
   ),
-  ...CABLE_SPECS.map(([code, mm2, od, core, notes]) =>
-    makeRef(`cable_${code}`, 'cable', 'Kabel & Skun', `${core}x${mm2}`, ['W', 'ID'], { ID: mm2, OD: od, W: core }, `Kabel ${code}`, notes),
+  ...OIL_SEAL_SPECS.map(([code, id, od, w, notes]) =>
+    makeRef(
+      `oseal_${code}`,
+      'oil_seal',
+      'Oil Seal',
+      `${id}x${od}x${w}`,
+      ['ID', 'OD', 'W'],
+      { ID: id, OD: od, W: w },
+      code,
+      notes,
+      undefined,
+      [code, `${id}x${od}x${w}`],
+    ),
   ),
-  ...BATTERY_SPECS.map(([code, notes]) =>
-    makeRef(`batt_${code}`, 'battery', 'Baterai / Accu', code.split(' ')[0], [], {}, `Baterai ${code}`, notes),
+  ...HYD_SEAL_SPECS.map(([code, id, od, w, notes]) => {
+    const compact = code.replace(/\s+/g, '');
+    const hyphenated = code.replace(/\s+/g, '-');
+    return makeRef(
+      `hseal_${code}`,
+      'rod_wiper_seal',
+      'Rod / Wiper / Piston Seal',
+      `${id}x${od}x${w}`,
+      ['ID', 'OD', 'W'],
+      { ID: id, OD: od, W: w },
+      code,
+      notes,
+      undefined,
+      Array.from(new Set([code, hyphenated, compact])),
+    );
+  }),
+  ...SNAP_RING_SPECS.map(([code, id, od, s, notes]) => {
+    const shortMatch = code.match(/\b([SHE]-\d+(?:\.\d+)?)$/i);
+    const shortCode = shortMatch ? shortMatch[1] : '';
+    const typ = shortCode.startsWith('S')
+      ? 'S (External DIN 471)'
+      : shortCode.startsWith('H')
+        ? 'H (Internal DIN 472)'
+        : 'E (E-Clip DIN 6799)';
+    const codes = shortCode ? [shortCode, shortCode.replace('-', ''), code] : [code];
+    return makeRef(
+      `snap_${code}`,
+      'snap_ring',
+      'Snap Ring / Circlip',
+      `${id}x${od}x${s}`,
+      ['ID', 'OD', 'W'],
+      { ID: id, OD: od, W: s },
+      code,
+      notes,
+      { TYPE: typ },
+      codes,
+    );
+  }),
+  ...CHAIN_SPECS.map(([code, notes]) => {
+    const ser = code.split(' ')[0];
+    return makeRef(
+      `chain_${code}`,
+      'chain_sprocket',
+      'Rantai & Sprocket',
+      ser,
+      [],
+      {},
+      `Roller Chain ${code}`,
+      notes,
+      { SERIES: ser },
+      [ser],
+    );
+  }),
+  ...BOLT_SPECS.map(([code, m, head, l, notes]) => {
+    const mCode = code.split(' ')[0];
+    return makeRef(
+      `bolt_${code}`,
+      'fastener',
+      'Baut / Screw / Ring',
+      `${m}x${l}`,
+      ['ID', 'W'],
+      { ID: m, OD: head, W: l },
+      `Baut Metrik ${code}`,
+      notes,
+      undefined,
+      [mCode],
+    );
+  }),
+  ...FLANGE_SPECS.map(([code, notes]) =>
+    makeRef(`flange_${code}`, 'pipe_fitting', 'Fitting Pipa & Flendes', code, [], {}, code, notes, undefined, [code]),
+  ),
+  ...PNEU_SPECS.map(([code, ptId, notes]) => {
+    const brandMatch = code.match(/^(SMC|CKD)\s+(.+)$/i);
+    const brand = brandMatch ? brandMatch[1].toUpperCase() : 'Festo';
+    const modelCode = brandMatch ? brandMatch[2].trim() : code;
+    const title = brandMatch ? `${brand} ${modelCode}` : `Festo ${code}`;
+    if (ptId === 'pneumatic_cylinder') {
+      const m = modelCode.match(/^([A-Z0-9]+)-(\d+)-(\d+)$/i);
+      const specVals: Record<string, string> = {
+        BRAND: brand,
+        ...(m ? { SERIES: m[1].toUpperCase() } : {}),
+      };
+      const numVals: Record<string, number> = m
+        ? { BORE: Number(m[2]), STROKE: Number(m[3]) }
+        : {};
+      return makeRef(
+        `pneu_${code}`,
+        ptId,
+        'Silinder Pneumatik',
+        modelCode,
+        ['BORE', 'STROKE'],
+        numVals,
+        title,
+        notes,
+        specVals,
+        [modelCode],
+      );
+    }
+    const mFit = modelCode.match(/^([A-Z]+)-(?:([GR]\d\/\d)-)?(\d+)$/i);
+    const mSmc = modelCode.match(/^(KQ2[A-Z])(\d{2})-(\d{2}[A-Z]*)$/i);
+    const fitSpecs: Record<string, string> = mFit
+      ? {
+          BRAND: brand,
+          TYPE: mFit[1],
+          ...(mFit[2] ? { THREAD: mFit[2] } : {}),
+          TUBE: mFit[3],
+        }
+      : mSmc
+        ? {
+            BRAND: brand,
+            TYPE: mSmc[1],
+            TUBE: String(Number(mSmc[2])),
+          }
+        : { BRAND: brand };
+    return makeRef(
+      `pneu_${code}`,
+      ptId,
+      'Push-In Fitting Pneumatik',
+      modelCode,
+      [],
+      {},
+      title,
+      notes,
+      fitSpecs,
+      [modelCode],
+    );
+  }),
+  ...BUSHING_SPECS.map(([code, id, od, l]) => {
+    const splitCodes = code
+      .split(/\s*\/\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return makeRef(
+      `bush_${code}`,
+      'bushing',
+      'Bushing / Sleeve / DU Bush',
+      `${id}x${od}x${l}`,
+      ['ID', 'OD', 'W'],
+      { ID: id, OD: od, W: l },
+      `Bushing ${code}`,
+      `Dry bushing/DU/MB ${code}: ID=${id} mm × OD=${od} mm × L=${l} mm.`,
+      undefined,
+      splitCodes,
+    );
+  }),
+  ...CABLE_SPECS.map(([code, mm2, od, core, notes]) => {
+    const kind = code.split(' ')[0];
+    return makeRef(
+      `cable_${code}`,
+      'cable',
+      'Kabel & Skun',
+      `${core}x${mm2}`,
+      ['W', 'ID'],
+      { ID: mm2, OD: od, W: core },
+      `Kabel ${code}`,
+      notes,
+      { TYPE: kind },
+      [code, `${kind} ${core}x${mm2}`],
+    );
+  }),
+  ...BATTERY_SPECS.map(([code, volt, cap, notes]) => {
+    const primary = code.split(' ')[0];
+    const altMatch = code.match(/\(([^)]+)\)/);
+    const slashSplit = code.split(/\s*\/\s*/).map((s) => s.trim()).filter(Boolean);
+    const codes = Array.from(new Set([primary, ...(altMatch ? [altMatch[1]] : []), ...slashSplit]));
+    return makeRef(
+      `batt_${code}`,
+      'battery',
+      'Baterai / Accu',
+      primary,
+      [],
+      { VOLT: volt },
+      `Baterai ${code}`,
+      notes,
+      { CODE: primary, CAP: cap },
+      codes,
+    );
+  }),
+  ...HOSE_TUBING_SPECS.map(([code, od, id, mat, searchCodes, notes]) =>
+    makeRef(
+      `tube_${code}`,
+      'hose_tubing',
+      'Selang / Tubing / Pipa',
+      `${od}x${id}`,
+      ['OD', 'ID'],
+      { OD: od, ID: id },
+      code,
+      notes,
+      { MAT: mat },
+      searchCodes,
+    ),
+  ),
+  ...INVERTER_SPECS.map(([code, kw, vin, brand, searchCodes, notes]) =>
+    makeRef(
+      `inv_${code}`,
+      'inverter',
+      'Inverter / VFD',
+      `${kw}kW ${vin}`,
+      ['KW'],
+      { KW: kw },
+      `${brand} ${code} (${kw} kW ${vin})`,
+      notes,
+      { VIN: vin, BRAND: brand },
+      searchCodes,
+    ),
+  ),
+  ...MCB_SPECS.map(([code, amp, pole, brand, searchCodes, notes]) =>
+    makeRef(
+      `mcb_${code}`,
+      'mcb',
+      'MCB / Circuit Breaker',
+      `${amp}A ${pole}`,
+      ['AMP'],
+      { AMP: amp },
+      `${brand} ${code}`,
+      notes,
+      { POLE: pole, BRAND: brand },
+      searchCodes,
+    ),
+  ),
+  ...SENSOR_SPECS.map(([code, out, volt, contact, dist, searchCodes, notes]) =>
+    makeRef(
+      `sens_${code}`,
+      'sensor',
+      'Sensor (Proximity / Photo)',
+      `${out} ${contact} ${dist}mm`,
+      ['DIST'],
+      { DIST: dist },
+      `${code} (${out} · ${contact} · ${dist} mm)`,
+      notes,
+      { OUT: out, VOLT: volt, CONTACT: contact },
+      searchCodes,
+    ),
+  ),
+  ...CONTACTOR_RELAY_SPECS.map(([code, kind, coil, amp, brand, searchCodes, notes]) =>
+    makeRef(
+      `ctrl_${code}`,
+      'contactor_relay',
+      'Contactor / Relay / Timer / OLR',
+      `${kind} ${amp}A ${coil}`,
+      ['AMP'],
+      { AMP: amp },
+      `${code} (${kind} · ${amp}A · ${coil})`,
+      notes,
+      { KIND: kind, COIL: coil, BRAND: brand },
+      searchCodes,
+    ),
+  ),
+  ...MCCB_SPECS.map(([code, amp, pole, ka, brand, searchCodes, notes]) =>
+    makeRef(
+      `mccb_${code}`,
+      'mccb',
+      'MCCB / NFB / ELCB / RCBO',
+      `${amp}A ${pole} ${ka}kA`,
+      ['AMP', 'KA'],
+      { AMP: amp, KA: ka },
+      `${brand} ${code}`,
+      notes,
+      { POLE: pole, BRAND: brand },
+      searchCodes,
+    ),
   ),
 ];
 
@@ -409,8 +938,13 @@ export const STANDARD_CATALOG_SUMMARY = [
   { key: 'chain', label: 'Roller Chain DIN / ANSI', count: CHAIN_SPECS.length },
   { key: 'bolt', label: 'Baut Metrik ISO 4762/4017/7991', count: BOLT_SPECS.length },
   { key: 'flange', label: 'Flange JIS 10K/PN16 & Triclover', count: FLANGE_SPECS.length },
-  { key: 'pneu', label: 'Festo Silinder & QS Fitting', count: PNEU_SPECS.length },
+  { key: 'pneu', label: 'Silinder & Fitting Pneumatik (Festo/SMC/CKD)', count: PNEU_SPECS.length },
   { key: 'bushing', label: 'Bushing DU / MB', count: BUSHING_SPECS.length },
+  { key: 'tubing', label: 'Selang & Tubing PU/PTFE', count: HOSE_TUBING_SPECS.length },
   { key: 'cable', label: 'Kabel Standar NYA/NYM/NYY', count: CABLE_SPECS.length },
   { key: 'battery', label: 'Baterai & Koin PLC', count: BATTERY_SPECS.length },
+  { key: 'inverter', label: 'Elektrik: Inverter / VFD', count: INVERTER_SPECS.length },
+  { key: 'mcb_mccb', label: 'Elektrik: MCB & MCCB / NFB', count: MCB_SPECS.length + MCCB_SPECS.length },
+  { key: 'sensor', label: 'Elektrik: Proximity & Photo Sensor', count: SENSOR_SPECS.length },
+  { key: 'contactor', label: 'Elektrik: Contactor / Relay / Timer / OLR', count: CONTACTOR_RELAY_SPECS.length },
 ];
