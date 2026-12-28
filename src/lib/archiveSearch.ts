@@ -1,5 +1,5 @@
 import { extractSynonymGroupTokens } from '../constants/defaults';
-import { normalizeDashes } from './codeParser';
+import { extractDisplayPartCode, normalizeDashes } from './codeParser';
 import type {
   DimParamDef,
   Machine,
@@ -86,12 +86,14 @@ export function getArchiveCountByType(
 export function extractArchiveSearchCodes(ref: SavedDimensionRef): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  const push = (raw: string) => {
+  const allowShortTimingProfile = ref.partTypeId === 'timing_belt';
+  const push = (raw: string, fromExplicitCodes = false) => {
     const clean = normalizeDashes(raw).trim();
-    if (clean.length < 2) return;
+    const isShortTiming = fromExplicitCodes && allowShortTimingProfile && /^(?:L|H)$/i.test(clean);
+    if (clean.length < 2 && !isShortTiming) return;
     const upper = clean.toUpperCase();
     if (NOISE_CODE_SET.has(upper)) return;
-    if (/^\d+(?:[.,]\d+)?(?:\s*[x*]\s*\d+(?:[.,]\d+)?)+$/i.test(clean)) return;
+    if (/^\d+(?:[.,]\d+)?(?:\s*[x×*]\s*\d+(?:[.,]\d+)?)+$/i.test(clean)) return;
     if (!seen.has(upper)) {
       seen.add(upper);
       out.push(clean);
@@ -99,7 +101,7 @@ export function extractArchiveSearchCodes(ref: SavedDimensionRef): string[] {
   };
 
   if (ref.searchCodes && ref.searchCodes.length > 0) {
-    for (const c of ref.searchCodes) push(c);
+    for (const c of ref.searchCodes) push(c, true);
   }
 
   if (out.length > 0) return out;
@@ -215,12 +217,15 @@ function checkElectricalRatingMatch(
   const nextIdx = ladder.findIndex((v) => v > target + 0.01);
   if (nextIdx >= 0) {
     const nextStd = ladder[nextIdx];
-    // Handle regional paired ratings like 3.7 kW (JIS/Delta/Mitsubishi) vs 4.0 kW (IEC/Schneider)
-    const isPairedStep =
-      key === 'KW' &&
-      nextIdx + 1 < ladder.length &&
-      ((nextStd === 3.7 && ladder[nextIdx + 1] === 4) || (nextStd === 3 && ladder[nextIdx + 1] === 3.7));
-    const upperBound = isPairedStep ? ladder[nextIdx + 1] : nextStd;
+    // Handle regional paired ratings like 3.0 / 3.7 kW (JIS/Delta/Mitsubishi) & 4.0 kW (IEC/Schneider/Siemens)
+    let upperBound = nextStd;
+    if (key === 'KW') {
+      if (nextStd === 3 && ladder[nextIdx + 1] === 3.7 && ladder[nextIdx + 2] === 4) {
+        upperBound = 4;
+      } else if (nextIdx + 1 < ladder.length && nextStd === 3.7 && ladder[nextIdx + 1] === 4) {
+        upperBound = 4;
+      }
+    }
     if (refVal <= upperBound + 0.05 && refVal >= target * 1.001) {
       return {
         matched: true,
@@ -258,6 +263,17 @@ function matchesTextOrSelectRef(
     if (svNorm === cleanIn || svBase === baseOption) return true;
     if (svNorm.includes(cleanIn) || (baseOption.length >= 2 && svNorm.includes(baseOption))) return true;
     if (altParen && svNorm.includes(altParen)) return true;
+    const inCompact = baseOption.replace(/[\s\-_]+/g, '');
+    const svCompact = svBase.replace(/[\s\-_]+/g, '');
+    if (inCompact.length >= 2 && svCompact === inCompact) return true;
+    if ((svBase === 'flange' && baseOption === 'flendes') || (svBase === 'flendes' && baseOption === 'flange')) {
+      return true;
+    }
+    if (paramKey === 'THREAD') {
+      const mIn = baseOption.match(/^[gr]?(\d+\/\d+)$/i);
+      const mSv = svBase.match(/^[gr]?(\d+\/\d+)$/i);
+      if (mIn && mSv && mIn[1] === mSv[1]) return true;
+    }
     return false;
   }
 
@@ -276,6 +292,8 @@ function matchesTextOrSelectRef(
   }
 
   const candidateTerms = [cleanIn, baseOption, altParen].filter((t) => t.length >= 2);
+  if (baseOption === 'flendes' || cleanIn === 'flendes') candidateTerms.push('flange');
+  if (baseOption === 'flange' || cleanIn === 'flange') candidateTerms.push('flendes');
   if (candidateTerms.length > 0) {
     return candidateTerms.some((t) => blob.includes(t));
   }
@@ -354,12 +372,22 @@ export function matchArchiveRefsByParamsWithMeta(params: {
   if (numericChecks.length === 0 && textChecks.length === 0) return [];
 
   const matched: ArchiveRefMatchMeta[] = [];
+  const hasTimingFamilyFilter = textChecks.length > 0 || numericChecks.some((x) => x.key === 'OD');
+  const hasOtherBoltFilter = numericChecks.some((x) => x.key !== 'W');
   for (const ref of candidates) {
     let ok = true;
     let isRatingStepUp = false;
     const stepLabels: string[] = [];
+    const isSeededTimingPitchFamily = ref.id.startsWith('ref_std_tbelt_') && hasTimingFamilyFilter;
+    const isSeededBoltSample = ref.id.startsWith('ref_std_bolt_') && hasOtherBoltFilter;
 
     for (const nc of numericChecks) {
+      if (isSeededTimingPitchFamily && (nc.key === 'ID' || nc.key === 'W')) {
+        continue;
+      }
+      if (isSeededBoltSample && nc.key === 'W') {
+        continue;
+      }
       const refVal = parseNumericRefValue(ref, nc.key, isElectricalOrGeneric, nc.unit);
       if (refVal === null) {
         ok = false;
@@ -421,21 +449,101 @@ export function matchArchiveRefsByParams(params: {
   return matchArchiveRefsByParamsWithMeta(params).map((m) => m.ref);
 }
 
-function buildCodeBoundaryRegex(code: string): RegExp | null {
+function escapeRegexLiteral(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildFlexibleTokenPattern(token: string, partTypeId: string): string {
+  const norm = normalizeDashes(token).trim();
+  if (/^\d+(?:[.,]\d+)?(?:[x×*]\d+(?:[.,]\d+)?)+$/i.test(norm)) {
+    return norm
+      .split(/[x×*]/i)
+      .map((n) => escapeRegexLiteral(n).replace(/\\\./g, '[.,]'))
+      .join('\\s*[x×*\\-]\\s*');
+  }
+
+  const hyphenParts = norm.split(/[-]+/).filter(Boolean);
+  const compiledHyphenParts = hyphenParts.map((chunk) => {
+    // Allow optional spacing/hyphen between letter-digit transitions (e.g. P18 <-> P-18, UCP205 <-> UCP-205, LC1D18 <-> LC1-D18)
+    const splitPieces = chunk
+      .replace(/([A-Za-z])(\d)/g, '$1\0$2')
+      .replace(/(\d)([A-Za-z])/g, '$1\0$2')
+      .split('\0')
+      .filter(Boolean);
+    return splitPieces
+      .map((p) => {
+        const esc = escapeRegexLiteral(p);
+        return /^\d+\.\d+$/.test(p) ? esc.replace(/\\\./g, '[.,]') : esc;
+      })
+      .join('[-\\s]?');
+  });
+
+  const joiner = partTypeId === 'pneumatic_cylinder' ? '[-\\s]*[x×*]?[-\\s]*' : '[-\\s]?';
+  return compiledHyphenParts.join(joiner);
+}
+
+function buildSingleCodeRegex(norm: string, partTypeId: string): RegExp | null {
+  if (!norm) return null;
+  if (partTypeId === 'timing_belt' && /^(?:MXL|XL|L|H)$/i.test(norm)) {
+    const esc = escapeRegexLiteral(norm);
+    return new RegExp(
+      `(?:(?:^|[^a-z0-9])${esc}(?=$|[^a-z0-9])|(?:^|[^a-z0-9])\\d{2,4}${esc}\\d{2,4}(?=$|[^a-z0-9]))`,
+      'i',
+    );
+  }
+
+  const spaceParts = norm.split(/\s+/).filter(Boolean);
+  if (spaceParts.length === 0) return null;
+  const joined = spaceParts.map((sp) => buildFlexibleTokenPattern(sp, partTypeId)).join('[-\\s]?');
+
+  let trailing: string;
+  if (partTypeId === 'oring') {
+    trailing = '(?=$|[^a-z0-9])';
+  } else if (/\d$/.test(norm)) {
+    trailing =
+      '(?=$|[^a-z0-9]|[x×*](?=\\d)|(?:[-/\\s]?(?:2rs(?:r|h|1)?|2nse\\d*|2z|zzc[234]|2rsc[234]|rs|zz|z|open|llu|ddu|c[234]|du|bu|bk|cb|jr|nr|k|n|e|mm[2²]?|amp|a|v|kw))(?=$|[^a-z0-9]))';
+  } else {
+    trailing = '(?=$|[^a-z0-9]|[a-z]{1,2}(?=$|[^a-z0-9]))';
+  }
+
+  try {
+    return new RegExp(`(?:^|[^a-z0-9])${joined}${trailing}`, 'i');
+  } catch {
+    return null;
+  }
+}
+
+interface CompiledCodeMatcher {
+  code: string;
+  regex: RegExp;
+  tokenRegexes: RegExp[];
+  strong: boolean;
+}
+
+function compileCodeMatcher(code: string, partTypeId: string): CompiledCodeMatcher | null {
   const norm = normalizeDashes(code).trim();
-  if (norm.length < 2) return null;
-  // Allow flexible spacing/hyphen between letter-digit or space-separated parts (e.g. P18 matches P-18, A-51 matches A51 or A 51)
-  const escapedParts = norm
-    .split(/[\s-]+/)
-    .filter(Boolean)
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  if (escapedParts.length === 0) return null;
-  const joined = escapedParts.join('[-\\s]?');
-  // Allow standard bearing/electrical closure suffixes directly attached (ZZ, 2RS, C3, M7, etc.), while rejecting extra digits!
-  return new RegExp(
-    `(?:^|[^a-z0-9])${joined}(?=$|[^a-z0-9]|(?:2rsr|2rsh|2rs|rs|zz|2z|z|open|llu|ddu|c[234]|du|m7|q7|b7|bd)(?=$|[^a-z0-9]))`,
-    'i',
-  );
+  const isShortTiming = partTypeId === 'timing_belt' && /^(?:L|H)$/i.test(norm);
+  if (norm.length < 2 && !isShortTiming) return null;
+  const regex = buildSingleCodeRegex(norm, partTypeId);
+  if (!regex) return null;
+
+  const spaceTokens = norm.split(/\s+/).filter(Boolean);
+  let tokenRegexes: RegExp[] = [];
+  if (spaceTokens.length >= 2 && norm.replace(/\s+/g, '').length >= 4) {
+    const built = spaceTokens
+      .map((t) => buildSingleCodeRegex(t, partTypeId))
+      .filter((r): r is RegExp => r !== null);
+    if (built.length === spaceTokens.length) {
+      tokenRegexes = built;
+    }
+  }
+
+  return {
+    code,
+    regex,
+    tokenRegexes,
+    strong: isStrongIndustrialCode(code),
+  };
 }
 
 function isStrongIndustrialCode(code: string): boolean {
@@ -505,18 +613,14 @@ export function findArchiveAssistedStockMatches(options: {
       }
     }
   }
-  const kwCompacts = kwList.map((k) => ({ kw: k, compact: k.replace(/[\s\-_]+/g, '') }));
+  const kwCompacts = kwList.map((k) => ({ kw: k, compact: k.replace(/[\s\-_.]+/g, '') }));
 
   const compiledRefs = effectiveMeta
     .map((meta) => {
       const codes = extractArchiveSearchCodes(meta.ref);
       const matchers = codes
-        .map((c) => ({
-          code: c,
-          regex: buildCodeBoundaryRegex(c),
-          strong: isStrongIndustrialCode(c),
-        }))
-        .filter((m): m is { code: string; regex: RegExp; strong: boolean } => m.regex !== null);
+        .map((c) => compileCodeMatcher(c, meta.ref.partTypeId || activeType.id))
+        .filter((m): m is CompiledCodeMatcher => m !== null);
       return { meta, matchers };
     })
     .filter((entry) => entry.matchers.length > 0);
@@ -539,16 +643,24 @@ export function findArchiveAssistedStockMatches(options: {
     if (inStockOnly && !(p.saldo !== null && p.saldo > 0)) continue;
 
     const machine = machineMap.get(p.machineCode);
-    const pieces = [p.namaBarang];
+    const displayKode = extractDisplayPartCode(p.kode);
+    const pieces = [
+      p.namaBarang,
+      p.kode,
+      ...(displayKode && displayKode !== p.kode ? [displayKode] : []),
+    ];
     if (includeHashtags) pieces.push(...p.hashtags, ...(machine?.hashtags || []));
     if (includeNotes) pieces.push(...p.notes.map((n) => n.text));
     const blob = normalizeDashes(pieces.join(' ')).toLowerCase();
     if (!blob.trim()) continue;
-    const blobCompact = blob.replace(/[\s\-_]+/g, '');
+    const blobCompact = blob.replace(/[\s\-_.]+/g, '');
 
-    const hasAlias = kwCompacts.some(
+    let hasAlias = kwCompacts.some(
       ({ kw, compact }) => blob.includes(kw) || (compact.length >= 2 && blobCompact.includes(compact)),
     );
+    if (!hasAlias && activeType.id === 'v_belt') {
+      hasAlias = /\bbelt\b/.test(blob) && !/\b(?:timing|timming|tooth|toothed|htd)\b/.test(blob);
+    }
 
     let bestMatch: ArchiveStockMatch | null = null;
 
@@ -560,7 +672,10 @@ export function findArchiveAssistedStockMatches(options: {
       for (const m of matchers) {
         // Require part-type alias when code is short/numeric (e.g. "6003", "P18", "C16", "S-20")
         if (!m.strong && !hasAlias) continue;
-        if (m.regex.test(blob)) {
+        const matched =
+          m.regex.test(blob) ||
+          (m.tokenRegexes.length >= 2 && m.tokenRegexes.every((tr) => tr.test(blob)));
+        if (matched) {
           hitCodes.push(m.code);
           if (m.strong) hitStrong = true;
         }

@@ -37,7 +37,7 @@ import type {
   WarehouseZone,
   ZoneKind,
 } from '../types';
-import { IconBtn } from './IconBtn';
+import { IconBtn, TooltipWrap } from './IconBtn';
 
 interface WarehouseMapViewProps {
   layout: WarehouseLayout;
@@ -96,6 +96,8 @@ const ROMAN_SET = new Set(ROMAN_ORDER);
 const MAX_GRID_COLS = 150;
 const MAX_GRID_ROWS = 120;
 const MAX_RACK_LANE = 5;
+const MAX_RACK_BOXES = 50;
+const MAX_RACK_TIERS = 100;
 const MAP_UNDO_STORAGE_KEY = 'gudangpart_map_undo_snapshot';
 const MAP_MANUAL_STORAGE_KEY = 'gudangpart_map_manual_modified';
 const MAP_SHOW_COUNTS_KEY = 'gudangpart_map_show_counts';
@@ -105,7 +107,7 @@ const LEGACY_A1_NOTE = 'Kelompok A rak 1 (cth: A.1 - 3.4 atau A.1 - 5 penuh)';
 
 /** Compute grid footprint (w, h) using snake layout with max 5 cells per lane. */
 function getRackGridFootprint(boxes: number, isVertical: boolean): { w: number; h: number } {
-  const safe = Math.max(1, Math.min(20, boxes));
+  const safe = Math.max(1, Math.min(MAX_RACK_BOXES, boxes));
   const laneLen = Math.min(MAX_RACK_LANE, safe);
   const lanes = Math.ceil(safe / MAX_RACK_LANE);
   return isVertical ? { w: lanes, h: laneLen } : { w: laneLen, h: lanes };
@@ -117,7 +119,7 @@ function buildSnakeCells(
   isVertical: boolean,
   boxOrder: 'normal' | 'reverse' = 'normal',
 ): Array<{ boxNum: number; col: number; row: number }> {
-  const safe = Math.max(1, Math.min(20, boxes));
+  const safe = Math.max(1, Math.min(MAX_RACK_BOXES, boxes));
   const laneLen = Math.min(MAX_RACK_LANE, safe);
   const cells: Array<{ boxNum: number; col: number; row: number }> = [];
   for (let i = 0; i < safe; i++) {
@@ -751,8 +753,8 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     (areaRaw: string) => {
       const key = areaRaw.trim().toUpperCase();
       const st = rackStatsMap.get(key);
-      const boxes = Math.max(1, Math.min(20, st?.maxBox || 5));
-      const tiers = Math.max(1, Math.min(15, st?.maxTier || 5));
+      const boxes = Math.max(1, Math.min(MAX_RACK_BOXES, st?.maxBox || 5));
+      const tiers = Math.max(1, Math.min(MAX_RACK_TIERS, st?.maxTier || 5));
       const isVertical = isLetterRackArea(key);
       const fp = getRackGridFootprint(boxes, isVertical);
       return {
@@ -783,8 +785,8 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
         const zone = layout.zones.find(
           (z) => z.kind === 'rack' && (z.rackArea || '').toUpperCase() === area,
         );
-        const recBoxes = Math.max(1, Math.min(20, st?.maxBox || zone?.boxes || 5));
-        const recTiers = Math.max(1, Math.min(15, st?.maxTier || zone?.tiers || 5));
+        const recBoxes = Math.max(1, Math.min(MAX_RACK_BOXES, st?.maxBox || zone?.boxes || 5));
+        const recTiers = Math.max(1, Math.min(MAX_RACK_TIERS, st?.maxTier || zone?.tiers || 5));
         return {
           area,
           count: st?.count || 0,
@@ -1109,8 +1111,8 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
           const items = groupAreas.map((area) => {
             const existing = existingByArea.get(area);
             const st = rackStatsMap.get(area);
-            const boxes = Math.max(1, Math.min(20, st?.maxBox || existing?.boxes || 5));
-            const tiers = Math.max(1, Math.min(15, st?.maxTier || existing?.tiers || 5));
+            const boxes = Math.max(1, Math.min(MAX_RACK_BOXES, st?.maxBox || existing?.boxes || 5));
+            const tiers = Math.max(1, Math.min(MAX_RACK_TIERS, st?.maxTier || existing?.tiers || 5));
             const fp = getRackGridFootprint(boxes, true);
             return { area, boxes, tiers, w: fp.w, h: fp.h };
           });
@@ -1196,8 +1198,8 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
         for (const area of otherAreas) {
           const existing = existingByArea.get(area);
           const st = rackStatsMap.get(area);
-          const boxes = Math.max(1, Math.min(20, st?.maxBox || existing?.boxes || 5));
-          const tiers = Math.max(1, Math.min(15, st?.maxTier || existing?.tiers || 5));
+          const boxes = Math.max(1, Math.min(MAX_RACK_BOXES, st?.maxBox || existing?.boxes || 5));
+          const tiers = Math.max(1, Math.min(MAX_RACK_TIERS, st?.maxTier || existing?.tiers || 5));
           const fp = getRackGridFootprint(boxes, false);
           const w = fp.w;
           const h = fp.h;
@@ -1592,7 +1594,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     setZoneError('');
     let clampedW = Math.max(1, Math.min(zW, Math.max(layout.cols, zW, 1)));
     let clampedH = Math.max(1, Math.min(zH, Math.max(layout.rows, zH, 1)));
-    let finalBoxes = Math.max(1, Math.min(20, zBoxes));
+    let finalBoxes = Math.max(1, Math.min(MAX_RACK_BOXES, zBoxes));
     if (zKind === 'rack') {
       const isVert = clampedH > clampedW;
       const fp = getRackGridFootprint(finalBoxes, isVert);
@@ -1629,7 +1631,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       w: clampedW,
       h: clampedH,
       boxes: zKind === 'rack' ? finalBoxes : undefined,
-      tiers: zKind === 'rack' ? Math.max(1, Math.min(15, zTiers)) : undefined,
+      tiers: zKind === 'rack' ? Math.max(1, Math.min(MAX_RACK_TIERS, zTiers)) : undefined,
       boxOrder: zKind === 'rack' ? zBoxOrder : undefined,
       note: zNote.trim() || undefined,
     };
@@ -1685,210 +1687,250 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
   };
 
   return (
-    <div className={`flex flex-col gap-2 overflow-x-hidden ${isModal ? '' : 'h-full min-h-0 overflow-hidden'}`}>
-      {/* Top Controls Bar with Back Button + Zoom & Fit Controls (#9) */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 overflow-x-hidden rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          {onBack && (
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 cursor-pointer"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              {backLabel || 'Kembali'}
-            </button>
-          )}
-          <div className="flex items-center gap-1.5 font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-            <Grid3x3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-            <span>Peta Grid Gudang</span>
-          </div>
-          {editMode && (
-            <span className="hidden text-[11px] text-emerald-700 dark:text-emerald-400 xl:inline">
-              · Seret rak/zona untuk memindah (bisa di atas ruangan)
-            </span>
-          )}
-          {pendingPlaceArea && editMode && (
-            <span className="inline-flex items-center gap-1.5 rounded bg-blue-100 px-2 py-0.5 text-[11px] font-medium text-blue-900 dark:bg-blue-950/70 dark:text-blue-200">
-              Klik grid/ruangan untuk <strong>Rak {pendingPlaceArea}</strong>
+    <div className={`flex flex-col gap-2 ${isModal ? '' : 'h-full min-h-0'}`}>
+      {/* Top Controls Bar: Row 1 (Title, Search, Zoom, Refresh) + Row 2 (Edit Parameters & Tools) */}
+      <div className="relative z-30 flex shrink-0 flex-col gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {onBack && (
               <button
                 type="button"
-                onClick={() => {
-                  setPendingPlaceArea(null);
-                  setZoneError('');
-                }}
-                className="rounded hover:bg-blue-200/70 dark:hover:bg-blue-900 cursor-pointer"
-                aria-label="Batalkan penempatan"
+                onClick={onBack}
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 cursor-pointer"
               >
-                <X className="h-3 w-3" />
+                <ArrowLeft className="h-3.5 w-3.5" />
+                {backLabel || 'Kembali'}
               </button>
-            </span>
-          )}
+            )}
+            <div className="flex items-center gap-1.5 font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <Grid3x3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              <span>Peta Grid Gudang</span>
+            </div>
+            {pendingPlaceArea && editMode && (
+              <span className="inline-flex items-center gap-1.5 rounded bg-blue-100 px-2 py-0.5 text-[11px] font-medium text-blue-900 dark:bg-blue-950/70 dark:text-blue-200">
+                Klik grid/ruangan untuk <strong>Rak {pendingPlaceArea}</strong>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingPlaceArea(null);
+                    setZoneError('');
+                  }}
+                  className="rounded hover:bg-blue-200/70 dark:hover:bg-blue-900 cursor-pointer"
+                  aria-label="Batalkan penempatan"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            )}
+          </div>
+
+          <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-1.5 sm:w-auto">
+            <div className="flex min-w-0 flex-1 items-center gap-1 sm:flex-none">
+              <input
+                type="text"
+                value={testLocInput}
+                onChange={(e) => setTestLocInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && testLocInput) {
+                    e.stopPropagation();
+                    const now = Date.now();
+                    if (now - lastEscRef.current < 800) {
+                      setTestLocInput('');
+                      lastEscRef.current = 0;
+                    } else {
+                      lastEscRef.current = now;
+                    }
+                  }
+                }}
+                placeholder="Cari (A.1 - 3.4)"
+                className="h-8 min-w-0 flex-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:w-40 sm:flex-none"
+              />
+              {(testLocInput || targetPart || targetMachineCode) && (
+                <IconBtn
+                  size="sm"
+                  tooltip="Bersihkan sorotan lokasi"
+                  tooltipPlacement="bottom"
+                  onClick={() => {
+                    setTestLocInput('');
+                    onClearTarget?.();
+                  }}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </IconBtn>
+              )}
+            </div>
+
+            {/* Zoom In / Out / Fit to Space controls */}
+            <div className="flex h-8 items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 px-0.5 dark:border-slate-700 dark:bg-slate-800">
+              <IconBtn
+                size="sm"
+                tooltip="Perkecil peta (Zoom Out)"
+                tooltipPlacement="bottom"
+                onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.15).toFixed(2))))}
+                className="!h-7 !w-7 !min-h-[28px] !min-w-[28px]"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </IconBtn>
+              <span className="w-10 text-center font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                {Math.round(zoom * 100)}%
+              </span>
+              <IconBtn
+                size="sm"
+                tooltip="Perbesar peta (Zoom In)"
+                tooltipPlacement="bottom"
+                onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.15).toFixed(2))))}
+                className="!h-7 !w-7 !min-h-[28px] !min-w-[28px]"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </IconBtn>
+              <IconBtn
+                size="sm"
+                tooltip="Sesuaikan ukuran peta dengan ruang tersedia (Fit to Space)"
+                tooltipPlacement="bottom"
+                onClick={computeFitZoom}
+                className="!h-7 !w-7 !min-h-[28px] !min-w-[28px]"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </IconBtn>
+            </div>
+
+            {/* Manual & Auto Refresh controls */}
+            <div className="flex h-8 items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 px-0.5 dark:border-slate-700 dark:bg-slate-800">
+              <IconBtn
+                size="sm"
+                tooltip={`Refresh peta sekarang (terakhir: ${lastRefreshedAt.toLocaleTimeString('id-ID', { hour12: false })})`}
+                tooltipPlacement="bottom"
+                onClick={() => {
+                  void handleRefreshMap(false);
+                }}
+                disabled={isRefreshing}
+                className="!h-7 !w-7 !min-h-[28px] !min-w-[28px]"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin text-blue-600 dark:text-blue-400' : ''}`} />
+              </IconBtn>
+              <TooltipWrap
+                placement="bottom-end"
+                tooltip={
+                  autoRefresh
+                    ? 'Auto refresh aktif — otomatis memperbarui peta saat data berubah. Klik untuk nonaktifkan.'
+                    : 'Auto refresh nonaktif — klik untuk mengaktifkan pembaruan otomatis.'
+                }
+              >
+                <button
+                  type="button"
+                  onClick={toggleAutoRefresh}
+                  className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[10px] font-semibold transition-colors cursor-pointer ${
+                    autoRefresh
+                      ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200/80 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:bg-emerald-900/70'
+                      : 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      autoRefresh ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
+                    }`}
+                  />
+                  <span>Auto</span>
+                </button>
+              </TooltipWrap>
+            </div>
+          </div>
         </div>
 
-        <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 sm:w-auto">
-          <input
-            type="text"
-            value={testLocInput}
-            onChange={(e) => setTestLocInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && testLocInput) {
-                e.stopPropagation();
-                const now = Date.now();
-                if (now - lastEscRef.current < 800) {
-                  setTestLocInput('');
-                  lastEscRef.current = 0;
-                } else {
-                  lastEscRef.current = now;
-                }
-              }
-            }}
-            placeholder="Cari (A.1 - 3.4)"
-            className="h-8 min-w-0 flex-1 rounded-md border border-slate-300 bg-slate-50 px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:w-36 sm:flex-none"
-          />
-          {(testLocInput || targetPart || targetMachineCode) && (
-            <IconBtn
-              size="sm"
-              tooltip="Bersihkan sorotan lokasi"
-              tooltipPlacement="bottom"
-              onClick={() => {
-                setTestLocInput('');
-                onClearTarget?.();
-              }}
-            >
-              <X className="h-3.5 w-3.5" />
-            </IconBtn>
-          )}
+        {/* Edit Mode Controls Row */}
+        {editMode && onUpdateLayout && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-slate-800">
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 dark:border-slate-700 dark:bg-slate-800/80">
+                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  Ukuran Grid:
+                </span>
+                <TooltipWrap
+                  placement="bottom-start"
+                  tooltip="Jumlah kolom grid (otomatis melebar untuk memuat semua rak)"
+                >
+                  <input
+                    type="number"
+                    min={12}
+                    max={MAX_GRID_COLS}
+                    aria-label="Jumlah kolom grid"
+                    value={effectiveCols}
+                    onChange={(e) => updateGridSize(Number(e.target.value), effectiveRows)}
+                    className="h-6 w-12 rounded border border-slate-300 bg-white px-1 text-center font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </TooltipWrap>
+                <span className="text-[11px] text-slate-400">×</span>
+                <TooltipWrap
+                  placement="bottom"
+                  tooltip="Jumlah baris grid (otomatis melebar untuk memuat semua rak)"
+                >
+                  <input
+                    type="number"
+                    min={8}
+                    max={MAX_GRID_ROWS}
+                    aria-label="Jumlah baris grid"
+                    value={effectiveRows}
+                    onChange={(e) => updateGridSize(effectiveCols, Number(e.target.value))}
+                    className="h-6 w-12 rounded border border-slate-300 bg-white px-1 text-center font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </TooltipWrap>
+              </div>
+            </div>
 
-          {/* Zoom In / Out / Fit to Space controls (#9) */}
-          <div className="flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800">
-            <IconBtn
-              size="sm"
-              tooltip="Perkecil peta (Zoom Out)"
-              tooltipPlacement="bottom"
-              onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.15).toFixed(2))))}
-            >
-              <ZoomOut className="h-3.5 w-3.5" />
-            </IconBtn>
-            <span className="w-10 text-center font-mono text-[10px] font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
-              {Math.round(zoom * 100)}%
-            </span>
-            <IconBtn
-              size="sm"
-              tooltip="Perbesar peta (Zoom In)"
-              tooltipPlacement="bottom"
-              onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.15).toFixed(2))))}
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-            </IconBtn>
-            <IconBtn
-              size="sm"
-              tooltip="Sesuaikan ukuran peta dengan ruang tersedia (Fit to Space)"
-              tooltipPlacement="bottom"
-              onClick={computeFitZoom}
-            >
-              <Maximize2 className="h-3.5 w-3.5" />
-            </IconBtn>
-          </div>
-
-          {/* Manual & Auto Refresh controls */}
-          <div className="flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800">
-            <IconBtn
-              size="sm"
-              tooltip={`Refresh peta sekarang (terakhir: ${lastRefreshedAt.toLocaleTimeString('id-ID', { hour12: false })})`}
-              tooltipPlacement="bottom"
-              onClick={() => {
-                void handleRefreshMap(false);
-              }}
-              disabled={isRefreshing}
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin text-blue-600 dark:text-blue-400' : ''}`} />
-            </IconBtn>
-            <button
-              type="button"
-              onClick={toggleAutoRefresh}
-              title={
-                autoRefresh
-                  ? 'Auto refresh aktif — otomatis memperbarui peta saat data berubah. Klik untuk nonaktifkan.'
-                  : 'Auto refresh nonaktif — klik untuk mengaktifkan pembaruan otomatis.'
-              }
-              className={`inline-flex h-6 items-center gap-1 rounded px-1.5 text-[10px] font-semibold transition-colors cursor-pointer ${
-                autoRefresh
-                  ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200/80 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:bg-emerald-900/70'
-                  : 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100'
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  autoRefresh ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
-                }`}
-              />
-              <span>Auto</span>
-            </button>
-          </div>
-
-          {editMode && onUpdateLayout && (
-            <>
-              <button
-                type="button"
-                onClick={handleUndoLastSave}
-                disabled={!undoSnapshot}
-                title={
+            <div className="flex flex-wrap items-center gap-1.5">
+              <TooltipWrap
+                placement="bottom"
+                tooltip={
                   undoSnapshot
                     ? 'Undo 1×: kembalikan simpanan peta terakhir'
                     : 'Belum ada perubahan peta untuk di-undo'
                 }
-                className={`inline-flex h-8 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition-colors ${
-                  undoSnapshot
-                    ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900 cursor-pointer'
-                    : 'border-slate-200 bg-slate-50 text-slate-400 opacity-60 cursor-not-allowed dark:border-slate-800 dark:bg-slate-900 dark:text-slate-600'
-                }`}
               >
-                <Undo2 className="h-3.5 w-3.5" />
-                <span>Undo</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleAutoGenerateMap}
-                title="Generate & sesuaikan ukuran semua rak otomatis berdasarkan kotak & tingkat terbesar di data stok (rak huruf vertikal berpasangan, lainnya horizontal)"
-                className="inline-flex h-8 items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-900 transition-colors hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-emerald-900 cursor-pointer"
+                <button
+                  type="button"
+                  onClick={handleUndoLastSave}
+                  disabled={!undoSnapshot}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-semibold transition-colors ${
+                    undoSnapshot
+                      ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900 cursor-pointer'
+                      : 'border-slate-200 bg-slate-50 text-slate-400 opacity-60 cursor-not-allowed dark:border-slate-800 dark:bg-slate-900 dark:text-slate-600'
+                  }`}
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  <span>Undo</span>
+                </button>
+              </TooltipWrap>
+
+              <TooltipWrap
+                placement="bottom"
+                tooltip="Generate & sesuaikan ukuran semua rak otomatis berdasarkan kotak & tingkat terbesar di data stok (rak huruf vertikal berpasangan, lainnya horizontal)"
               >
-                <LayoutGrid className="h-3.5 w-3.5" />
-                <span>Generator Peta</span>
-              </button>
-              <div className="hidden items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 sm:flex">
-                <input
-                  type="number"
-                  min={12}
-                  max={MAX_GRID_COLS}
-                  value={effectiveCols}
-                  onChange={(e) => updateGridSize(Number(e.target.value), effectiveRows)}
-                  className="h-7 w-12 rounded border border-slate-300 bg-white px-1 text-center font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  title="Jumlah kolom grid (otomatis melebar untuk memuat semua rak)"
-                />
-                <span>×</span>
-                <input
-                  type="number"
-                  min={8}
-                  max={MAX_GRID_ROWS}
-                  value={effectiveRows}
-                  onChange={(e) => updateGridSize(effectiveCols, Number(e.target.value))}
-                  className="h-7 w-12 rounded border border-slate-300 bg-white px-1 text-center font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  title="Jumlah baris grid (otomatis melebar untuk memuat semua rak)"
-                />
-              </div>
-              <IconBtn
-                size="sm"
-                tone="primary"
-                tooltip="Tambah area / lemari / pintu / ruangan"
-                tooltipPlacement="bottom-end"
-                onClick={() => openNewZoneAt(0, 0)}
+                <button
+                  type="button"
+                  onClick={handleAutoGenerateMap}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-900 transition-colors hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-emerald-900 cursor-pointer"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  <span>Generator Peta</span>
+                </button>
+              </TooltipWrap>
+
+              <TooltipWrap
+                placement="bottom-end"
+                tooltip="Tambah area / lemari / pintu / ruangan baru ke peta"
               >
-                <Plus className="h-4 w-4" />
-              </IconBtn>
-            </>
-          )}
-        </div>
+                <button
+                  type="button"
+                  onClick={() => openNewZoneAt(0, 0)}
+                  className="inline-flex h-8 items-center gap-1 rounded-md bg-blue-600 px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Tambah Area</span>
+                </button>
+              </TooltipWrap>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Inline rack overlap error alert */}
@@ -1976,23 +2018,28 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       )}
 
       {/* Main Flex Row: Collapsible Left Rack List | Flexible Map Canvas | Collapsible Right Inspector (#9) */}
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden lg:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 lg:flex-row">
         {/* LEFT PANEL: Daftar Lokasi Rak (collapsible sideways) */}
         {!isModal && (
           leftCollapsed ? (
-            <button
-              type="button"
-              onClick={handleToggleLeftPanel}
-              title={`Buka Daftar Lokasi Rak (${stockLocationAreas.length})`}
-              className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-2 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer lg:w-9 lg:flex-col lg:py-3"
+            <TooltipWrap
+              placement="right"
+              tooltip={`Buka Daftar Lokasi Rak (${stockLocationAreas.length})`}
+              className="shrink-0"
             >
-              <PanelLeftOpen className="h-4 w-4 shrink-0" />
-              <span className="text-[10px] font-semibold lg:[writing-mode:vertical-rl] lg:rotate-180">
-                Lokasi Rak ({stockLocationAreas.length})
-              </span>
-            </button>
+              <button
+                type="button"
+                onClick={handleToggleLeftPanel}
+                className="flex h-full w-full items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-2 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer lg:w-9 lg:flex-col lg:py-3"
+              >
+                <PanelLeftOpen className="h-4 w-4 shrink-0" />
+                <span className="text-[10px] font-semibold lg:[writing-mode:vertical-rl] lg:rotate-180">
+                  Lokasi Rak ({stockLocationAreas.length})
+                </span>
+              </button>
+            </TooltipWrap>
           ) : (
-            <div className="flex max-h-44 shrink-0 flex-col gap-1.5 overflow-hidden rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900 lg:max-h-none lg:w-52">
+            <div className="relative z-20 flex max-h-44 shrink-0 flex-col gap-1.5 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900 lg:max-h-none lg:w-52">
               <div className="flex items-start justify-between gap-1 border-b border-slate-100 pb-1.5 dark:border-slate-800">
                 <div className="min-w-0">
                   <h3 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
@@ -2421,24 +2468,25 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
 
         {/* RIGHT PANEL: Informasi Rak / Box × Tier Cross-section (collapsible sideways, #9) */}
         {rightCollapsed ? (
-          <button
-            type="button"
-            onClick={handleToggleRightPanel}
-            title="Buka Informasi Rak"
-            className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-2 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer lg:w-9 lg:flex-col lg:py-3"
+          <TooltipWrap
+            placement="left"
+            tooltip="Buka Informasi Rak"
+            className="shrink-0"
           >
-            <PanelRightOpen className="h-4 w-4 shrink-0" />
-            <span className="text-[10px] font-semibold lg:[writing-mode:vertical-rl]">
-              Info Rak
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={handleToggleRightPanel}
+              className="flex h-full w-full items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-2 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer lg:w-9 lg:flex-col lg:py-3"
+            >
+              <PanelRightOpen className="h-4 w-4 shrink-0" />
+              <span className="text-[10px] font-semibold lg:[writing-mode:vertical-rl]">
+                Info Rak
+              </span>
+            </button>
+          </TooltipWrap>
         ) : (
-          <div
-            ref={infoScrollRef}
-            onScroll={(e) => onInfoScrollTopChange?.(e.currentTarget.scrollTop)}
-            className="flex max-h-64 shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900 lg:max-h-none lg:w-[344px] xl:w-[376px]"
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-1.5 dark:border-slate-800">
+          <div className="relative z-20 flex max-h-64 shrink-0 flex-col rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900 lg:max-h-none lg:w-[344px] xl:w-[376px]">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 pb-1.5 dark:border-slate-800">
               <h3 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
                 Informasi Rak
               </h3>
@@ -2451,6 +2499,11 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                 <PanelRightClose className="h-3.5 w-3.5" />
               </IconBtn>
             </div>
+            <div
+              ref={infoScrollRef}
+              onScroll={(e) => onInfoScrollTopChange?.(e.currentTarget.scrollTop)}
+              className="min-h-0 flex-1 space-y-2.5 overflow-y-auto pt-2 pr-0.5"
+            >
 
             {!activeZone ? (
               <div className="flex flex-1 flex-col items-center justify-center py-6 text-center text-xs text-slate-500 dark:text-slate-400">
@@ -2579,28 +2632,29 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                       const hasTextTierAxis = tierChoiceOpts.length > 0 && (areaAxes?.hasTextTier || tierChoiceOpts.some((l) => !/^\d+$/.test(l)));
                       const hasTextBoxAxis = boxChoiceOpts.length > 0;
                       const useLetters = !!areaStats?.usesLetterTiers && !hasTextTierAxis;
-                      const totalBoxes = areaAxes?.usesFallbackAxes
-                        ? Math.max(activeZone.boxes || 1, boxChoiceOpts.length || 0, areaStats?.maxBox || 1)
-                        : activeZone.boxes!;
-                      const totalTiers = areaAxes?.usesFallbackAxes
-                        ? Math.max(activeZone.tiers || 1, tierChoiceOpts.length || 0, areaStats?.maxTier || 1)
-                        : activeZone.tiers!;
-                      const orderedBoxes = Array.from({ length: totalBoxes }, (_, bIdx) =>
-                        activeZone.boxOrder === 'reverse' ? totalBoxes - bIdx : bIdx + 1,
-                      );
                       const isTargetArea =
                         parsedTarget?.area?.toUpperCase() === areaUpper;
+                      const scanMaxBoxes = Math.max(
+                        activeZone.boxes || 1,
+                        boxChoiceOpts.length || 0,
+                        areaStats?.maxBox || 1,
+                      );
+                      const scanMaxTiers = Math.max(
+                        activeZone.tiers || 1,
+                        tierChoiceOpts.length || 0,
+                        areaStats?.maxTier || 1,
+                      );
                       let rackHasFullTier = false;
                       let rackHasAnyBoxItem = false;
                       let rackHasStacked = false;
-                      for (let t = 1; t <= totalTiers; t++) {
+                      for (let t = 1; t <= scanMaxTiers; t++) {
                         if ((fullTierCountMap.get(`${areaUpper}|${t}`) || 0) > 0) {
                           rackHasFullTier = true;
                         }
                         if (isTargetArea && parsedTarget?.tier === t && parsedTarget?.box === null) {
                           rackHasFullTier = true;
                         }
-                        for (let b = 1; b <= totalBoxes; b++) {
+                        for (let b = 1; b <= scanMaxBoxes; b++) {
                           const st = cellStackMap.get(`${areaUpper}|${t}|${b}`);
                           if (st && st.total > 0) rackHasAnyBoxItem = true;
                           if (st?.hasStacked) {
@@ -2612,6 +2666,16 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                       // Single-number location mode: no matrix needed when all occupied slots only use 1 numbering (tier/nomor) without box
                       const isSingleAxisNumberOnly =
                         rackHasFullTier && !rackHasAnyBoxItem && !isTargetWithBox;
+                      const totalBoxes = areaAxes?.usesFallbackAxes
+                        ? scanMaxBoxes
+                        : activeZone.boxes!;
+                      const totalTiers =
+                        areaAxes?.usesFallbackAxes || isSingleAxisNumberOnly
+                          ? scanMaxTiers
+                          : activeZone.tiers!;
+                      const orderedBoxes = Array.from({ length: totalBoxes }, (_, bIdx) =>
+                        activeZone.boxOrder === 'reverse' ? totalBoxes - bIdx : bIdx + 1,
+                      );
                       const isSingleVirtualTierRow =
                         tierChoiceOpts.length === 1 && tierChoiceOpts[0] === '1' && !areaAxes?.hasTextTier;
 
@@ -3034,6 +3098,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                 )}
               </div>
             )}
+            </div>
           </div>
         )}
       </div>
@@ -3207,7 +3272,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                       const val = Math.max(1, Math.min(MAX_GRID_COLS, Number(e.target.value) || 1));
                       setZW(val);
                       if (zKind === 'rack' && val >= zH) {
-                        setZBoxes(Math.min(20, val));
+                        setZBoxes(Math.min(MAX_RACK_BOXES, val));
                       }
                     }}
                     className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
@@ -3224,7 +3289,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                       const val = Math.max(1, Math.min(MAX_GRID_ROWS, Number(e.target.value) || 1));
                       setZH(val);
                       if (zKind === 'rack' && val > zW) {
-                        setZBoxes(Math.min(20, val));
+                        setZBoxes(Math.min(MAX_RACK_BOXES, val));
                       }
                     }}
                     className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
@@ -3236,14 +3301,14 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                 <div className="space-y-2">
                   <div className="grid grid-cols-2 gap-2">
                     <label className="block">
-                      <span className="mb-0.5 block text-slate-600 dark:text-slate-400">Jml Kotak (1–20)</span>
+                      <span className="mb-0.5 block text-slate-600 dark:text-slate-400">Jml Kotak (1–{MAX_RACK_BOXES})</span>
                       <input
                         type="number"
                         min={1}
-                        max={20}
+                        max={MAX_RACK_BOXES}
                         value={zBoxes}
                         onChange={(e) => {
-                          const val = Math.max(1, Math.min(20, Number(e.target.value) || 1));
+                          const val = Math.max(1, Math.min(MAX_RACK_BOXES, Number(e.target.value) || 1));
                           setZBoxes(val);
                           const fp = getRackGridFootprint(val, zH > zW);
                           setZW(fp.w);
@@ -3253,11 +3318,11 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                       />
                     </label>
                     <label className="block">
-                      <span className="mb-0.5 block text-slate-600 dark:text-slate-400">Jml Tingkat (1–15)</span>
+                      <span className="mb-0.5 block text-slate-600 dark:text-slate-400">Jml Tingkat (1–{MAX_RACK_TIERS})</span>
                       <input
                         type="number"
                         min={1}
-                        max={15}
+                        max={MAX_RACK_TIERS}
                         value={zTiers}
                         onChange={(e) => setZTiers(Number(e.target.value))}
                         className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono dark:border-slate-700 dark:bg-slate-950"

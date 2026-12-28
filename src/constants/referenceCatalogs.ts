@@ -452,23 +452,23 @@ const INVERTER_SPECS: Array<[string, number, string, string, string[], string]> 
 
 // ── 15. Electrical: MCB (Miniature Circuit Breaker) ──
 const MCB_SPECS: Array<[string, number, string, string, string[], string]> = [
-  ['iC60N C2 1P', 2, '1P', 'Schneider', ['iC60N C2', 'C2 1P', 'A9F74102'], 'MCB Schneider Acti9 iC60N 1 Pole 2A kurva C (6kA).'],
-  ['iC60N C4 1P', 4, '1P', 'Schneider', ['iC60N C4', 'C4 1P', 'A9F74104'], 'MCB Schneider Acti9 iC60N 1 Pole 4A kurva C (6kA).'],
-  ['iC60N C6 1P', 6, '1P', 'Schneider', ['iC60N C6', 'C6 1P', 'C6N', 'A9F74106'], 'MCB Schneider Acti9 iC60N 1 Pole 6A kurva C (6kA).'],
-  ['iC60N C10 1P', 10, '1P', 'Schneider', ['iC60N C10', 'C10 1P', 'C10N', 'A9F74110'], 'MCB Schneider Acti9 iC60N 1 Pole 10A kurva C (6kA).'],
-  ['iC60N C16 1P', 16, '1P', 'Schneider', ['iC60N C16', 'C16 1P', 'C16N', 'A9F74116'], 'MCB Schneider Acti9 iC60N 1 Pole 16A kurva C (6kA).'],
-  ['iC60N C20 1P', 20, '1P', 'Schneider', ['iC60N C20', 'C20 1P', 'C20N', 'A9F74120'], 'MCB Schneider Acti9 iC60N 1 Pole 20A kurva C (6kA).'],
-  ['iC60N C25 1P', 25, '1P', 'Schneider', ['iC60N C25', 'C25 1P', 'C25N', 'A9F74125'], 'MCB Schneider Acti9 iC60N 1 Pole 25A kurva C (6kA).'],
-  ['iC60N C32 1P', 32, '1P', 'Schneider', ['iC60N C32', 'C32 1P', 'C32N', 'A9F74132'], 'MCB Schneider Acti9 iC60N 1 Pole 32A kurva C (6kA).'],
-  ['iC60N C6 3P', 6, '3P', 'Schneider', ['iC60N C6 3P', 'C6N 3P', 'A9F74306'], 'MCB Schneider Acti9 iC60N 3 Pole 6A kurva C (6kA).'],
-  ['iC60N C10 3P', 10, '3P', 'Schneider', ['iC60N C10 3P', 'C10N 3P', 'A9F74310'], 'MCB Schneider Acti9 iC60N 3 Pole 10A kurva C (6kA).'],
-  ['iC60N C16 3P', 16, '3P', 'Schneider', ['iC60N C16 3P', 'C16N 3P', 'A9F74316'], 'MCB Schneider Acti9 iC60N 3 Pole 16A kurva C (6kA).'],
-  ['iC60N C20 3P', 20, '3P', 'Schneider', ['iC60N C20 3P', 'C20N 3P', 'A9F74320'], 'MCB Schneider Acti9 iC60N 3 Pole 20A kurva C (6kA).'],
-  ['iC60N C25 3P', 25, '3P', 'Schneider', ['iC60N C25 3P', 'C25N 3P', 'A9F74325'], 'MCB Schneider Acti9 iC60N 3 Pole 25A kurva C (6kA).'],
-  ['iC60N C32 3P', 32, '3P', 'Schneider', ['iC60N C32 3P', 'C32N 3P', 'A9F74332'], 'MCB Schneider Acti9 iC60N 3 Pole 32A kurva C (6kA).'],
-  ['iC60N C40 3P', 40, '3P', 'Schneider', ['iC60N C40 3P', 'C40N 3P', 'A9F74340'], 'MCB Schneider Acti9 iC60N 3 Pole 40A kurva C (6kA).'],
-  ['iC60N C50 3P', 50, '3P', 'Schneider', ['iC60N C50 3P', 'C50N 3P', 'A9F74350'], 'MCB Schneider Acti9 iC60N 3 Pole 50A kurva C (6kA).'],
-  ['iC60N C63 3P', 63, '3P', 'Schneider', ['iC60N C63 3P', 'C63N 3P', 'A9F74363'], 'MCB Schneider Acti9 iC60N 3 Pole 63A kurva C (6kA).'],
+  ['iC60N C2 1P', 2, '1P', 'Schneider', ['iC60N C2 1P', 'C2 1P', 'A9F74102'], 'MCB Schneider Acti9 iC60N 1 Pole 2A kurva C (6kA).'],
+  ['iC60N C4 1P', 4, '1P', 'Schneider', ['iC60N C4 1P', 'C4 1P', 'A9F74104'], 'MCB Schneider Acti9 iC60N 1 Pole 4A kurva C (6kA).'],
+  ['iC60N C6 1P', 6, '1P', 'Schneider', ['iC60N C6 1P', 'C6 1P', 'C6N 1P', 'A9F74106'], 'MCB Schneider Acti9 iC60N 1 Pole 6A kurva C (6kA).'],
+  ['iC60N C10 1P', 10, '1P', 'Schneider', ['iC60N C10 1P', 'C10 1P', 'C10N 1P', 'A9F74110'], 'MCB Schneider Acti9 iC60N 1 Pole 10A kurva C (6kA).'],
+  ['iC60N C16 1P', 16, '1P', 'Schneider', ['iC60N C16 1P', 'C16 1P', 'C16N 1P', 'A9F74116'], 'MCB Schneider Acti9 iC60N 1 Pole 16A kurva C (6kA).'],
+  ['iC60N C20 1P', 20, '1P', 'Schneider', ['iC60N C20 1P', 'C20 1P', 'C20N 1P', 'A9F74120'], 'MCB Schneider Acti9 iC60N 1 Pole 20A kurva C (6kA).'],
+  ['iC60N C25 1P', 25, '1P', 'Schneider', ['iC60N C25 1P', 'C25 1P', 'C25N 1P', 'A9F74125'], 'MCB Schneider Acti9 iC60N 1 Pole 25A kurva C (6kA).'],
+  ['iC60N C32 1P', 32, '1P', 'Schneider', ['iC60N C32 1P', 'C32 1P', 'C32N 1P', 'A9F74132'], 'MCB Schneider Acti9 iC60N 1 Pole 32A kurva C (6kA).'],
+  ['iC60N C6 3P', 6, '3P', 'Schneider', ['iC60N C6 3P', 'C6N 3P', 'C6 3P', 'A9F74306'], 'MCB Schneider Acti9 iC60N 3 Pole 6A kurva C (6kA).'],
+  ['iC60N C10 3P', 10, '3P', 'Schneider', ['iC60N C10 3P', 'C10N 3P', 'C10 3P', 'A9F74310'], 'MCB Schneider Acti9 iC60N 3 Pole 10A kurva C (6kA).'],
+  ['iC60N C16 3P', 16, '3P', 'Schneider', ['iC60N C16 3P', 'C16N 3P', 'C16 3P', 'A9F74316'], 'MCB Schneider Acti9 iC60N 3 Pole 16A kurva C (6kA).'],
+  ['iC60N C20 3P', 20, '3P', 'Schneider', ['iC60N C20 3P', 'C20N 3P', 'C20 3P', 'A9F74320'], 'MCB Schneider Acti9 iC60N 3 Pole 20A kurva C (6kA).'],
+  ['iC60N C25 3P', 25, '3P', 'Schneider', ['iC60N C25 3P', 'C25N 3P', 'C25 3P', 'A9F74325'], 'MCB Schneider Acti9 iC60N 3 Pole 25A kurva C (6kA).'],
+  ['iC60N C32 3P', 32, '3P', 'Schneider', ['iC60N C32 3P', 'C32N 3P', 'C32 3P', 'A9F74332'], 'MCB Schneider Acti9 iC60N 3 Pole 32A kurva C (6kA).'],
+  ['iC60N C40 3P', 40, '3P', 'Schneider', ['iC60N C40 3P', 'C40N 3P', 'C40 3P', 'A9F74340'], 'MCB Schneider Acti9 iC60N 3 Pole 40A kurva C (6kA).'],
+  ['iC60N C50 3P', 50, '3P', 'Schneider', ['iC60N C50 3P', 'C50N 3P', 'C50 3P', 'A9F74350'], 'MCB Schneider Acti9 iC60N 3 Pole 50A kurva C (6kA).'],
+  ['iC60N C63 3P', 63, '3P', 'Schneider', ['iC60N C63 3P', 'C63N 3P', 'C63 3P', 'A9F74363'], 'MCB Schneider Acti9 iC60N 3 Pole 63A kurva C (6kA).'],
   ['SH201-C10', 10, '1P', 'ABB', ['SH201-C10', 'SH201 C10'], 'MCB ABB SH201 1 Pole 10A kurva C.'],
   ['SH201-C16', 16, '1P', 'ABB', ['SH201-C16', 'SH201 C16'], 'MCB ABB SH201 1 Pole 16A kurva C.'],
   ['SH203-C16', 16, '3P', 'ABB', ['SH203-C16', 'SH203 C16'], 'MCB ABB SH203 3 Pole 16A kurva C.'],
@@ -487,13 +487,13 @@ const MCB_SPECS: Array<[string, number, string, string, string[], string]> = [
   ['BKN 3P C20', 20, '3P', 'LS', ['BKN C20 3P', 'BKN 3P C20'], 'MCB LS Electric BKN 3 Pole 20A kurva C (6kA).'],
   ['BKN 3P C32', 32, '3P', 'LS', ['BKN C32 3P', 'BKN 3P C32'], 'MCB LS Electric BKN 3 Pole 32A kurva C (6kA).'],
   // Chint NXB-63
-  ['NXB-63 1P C6', 6, '1P', 'Chint', ['NXB-63 C6', 'NXB-63 1P C6'], 'MCB Chint NXB-63 1 Pole 6A kurva C (6kA).'],
-  ['NXB-63 1P C10', 10, '1P', 'Chint', ['NXB-63 C10', 'NXB-63 1P C10'], 'MCB Chint NXB-63 1 Pole 10A kurva C (6kA).'],
-  ['NXB-63 1P C16', 16, '1P', 'Chint', ['NXB-63 C16', 'NXB-63 1P C16'], 'MCB Chint NXB-63 1 Pole 16A kurva C (6kA).'],
-  ['NXB-63 3P C16', 16, '3P', 'Chint', ['NXB-63 3P C16'], 'MCB Chint NXB-63 3 Pole 16A kurva C (6kA).'],
-  ['NXB-63 3P C25', 25, '3P', 'Chint', ['NXB-63 3P C25'], 'MCB Chint NXB-63 3 Pole 25A kurva C (6kA).'],
-  ['NXB-63 3P C32', 32, '3P', 'Chint', ['NXB-63 3P C32'], 'MCB Chint NXB-63 3 Pole 32A kurva C (6kA).'],
-  ['NXB-63 3P C40', 40, '3P', 'Chint', ['NXB-63 3P C40'], 'MCB Chint NXB-63 3 Pole 40A kurva C (6kA).'],
+  ['NXB-63 1P C6', 6, '1P', 'Chint', ['NXB-63 C6 1P', 'NXB-63 1P C6'], 'MCB Chint NXB-63 1 Pole 6A kurva C (6kA).'],
+  ['NXB-63 1P C10', 10, '1P', 'Chint', ['NXB-63 C10 1P', 'NXB-63 1P C10'], 'MCB Chint NXB-63 1 Pole 10A kurva C (6kA).'],
+  ['NXB-63 1P C16', 16, '1P', 'Chint', ['NXB-63 C16 1P', 'NXB-63 1P C16'], 'MCB Chint NXB-63 1 Pole 16A kurva C (6kA).'],
+  ['NXB-63 3P C16', 16, '3P', 'Chint', ['NXB-63 3P C16', 'NXB-63 C16 3P'], 'MCB Chint NXB-63 3 Pole 16A kurva C (6kA).'],
+  ['NXB-63 3P C25', 25, '3P', 'Chint', ['NXB-63 3P C25', 'NXB-63 C25 3P'], 'MCB Chint NXB-63 3 Pole 25A kurva C (6kA).'],
+  ['NXB-63 3P C32', 32, '3P', 'Chint', ['NXB-63 3P C32', 'NXB-63 C32 3P'], 'MCB Chint NXB-63 3 Pole 32A kurva C (6kA).'],
+  ['NXB-63 3P C40', 40, '3P', 'Chint', ['NXB-63 3P C40', 'NXB-63 C40 3P'], 'MCB Chint NXB-63 3 Pole 40A kurva C (6kA).'],
 ];
 
 // ── 16. Electrical: Proximity & Photoelectric Sensors ──
@@ -570,16 +570,16 @@ const CONTACTOR_RELAY_SPECS: Array<[string, string, string, number, string, stri
 
 // ── 18. Electrical: MCCB / NFB ──
 const MCCB_SPECS: Array<[string, number, string, number, string, string[], string]> = [
-  ['EZC100F3063 (63A 3P)', 63, '3P', 10, 'Schneider', ['EZC100F3063', 'EZC100'], 'MCCB Schneider EasyPact EZC100F 3 Pole 63A 10kA.'],
-  ['EZC100F3100 (100A 3P)', 100, '3P', 10, 'Schneider', ['EZC100F3100', 'EZC100'], 'MCCB Schneider EasyPact EZC100F 3 Pole 100A 10kA.'],
-  ['NSX100F 63A 3P', 63, '3P', 36, 'Schneider', ['NSX100F', 'LV429632'], 'MCCB Schneider Compact NSX100F 3 Pole 63A 36kA.'],
-  ['NSX100F 100A 3P', 100, '3P', 36, 'Schneider', ['NSX100F', 'LV429630'], 'MCCB Schneider Compact NSX100F 3 Pole 100A 36kA.'],
-  ['NF125-CV 3P 100A', 100, '3P', 25, 'Mitsubishi', ['NF125-CV', 'NF125'], 'NFB / MCCB Mitsubishi WS-V NF125-CV 3 Pole 100A 25kA.'],
-  ['NM1-125S/3300 63A 3P', 63, '3P', 25, 'Chint', ['NM1-125S', 'NM1-125'], 'MCCB Chint NM1-125S 3 Pole 63A 25kA.'],
-  ['NM1-125S/3300 100A 3P', 100, '3P', 25, 'Chint', ['NM1-125S', 'NM1-125'], 'MCCB Chint NM1-125S 3 Pole 100A 25kA.'],
-  ['ABN103c 60A 3P', 60, '3P', 18, 'LS', ['ABN103c', 'ABN103'], 'MCCB LS Electric Susol ABN103c 3 Pole 60A 18kA.'],
-  ['ABN103c 100A 3P', 100, '3P', 18, 'LS', ['ABN103c', 'ABN103'], 'MCCB LS Electric Susol ABN103c 3 Pole 100A 18kA.'],
-  ['3VA1110-4ED32 100A 3P', 100, '3P', 36, 'Siemens', ['3VA1110-4ED32', '3VA1110'], 'MCCB Siemens SENTRON 3VA1 3 Pole 100A 36kA.'],
+  ['EZC100F3063 (63A 3P)', 63, '3P', 10, 'Schneider', ['EZC100F3063', 'EZC100F 63A', 'EZC100 63A'], 'MCCB Schneider EasyPact EZC100F 3 Pole 63A 10kA.'],
+  ['EZC100F3100 (100A 3P)', 100, '3P', 10, 'Schneider', ['EZC100F3100', 'EZC100F 100A', 'EZC100 100A'], 'MCCB Schneider EasyPact EZC100F 3 Pole 100A 10kA.'],
+  ['NSX100F 63A 3P', 63, '3P', 36, 'Schneider', ['NSX100F 63A', 'LV429632'], 'MCCB Schneider Compact NSX100F 3 Pole 63A 36kA.'],
+  ['NSX100F 100A 3P', 100, '3P', 36, 'Schneider', ['NSX100F 100A', 'LV429630'], 'MCCB Schneider Compact NSX100F 3 Pole 100A 36kA.'],
+  ['NF125-CV 3P 100A', 100, '3P', 25, 'Mitsubishi', ['NF125-CV', 'NF125 100A'], 'NFB / MCCB Mitsubishi WS-V NF125-CV 3 Pole 100A 25kA.'],
+  ['NM1-125S/3300 63A 3P', 63, '3P', 25, 'Chint', ['NM1-125S 63A', 'NM1-125 63A'], 'MCCB Chint NM1-125S 3 Pole 63A 25kA.'],
+  ['NM1-125S/3300 100A 3P', 100, '3P', 25, 'Chint', ['NM1-125S 100A', 'NM1-125 100A'], 'MCCB Chint NM1-125S 3 Pole 100A 25kA.'],
+  ['ABN103c 60A 3P', 60, '3P', 18, 'LS', ['ABN103c 60A', 'ABN103 60A'], 'MCCB LS Electric Susol ABN103c 3 Pole 60A 18kA.'],
+  ['ABN103c 100A 3P', 100, '3P', 18, 'LS', ['ABN103c 100A', 'ABN103 100A'], 'MCCB LS Electric Susol ABN103c 3 Pole 100A 18kA.'],
+  ['3VA1110-4ED32 100A 3P', 100, '3P', 36, 'Siemens', ['3VA1110-4ED32', '3VA1110 100A'], 'MCCB Siemens SENTRON 3VA1 3 Pole 100A 36kA.'],
 ];
 
 export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
@@ -604,7 +604,12 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
   ...ORING_SPECS.map(([code, family, cs, id]) => {
     const od = Number((id + 2 * cs).toFixed(2));
     const bareCode = code.replace(/^JIS\s+/i, '').trim();
-    const codes = bareCode !== code ? [code, bareCode] : [code];
+    const asDash = code.match(/^AS568-(\d{3})$/i)?.[1];
+    const codes = asDash
+      ? [code, `OR-${asDash}`, `OR${asDash}`, asDash]
+      : bareCode !== code
+        ? [code, bareCode]
+        : [code];
     return makeRef(
       `oring_${code}`,
       'oring',
@@ -632,8 +637,10 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       [code, code.replace(/-/g, '')],
     ),
   ),
-  ...TIMING_BELT_SPECS.map(([code, pitch, w, lp, notes]) =>
-    makeRef(
+  ...TIMING_BELT_SPECS.map(([code, pitch, w, lp, notes]) => {
+    const shortProf = code.replace(/^HTD\s+/i, '');
+    const codes = Array.from(new Set([code, code.replace(/\s+/g, ''), shortProf]));
+    return makeRef(
       `tbelt_${code}`,
       'timing_belt',
       'Timing Belt',
@@ -642,10 +649,10 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       { ID: lp, OD: pitch, W: w },
       `Timing Belt ${code}`,
       notes,
-      { PROFILE: code.replace(/^HTD\s+/i, '') },
-      [code],
-    ),
-  ),
+      { PROFILE: shortProf },
+      codes,
+    );
+  }),
   ...OIL_SEAL_SPECS.map(([code, id, od, w, notes]) =>
     makeRef(
       `oseal_${code}`,
@@ -657,7 +664,7 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       code,
       notes,
       undefined,
-      [code, `${id}x${od}x${w}`],
+      [code, `${id}x${od}x${w}`, `${id}x${od}x${w} TC`],
     ),
   ),
   ...HYD_SEAL_SPECS.map(([code, id, od, w, notes]) => {
@@ -684,7 +691,17 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       : shortCode.startsWith('H')
         ? 'H (Internal DIN 472)'
         : 'E (E-Clip DIN 6799)';
-    const codes = shortCode ? [shortCode, shortCode.replace('-', ''), code] : [code];
+    const dinBase = code.match(/^(DIN\s+\d+)/i)?.[1];
+    const codes = shortCode
+      ? Array.from(
+          new Set([
+            shortCode,
+            shortCode.replace('-', ''),
+            code,
+            ...(dinBase ? [`${dinBase} ${id}`] : []),
+          ]),
+        )
+      : [code];
     return makeRef(
       `snap_${code}`,
       'snap_ring',
@@ -700,6 +717,13 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
   }),
   ...CHAIN_SPECS.map(([code, notes]) => {
     const ser = code.split(' ')[0];
+    const codes = [ser];
+    if (/^RS\d+$/i.test(ser)) {
+      const n = ser.slice(2);
+      codes.push(`RS-${n}`, `${n}-1`);
+    } else if (/^\d{2}B$/i.test(ser)) {
+      codes.push(`${ser}-1`);
+    }
     return makeRef(
       `chain_${code}`,
       'chain_sprocket',
@@ -710,7 +734,7 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       `Roller Chain ${code}`,
       notes,
       { SERIES: ser },
-      [ser],
+      codes,
     );
   }),
   ...BOLT_SPECS.map(([code, m, head, l, notes]) => {
@@ -728,9 +752,21 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       [mCode],
     );
   }),
-  ...FLANGE_SPECS.map(([code, notes]) =>
-    makeRef(`flange_${code}`, 'pipe_fitting', 'Fitting Pipa & Flendes', code, [], {}, code, notes, undefined, [code]),
-  ),
+  ...FLANGE_SPECS.map(([code, notes]) => {
+    const cleanCode = code.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    const dnMatch = code.match(/\b(DN\d+)\b/i);
+    const stdMatch = code.match(/\b(JIS\s*10K|PN\d+|Triclover)\b/i);
+    const inchMatch = code.match(/\(([\d.]+)"\)/);
+    const codes = Array.from(
+      new Set([
+        code,
+        cleanCode,
+        ...(stdMatch && dnMatch ? [`${stdMatch[1]} ${dnMatch[1]}`] : []),
+        ...(stdMatch && inchMatch ? [`${stdMatch[1]} ${inchMatch[1]}"`, `${stdMatch[1]} ${inchMatch[1]} inci`] : []),
+      ]),
+    );
+    return makeRef(`flange_${code}`, 'pipe_fitting', 'Fitting Pipa & Flendes', code, [], {}, code, notes, undefined, codes);
+  }),
   ...PNEU_SPECS.map(([code, ptId, notes]) => {
     const brandMatch = code.match(/^(SMC|CKD)\s+(.+)$/i);
     const brand = brandMatch ? brandMatch[1].toUpperCase() : 'Festo';
@@ -759,7 +795,21 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       );
     }
     const mFit = modelCode.match(/^([A-Z]+)-(?:([GR]\d\/\d)-)?(\d+)$/i);
-    const mSmc = modelCode.match(/^(KQ2[A-Z])(\d{2})-(\d{2}[A-Z]*)$/i);
+    const mSmc = modelCode.match(/^(KQ2[A-Z])(\d{2})-(\d{2}[A-Z]*|M5)$/i);
+    const smcTypeToFesto: Record<string, string> = {
+      KQ2H: 'QS',
+      KQ2L: 'QSL',
+      KQ2T: 'QST',
+      KQ2U: 'QSY',
+    };
+    const smcThreadMap: Record<string, string> = {
+      '01': 'R1/8',
+      '02': 'R1/4',
+      '03': 'R3/8',
+      '04': 'R1/2',
+      M5: 'M5',
+    };
+    const smcThreadKey = mSmc ? mSmc[3].slice(0, 2).toUpperCase() : '';
     const fitSpecs: Record<string, string> = mFit
       ? {
           BRAND: brand,
@@ -770,10 +820,18 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       : mSmc
         ? {
             BRAND: brand,
-            TYPE: mSmc[1],
+            TYPE: smcTypeToFesto[mSmc[1].toUpperCase()] || mSmc[1],
+            ...(smcThreadMap[smcThreadKey] ? { THREAD: smcThreadMap[smcThreadKey] } : {}),
             TUBE: String(Number(mSmc[2])),
           }
         : { BRAND: brand };
+    const pneuCodes = [modelCode];
+    if (mFit && mFit[2]) {
+      pneuCodes.push(`${mFit[1]}-${mFit[2].replace(/^[GR]/i, '')}-${mFit[3]}`);
+    }
+    if (mSmc) {
+      pneuCodes.push(`${mSmc[1]}${mSmc[2]}-${mSmc[3].replace(/AS$/i, 'S')}`);
+    }
     return makeRef(
       `pneu_${code}`,
       ptId,
@@ -784,7 +842,7 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       title,
       notes,
       fitSpecs,
-      [modelCode],
+      Array.from(new Set(pneuCodes)),
     );
   }),
   ...BUSHING_SPECS.map(([code, id, od, l]) => {
@@ -792,6 +850,8 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       .split(/\s*\/\s*/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const numSuffix = splitCodes[0]?.match(/(\d{4})$/)?.[1];
+    const codes = numSuffix ? Array.from(new Set([...splitCodes, numSuffix])) : splitCodes;
     return makeRef(
       `bush_${code}`,
       'bushing',
@@ -802,7 +862,7 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       `Bushing ${code}`,
       `Dry bushing/DU/MB ${code}: ID=${id} mm × OD=${od} mm × L=${l} mm.`,
       undefined,
-      splitCodes,
+      codes,
     );
   }),
   ...CABLE_SPECS.map(([code, mm2, od, core, notes]) => {
@@ -817,7 +877,7 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       `Kabel ${code}`,
       notes,
       { TYPE: kind },
-      [code, `${kind} ${core}x${mm2}`],
+      [`${kind} ${core}x${mm2}`, `${kind} ${core}×${mm2}`],
     );
   }),
   ...BATTERY_SPECS.map(([code, volt, cap, notes]) => {

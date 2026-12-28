@@ -161,6 +161,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     persistedState?.includeNextElectricalRating ?? false,
   );
   const [showArchiveDirectory, setShowArchiveDirectory] = useState<boolean>(false);
+  const [showAllMatchedRefs, setShowAllMatchedRefs] = useState<boolean>(false);
   const [inStockOnly, setInStockOnly] = useState<boolean>(persistedState?.inStockOnly ?? false);
   const [includeHashtags, setIncludeHashtags] = useState<boolean>(persistedState?.includeHashtags ?? true);
   const [includeNotes, setIncludeNotes] = useState<boolean>(persistedState?.includeNotes ?? true);
@@ -924,7 +925,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         matchedRefs: [],
         matchedRefMeta: [],
         stockMatches: [],
-        directOverlapCount: 0,
+        directIdSet: new Set<string>(),
         stockQueryCodes: [],
       };
     }
@@ -942,7 +943,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         matchedRefs: [],
         matchedRefMeta: [],
         stockMatches: [],
-        directOverlapCount: 0,
+        directIdSet: new Set<string>(),
         stockQueryCodes: [],
       };
     }
@@ -958,25 +959,18 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       includeHashtags,
       includeNotes,
       searchSynonyms,
-      limit: 500,
+      limit: 250,
     });
-    const extraMatches = [];
-    let directOverlapCount = 0;
-    const extraCodes = new Set<string>();
+    const usedCodes = new Set<string>();
     for (const m of fullResult.stockMatches) {
-      if (directIds.has(m.part.id)) {
-        directOverlapCount += 1;
-      } else if (extraMatches.length < 250) {
-        extraMatches.push(m);
-        m.matchedCodes.forEach((c) => extraCodes.add(c));
-      }
+      m.matchedCodes.forEach((c) => usedCodes.add(c));
     }
     return {
       matchedRefs: fullResult.matchedRefs,
       matchedRefMeta: fullResult.matchedRefMeta,
-      stockMatches: extraMatches,
-      directOverlapCount,
-      stockQueryCodes: Array.from(extraCodes),
+      stockMatches: fullResult.stockMatches,
+      directIdSet: directIds,
+      stockQueryCodes: Array.from(usedCodes),
     };
   }, [
     enableArchiveSmartSearch,
@@ -1125,17 +1119,9 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     }
   };
 
-  const handleOnlineLookup = () => {
-    if (!activeType) return;
-    const defaultQ = isElectricalOrGeneric
-      ? `${activeType.name} ${queryTuple}`.trim()
-      : `${activeType.name} ${queryTuple ? queryTuple.replace(/x/g, 'x') + ' mm' : ''}`.trim();
-    setOnlineQuery(defaultQ);
-    onlineSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    if (isOnline && defaultQ) {
-      runOnlineSearch(defaultQ);
-    }
-  };
+  useEffect(() => {
+    setShowAllMatchedRefs(false);
+  }, [activeType?.id, queryTuple]);
 
   const applySavedRef = (r: SavedDimensionRef) => {
     const targetType =
@@ -1389,12 +1375,12 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             )}
           </div>
 
-          <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 text-[11px] sm:w-auto sm:shrink-0">
+          <div className="flex w-full min-w-0 items-center gap-1.5 text-[11px] sm:w-auto sm:shrink-0">
             <select
               value={activeType?.id || ''}
               onChange={(e) => handleSelectRegisteredType(e.target.value)}
               aria-label="Pilih jenis part terdaftar"
-              className="h-9 min-w-0 flex-1 max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:flex-none sm:max-w-[230px]"
+              className="h-9 min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:w-56 sm:flex-none"
             >
               <option value="">Pilih Part Terdaftar...</option>
               <optgroup label="Mekanik">
@@ -1432,72 +1418,6 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                 </optgroup>
               )}
             </select>
-            <button
-              type="button"
-              onClick={() => setShowArchiveDirectory((v) => !v)}
-              title="Lihat daftar part yang memiliki Pencarian Cerdas Berbasis Arsip (Mekanik & Elektrik)"
-              className={`inline-flex h-8 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
-                showArchiveDirectory
-                  ? 'border-indigo-600 bg-indigo-50 text-indigo-800 dark:border-indigo-500 dark:bg-indigo-950/60 dark:text-indigo-200'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-              <span className="hidden md:inline">Part Arsip</span>
-              <span className="font-mono text-[10px] font-semibold">
-                {archiveTypesMeta.withArchiveCount}/{dimensionTypes.length}
-              </span>
-              {showArchiveDirectory ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-            </button>
-            {activeType && (
-              <>
-                <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                  {isElectricalOrGeneric && <Zap className="h-3 w-3 text-amber-500" />}
-                  Terdeteksi:{' '}
-                  <strong className="text-blue-700 dark:text-blue-300">{activeType.name}</strong>
-                </span>
-                {activeArchiveCount > 0 ? (
-                  <span
-                    title="Part ini mendukung Pencarian Cerdas Berbasis Arsip untuk menerjemahkan parameter menjadi kode seri standar"
-                    className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
-                  >
-                    <Sparkles className="h-2.5 w-2.5" />
-                    Arsip Cerdas · {activeArchiveCount}
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-                    Belum ada arsip
-                  </span>
-                )}
-                {!isElectricalOrGeneric && (
-                  <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300">
-                    <select
-                      value={autoSelectVal}
-                      onChange={(e) => handleChangeAutoParam(e.target.value)}
-                      aria-label="Pilih parameter otomatis"
-                      className="h-8 rounded border border-slate-300 bg-slate-50 px-1.5 text-[11px] font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-                    >
-                      <option value="__none__">Manual</option>
-                      {activeType.params
-                        .filter((p) => p.role === 'id' || p.role === 'od' || p.role === 'cs')
-                        .map((p) => (
-                          <option key={p.key} value={p.key}>
-                            Auto {p.shortLabel}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                )}
-                <IconBtn
-                  size="sm"
-                  tooltipPlacement="bottom"
-                  tooltip="Atur parameter kustom part ini"
-                  onClick={() => setShowParamEditor(true)}
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
-                </IconBtn>
-              </>
-            )}
             <IconBtn
               size="sm"
               tone={showConverter ? 'primary' : 'default'}
@@ -1518,76 +1438,6 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             </IconBtn>
           </div>
         </div>
-
-        {showArchiveDirectory && (
-          <div className="mt-2.5 rounded-md border border-indigo-200/80 bg-indigo-50/40 p-2.5 text-[11px] dark:border-indigo-900/60 dark:bg-indigo-950/25">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 font-semibold text-indigo-950 dark:text-indigo-200">
-                <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                <span>Status Pencarian Cerdas Berbasis Arsip ({archiveTypesMeta.withArchiveCount} jenis aktif)</span>
-              </div>
-              <span className="text-[10px] text-slate-600 dark:text-slate-400">
-                Badge <strong className="text-indigo-700 dark:text-indigo-300">Arsip · N</strong> menandakan part sudah memiliki katalog arsip untuk pencarian kode seri otomatis (klik untuk memilih)
-              </span>
-            </div>
-            <div className="space-y-2">
-              {[
-                { label: 'Mekanik', items: archiveTypesMeta.mechAll, isElec: false },
-                { label: 'Elektrik', items: archiveTypesMeta.elecAll, isElec: true },
-                { label: 'Kustom / Umum', items: archiveTypesMeta.customAll, isElec: false },
-              ]
-                .filter((grp) => grp.items.length > 0)
-                .map((grp) => (
-                  <div key={grp.label}>
-                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                      {grp.label}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {grp.items.map((dt) => {
-                        const cnt = archiveCountByType.get(dt.id) || 0;
-                        const isSelected = activeType?.id === dt.id;
-                        return (
-                          <button
-                            key={dt.id}
-                            type="button"
-                            onClick={() => {
-                              handleSelectRegisteredType(dt.id);
-                              setShowArchiveDirectory(false);
-                            }}
-                            className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
-                              isSelected
-                                ? 'border-blue-600 bg-blue-600 font-semibold text-white'
-                                : cnt > 0
-                                  ? 'border-indigo-200 bg-white text-slate-800 hover:border-indigo-400 hover:bg-indigo-50 dark:border-indigo-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-indigo-950/60'
-                                  : 'border-slate-200 bg-white/70 text-slate-500 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400'
-                            }`}
-                          >
-                            {grp.isElec && (
-                              <Zap className={`h-3 w-3 ${isSelected ? 'text-amber-200' : 'text-amber-500'}`} />
-                            )}
-                            <span>{dt.name}</span>
-                            {cnt > 0 ? (
-                              <span
-                                className={`rounded px-1 py-0.2 font-mono text-[10px] font-semibold ${
-                                  isSelected
-                                    ? 'bg-blue-700 text-white'
-                                    : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
-                                }`}
-                              >
-                                Arsip · {cnt}
-                              </span>
-                            ) : (
-                              <span className="text-[10px] opacity-65">·</span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-            </div>
-          </div>
-        )}
 
         {showConverter && (
           <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] dark:border-slate-700 dark:bg-slate-950/70">
@@ -1621,25 +1471,60 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         )}
 
         {activeType && (
-          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-            {isElectricalOrGeneric ? (
-              <>
-                Mode: <strong className="text-amber-700 dark:text-amber-300">Spesifikasi Elektrik / Umum</strong>
-              </>
-            ) : (
-              <>
-                Susunan Defined Search:{' '}
-                <strong className="font-mono text-slate-800 dark:text-slate-100">
-                  {activeType.dimensionOrder.join(' × ')}
-                </strong>
-              </>
-            )}
-            {activeType.keywords.length > 0 && (
-              <>
-                {' '}· Alias:{' '}
-                <span className="font-mono">{activeType.keywords.join(', ')}</span>
-              </>
-            )}
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="inline-flex items-center gap-1">
+                {isElectricalOrGeneric && <Zap className="h-3 w-3 text-amber-500" />}
+                Terdeteksi:{' '}
+                <strong className="text-blue-700 dark:text-blue-300">{activeType.name}</strong>
+              </span>
+              <span>·</span>
+              {isElectricalOrGeneric ? (
+                <span>
+                  Mode: <strong className="text-amber-700 dark:text-amber-300">Spesifikasi Elektrik / Umum</strong>
+                </span>
+              ) : (
+                <span>
+                  Susunan Defined Search:{' '}
+                  <strong className="font-mono text-slate-800 dark:text-slate-100">
+                    {activeType.dimensionOrder.join(' × ')}
+                  </strong>
+                </span>
+              )}
+              {activeType.keywords.length > 0 && (
+                <span className="hidden lg:inline">
+                  · Alias: <span className="font-mono">{activeType.keywords.slice(0, 6).join(', ')}{activeType.keywords.length > 6 ? '…' : ''}</span>
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {!isElectricalOrGeneric && (
+                <select
+                  value={autoSelectVal}
+                  onChange={(e) => handleChangeAutoParam(e.target.value)}
+                  aria-label="Pilih parameter otomatis"
+                  className="h-7 rounded border border-slate-300 bg-slate-50 px-1.5 text-[11px] font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                >
+                  <option value="__none__">Manual</option>
+                  {activeType.params
+                    .filter((p) => p.role === 'id' || p.role === 'od' || p.role === 'cs')
+                    .map((p) => (
+                      <option key={p.key} value={p.key}>
+                        Auto {p.shortLabel}
+                      </option>
+                    ))}
+                </select>
+              )}
+              <IconBtn
+                size="sm"
+                tooltipPlacement="bottom-end"
+                tooltip="Atur parameter kustom part ini"
+                onClick={() => setShowParamEditor(true)}
+                className="!h-7 !w-7 !min-h-[28px] !min-w-[28px]"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+              </IconBtn>
+            </div>
           </div>
         )}
 
@@ -1796,44 +1681,6 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                {activeArchiveCount > 0 && (
-                  <label
-                    title="Sertakan pencarian kode seri standar dari Arsip Dimensi saat parameter diisi"
-                    className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
-                      enableArchiveSmartSearch
-                        ? 'border-indigo-500 bg-indigo-50 text-indigo-800 dark:border-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-200'
-                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={enableArchiveSmartSearch}
-                      onChange={(e) => setEnableArchiveSmartSearch(e.target.checked)}
-                      className="h-3.5 w-3.5 accent-indigo-600"
-                    />
-                    <Sparkles className="h-3 w-3" />
-                    <span>Pencarian cerdas via Arsip</span>
-                  </label>
-                )}
-                {enableArchiveSmartSearch && hasElectricalRatingParam && activeArchiveCount > 0 && (
-                  <label
-                    title="Sertakan rating elektrik terdekat / 1 tingkat di atas (kW atau Ampere), misal 16A juga menampilkan 20A"
-                    className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
-                      includeNextElectricalRating
-                        ? 'border-amber-500 bg-amber-50 text-amber-800 dark:border-amber-600 dark:bg-amber-950/50 dark:text-amber-200'
-                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={includeNextElectricalRating}
-                      onChange={(e) => setIncludeNextElectricalRating(e.target.checked)}
-                      className="h-3.5 w-3.5 accent-amber-600"
-                    />
-                    <Zap className="h-3 w-3" />
-                    <span>Rating +1 tingkat</span>
-                  </label>
-                )}
                 {!isElectricalOrGeneric && (
                   <label
                     className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
@@ -1866,37 +1713,11 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                       },
                     )
                   }
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-blue-600 px-3 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
                 >
                   <Search className="h-3.5 w-3.5" />
                   Cari Stok{effectiveMatchQuery ? ` (${effectiveMatchQuery})` : ''}
                 </button>
-                {activeType && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => saveCurrentOffline('manual')}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      <Save className="h-3.5 w-3.5" />
-                      Simpan Offline
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleOnlineLookup}
-                      disabled={!isOnline}
-                      title={
-                        isOnline
-                          ? 'Cari referensi online lalu tinjau sebelum menyimpan offline'
-                          : 'Sedang offline — gunakan arsip tersimpan di bawah'
-                      }
-                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-600 px-2.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-45 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/50 cursor-pointer"
-                    >
-                      <Globe className="h-3.5 w-3.5" />
-                      Cari Referensi Online
-                    </button>
-                  </>
-                )}
               </div>
             </div>
           </>
@@ -2095,9 +1916,22 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   </span>
                 ))}
                 {archiveSearchResult.matchedRefs.length > 3 && (
-                  <span className="text-[10px] font-normal text-slate-500">
-                    +{archiveSearchResult.matchedRefs.length - 3} seri lain
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllMatchedRefs((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50/70 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/70 cursor-pointer"
+                  >
+                    <span>
+                      {showAllMatchedRefs
+                        ? 'Tutup detail seri'
+                        : `+${archiveSearchResult.matchedRefs.length - 3} seri lain`}
+                    </span>
+                    {showAllMatchedRefs ? (
+                      <ChevronUp className="h-3 w-3" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3" />
+                    )}
+                  </button>
                 )}
               </div>
               {archiveSearchResult.stockMatches.length > 0 && (
@@ -2123,6 +1957,80 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               )}
             </div>
 
+            {showAllMatchedRefs && archiveSearchResult.matchedRefMeta.length > 0 && (
+              <div className="mb-2.5 rounded-md border border-indigo-200 bg-indigo-50/40 p-2.5 dark:border-indigo-900/70 dark:bg-indigo-950/30">
+                <div className="mb-2 flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-indigo-950 dark:text-indigo-200">
+                    Semua Seri Arsip Cocok ({archiveSearchResult.matchedRefMeta.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllMatchedRefs(false)}
+                    className="text-[10px] font-medium text-indigo-700 hover:underline dark:text-indigo-300 cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                </div>
+                <div className="grid max-h-60 grid-cols-1 gap-2 overflow-y-auto pr-0.5 md:grid-cols-2 lg:grid-cols-3">
+                  {archiveSearchResult.matchedRefMeta.map(({ ref: r, isRatingStepUp, ratingStepLabel }) => {
+                    const specEntries = Object.entries(r.specValues || {});
+                    const codes = r.searchCodes || [];
+                    return (
+                      <div
+                        key={r.id}
+                        className="flex flex-col justify-between gap-1.5 rounded border border-indigo-200/80 bg-white p-2 text-[11px] dark:border-indigo-900/60 dark:bg-slate-900"
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-start justify-between gap-1">
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {r.referenceTitle}
+                            </span>
+                            {isRatingStepUp && (
+                              <span className="rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[9px] font-medium text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                                +1 tingkat{ratingStepLabel ? ` (${ratingStepLabel})` : ''}
+                              </span>
+                            )}
+                          </div>
+                          {codes.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {codes.slice(0, 6).map((c) => (
+                                <span
+                                  key={c}
+                                  className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[9px] font-medium text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300"
+                                >
+                                  {c}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <div className="mt-1 font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                            {r.queryKey.replace(/x/gi, '×')}
+                            {specEntries.length > 0
+                              ? ` · ${specEntries.map(([k, v]) => `${k}: ${v}`).join(' · ')}`
+                              : ''}
+                          </div>
+                          {r.notes && (
+                            <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                              {r.notes}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => applySavedRef(r)}
+                            className="rounded border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-800 hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200 dark:hover:bg-indigo-900 cursor-pointer"
+                          >
+                            Gunakan
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {archiveSearchResult.stockMatches.length === 0 ? (
               <p className="py-1 text-[11px] text-slate-600 dark:text-slate-400">
                 Parameter cocok dengan arsip standar{' '}
@@ -2132,15 +2040,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                     .map((r) => r.referenceTitle.split('—')[0].trim())
                     .join(', ')}
                 </strong>
-                {archiveSearchResult.directOverlapCount > 0 ? (
-                  <>
-                    {' '}
-                    — item stok dengan kode seri tersebut sudah cocok langsung dan ditampilkan pada hasil stok di atas (
-                    <strong>{archiveSearchResult.directOverlapCount} item</strong>).
-                  </>
-                ) : (
-                  <>, namun belum ditemukan item stok dengan kode seri tersebut.</>
-                )}
+                , namun belum ditemukan item stok dengan kode seri tersebut.
               </p>
             ) : (
               <div className="overflow-x-auto">
@@ -2156,47 +2056,55 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {archiveSearchResult.stockMatches.slice(0, 12).map(({ part: p, matchedCodes, reason, isRatingStepUp, ratingStepLabel }) => (
-                      <tr key={p.id} className="hover:bg-indigo-50/40 dark:hover:bg-slate-800/40">
-                        <td className="px-2 py-1.5 font-mono font-semibold text-slate-700 dark:text-slate-300">
-                          {p.machineCode}
-                        </td>
-                        <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100">
-                          {extractDisplayPartCode(p.kode)}
-                        </td>
-                        <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">
-                          {p.namaBarang || '-'}
-                        </td>
-                        <td className="px-2 py-1.5 text-[10px]">
-                          <span className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono font-medium text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300">
-                            {matchedCodes[0]}
-                          </span>
-                          {isRatingStepUp && (
-                            <span className="ml-1 inline-flex items-center rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[9px] font-medium text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
-                              +1 tingkat{ratingStepLabel ? ` (${ratingStepLabel})` : ''}
+                    {archiveSearchResult.stockMatches.slice(0, 12).map(({ part: p, matchedCodes, reason, isRatingStepUp, ratingStepLabel }) => {
+                      const alsoDirect = archiveSearchResult.directIdSet.has(p.id);
+                      return (
+                        <tr key={p.id} className="hover:bg-indigo-50/40 dark:hover:bg-slate-800/40">
+                          <td className="px-2 py-1.5 font-mono font-semibold text-slate-700 dark:text-slate-300">
+                            {p.machineCode}
+                          </td>
+                          <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100">
+                            {extractDisplayPartCode(p.kode)}
+                          </td>
+                          <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">
+                            <span>{p.namaBarang || '-'}</span>
+                            {alsoDirect && (
+                              <span className="ml-1.5 inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-1 py-0.2 text-[9px] font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                Juga cocok langsung
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-2 py-1.5 text-[10px]">
+                            <span className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono font-medium text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300">
+                              {matchedCodes[0]}
                             </span>
-                          )}
-                          <span className="ml-1 text-slate-500 dark:text-slate-400">{reason}</span>
-                        </td>
-                        <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono font-semibold tabular-nums">
-                          {formatSaldoId(p.saldo, p.saldoRaw)} {p.satuan}
-                        </td>
-                        <td className="px-2 py-1.5 font-mono">
-                          {p.lokasi && onCheckLocation ? (
-                            <button
-                              type="button"
-                              onClick={() => onCheckLocation(p)}
-                              className="inline-flex items-center gap-1 text-blue-700 hover:underline dark:text-blue-300 cursor-pointer"
-                            >
-                              <MapPin className="h-3 w-3" />
-                              {p.lokasi}
-                            </button>
-                          ) : (
-                            p.lokasi || '-'
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                            {isRatingStepUp && (
+                              <span className="ml-1 inline-flex items-center rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[9px] font-medium text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                                +1 tingkat{ratingStepLabel ? ` (${ratingStepLabel})` : ''}
+                              </span>
+                            )}
+                            <span className="ml-1 text-slate-500 dark:text-slate-400">{reason}</span>
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono font-semibold tabular-nums">
+                            {formatSaldoId(p.saldo, p.saldoRaw)} {p.satuan}
+                          </td>
+                          <td className="px-2 py-1.5 font-mono">
+                            {p.lokasi && onCheckLocation ? (
+                              <button
+                                type="button"
+                                onClick={() => onCheckLocation(p)}
+                                className="inline-flex items-center gap-1 text-blue-700 hover:underline dark:text-blue-300 cursor-pointer"
+                              >
+                                <MapPin className="h-3 w-3" />
+                                {p.lokasi}
+                              </button>
+                            ) : (
+                              p.lokasi || '-'
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
                 {archiveSearchResult.stockMatches.length > 12 && (
@@ -2327,46 +2235,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         </div>
       )}
 
-      {/* 2D SVG + 3D Offline Three.js Split (Mechanical) OR Spec Summary Card (Electrical/Generic) */}
-      {activeType && isElectricalOrGeneric && (
-        <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-2.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Zap className="h-4 w-4 text-amber-500" />
-              <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Ringkasan Spesifikasi ({activeType.name})
-              </h3>
-            </div>
-            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              Elektrik / Umum
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-            {activeType.params.map((p) => {
-              const raw = (inputs[p.key] || '').trim();
-              return (
-                <div
-                  key={p.key}
-                  className="rounded-md border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950"
-                >
-                  <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400">
-                    <span>{p.label}</span>
-                    <span>{p.required === false ? 'Opsional' : 'Wajib'}</span>
-                  </div>
-                  <div className="mt-1 font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    {raw ? `${raw}${p.unit ? ` ${p.unit}` : ''}` : '-'}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          {activeType.notes && (
-            <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400">
-              {activeType.notes}
-            </p>
-          )}
-        </div>
-      )}
+      {/* 2D SVG + 3D Offline Three.js Split (Mechanical) */}
 
       {activeType && !isElectricalOrGeneric && (
         <div className="space-y-2">
@@ -2792,187 +2661,158 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         </div>
       )}
 
-      {/* Offline Reference Archive + Inline Online Lookup */}
-      <div
-        ref={onlineSectionRef}
-        className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
-      >
+      {/* Offline Reference Archive Container (includes all archive-related controls & smart search toggles) */}
+      <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <BookmarkCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
               Arsip Referensi Dimensi Tersimpan Offline ({savedRefs.length})
             </h3>
+            {activeType && (
+              activeArchiveCount > 0 ? (
+                <span className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
+                  <Sparkles className="h-2.5 w-2.5" />
+                  Arsip Cerdas ({activeType.name}) · {activeArchiveCount}
+                </span>
+              ) : (
+                <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                  {activeType.name}: belum ada arsip
+                </span>
+              )
+            )}
           </div>
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            {isOnline
-              ? 'Terhubung internet: cari referensi online, tinjau hasilnya, lalu simpan ke arsip offline.'
-              : 'Mode offline: tampilkan dan kelola referensi dimensi yang sudah tersimpan di perangkat.'}
+            Kelola katalog arsip lokal & pengaturan Pencarian Cerdas via Arsip
           </span>
         </div>
 
-        {/* Inline Online Reference Search */}
-        <div className="mb-3 rounded-md border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[200px] sm:flex-1">
-              <Globe className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-emerald-600 dark:text-emerald-400" />
-              <input
-                value={onlineQuery}
-                onChange={(e) => setOnlineQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    runOnlineSearch();
-                  }
-                }}
-                placeholder={
-                  activeType && queryTuple
-                    ? `Cari online, mis. ${activeType.name} ${queryTuple.replace(/x/g, 'x')} mm`
-                    : 'Cari referensi online (cth: O-ring ISO 3601, lip seal, 6204 bearing)'
-                }
-                className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-7 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
-              {(onlineQuery || onlineResults.length > 0 || onlineError) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOnlineQuery('');
-                    setOnlineResults([]);
-                    setOnlineError('');
-                  }}
-                  title="Reset pencarian online"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              disabled={!isOnline || onlineLoading}
-              onClick={() => runOnlineSearch()}
-              className="inline-flex h-8 items-center gap-1.5 rounded bg-emerald-600 px-3 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-45 cursor-pointer"
-            >
-              <Search className="h-3.5 w-3.5" />
-              {onlineLoading ? 'Mencari...' : 'Cari Online'}
-            </button>
-            <a
-              href={`https://www.google.com/search?q=${encodeURIComponent(
-                `${onlineQuery.trim() || `${activeType?.name || 'oil seal'} ${queryTuple.replace(/x/g, 'x')}`} datasheet ID OD`,
-              )}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              Google Datasheet
-              <ExternalLink className="h-3 w-3" />
-            </a>
-            <a
-              href={`https://www.123bearing.com/search?q=${encodeURIComponent(
-                onlineQuery.trim() || queryTuple.replace(/x/g, 'x'),
-              )}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              123Bearing
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          </div>
-
-          {onlineError && (
-            <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-300">{onlineError}</p>
-          )}
-
-          {onlineResults.length > 0 && (
-            <div className="mt-2.5 grid grid-cols-1 gap-2 md:grid-cols-2">
-              {onlineResults.map((item) => (
-                <div
-                  key={item.pageid}
-                  className="flex flex-col justify-between gap-2 rounded border border-slate-200 bg-white p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-900"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="font-semibold text-slate-900 dark:text-slate-100">
-                        {item.title}
-                      </span>
-                      <a
-                        href={item.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="shrink-0 text-blue-600 hover:underline dark:text-blue-400"
-                        title="Buka halaman sumber"
-                      >
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    </div>
-                    {item.snippet && (
-                      <p className="mt-1 line-clamp-2 text-slate-600 dark:text-slate-400">
-                        {item.snippet}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRefTitle(item.title);
-                        setRefUrl(item.url);
-                        setRefNotes(item.snippet.slice(0, 220));
-                        flash('Hasil dimuat ke form referensi — tinjau lalu klik "Simpan ke Arsip Offline".');
-                      }}
-                      className="inline-flex h-7 items-center gap-1 rounded border border-emerald-600 px-2 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/50 cursor-pointer"
-                    >
-                      Pilih & Tinjau
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-          <input
-            value={refTitle}
-            onChange={(e) => setRefTitle(e.target.value)}
-            placeholder="Label referensi (opsional)"
-            className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-          />
-          <input
-            value={refSearchCodes}
-            onChange={(e) => setRefSearchCodes(e.target.value)}
-            placeholder="Kode seri cari (cth: 6003, LC1D18)"
-            title="Pisahkan beberapa kode seri dengan koma untuk Pencarian Cerdas via Arsip"
-            className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-          />
-          <input
-            value={refUrl}
-            onChange={(e) => setRefUrl(e.target.value)}
-            placeholder="Tautan sumber online (opsional)"
-            className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-          />
-          <input
-            value={refNotes}
-            onChange={(e) => setRefNotes(e.target.value)}
-            placeholder="Catatan material / standar (cth: NBR)"
-            className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-          />
+        {/* Archive-related controls consolidated inside Arsip container */}
+        <div className="mb-3 flex flex-wrap items-center gap-1.5 rounded-md border border-indigo-100 bg-indigo-50/40 p-2 dark:border-indigo-900/50 dark:bg-indigo-950/20">
           <button
             type="button"
-            disabled={!activeType}
-            onClick={() => saveCurrentOffline(refUrl.trim() ? 'online-auto' : 'manual')}
-            title={
-              activeType
-                ? 'Simpan referensi di atas ke arsip offline perangkat'
-                : 'Pilih/ketik jenis part terlebih dahulu di atas'
-            }
-            className="inline-flex h-8 items-center justify-center gap-1.5 rounded bg-blue-600 px-3 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
+            onClick={() => setShowArchiveDirectory((v) => !v)}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors cursor-pointer ${
+              showArchiveDirectory
+                ? 'border-indigo-600 bg-indigo-600 text-white'
+                : 'border-indigo-200 bg-white text-indigo-900 hover:bg-indigo-50 dark:border-indigo-800 dark:bg-slate-900 dark:text-indigo-200 dark:hover:bg-indigo-950/60'
+            }`}
           >
-            <Save className="h-3.5 w-3.5" />
-            Simpan ke Arsip Offline
+            <Sparkles className={`h-3.5 w-3.5 ${showArchiveDirectory ? 'text-indigo-100' : 'text-indigo-600 dark:text-indigo-400'}`} />
+            <span>Part Arsip</span>
+            <span className="font-mono text-[10px] font-semibold">
+              {archiveTypesMeta.withArchiveCount}/{dimensionTypes.length}
+            </span>
+            {showArchiveDirectory ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
           </button>
+
+          <label
+            className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+              enableArchiveSmartSearch
+                ? 'border-indigo-500 bg-indigo-50 text-indigo-800 dark:border-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-200'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={enableArchiveSmartSearch}
+              onChange={(e) => setEnableArchiveSmartSearch(e.target.checked)}
+              className="h-3.5 w-3.5 accent-indigo-600"
+            />
+            <Sparkles className="h-3 w-3" />
+            <span>Pencarian cerdas via Arsip</span>
+          </label>
+
+          {enableArchiveSmartSearch && (
+            <label
+              className={`inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+                includeNextElectricalRating
+                  ? 'border-amber-500 bg-amber-50 text-amber-800 dark:border-amber-600 dark:bg-amber-950/50 dark:text-amber-200'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={includeNextElectricalRating}
+                onChange={(e) => setIncludeNextElectricalRating(e.target.checked)}
+                className="h-3.5 w-3.5 accent-amber-600"
+              />
+              <Zap className="h-3 w-3" />
+              <span>Rating +1 tingkat (Elektrik)</span>
+            </label>
+          )}
         </div>
+
+        {showArchiveDirectory && (
+          <div className="mb-3 rounded-md border border-indigo-200/80 bg-indigo-50/40 p-2.5 text-[11px] dark:border-indigo-900/60 dark:bg-indigo-950/25">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-indigo-950 dark:text-indigo-200">
+                <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>Status Pencarian Cerdas Berbasis Arsip ({archiveTypesMeta.withArchiveCount} jenis aktif)</span>
+              </div>
+              <span className="text-[10px] text-slate-600 dark:text-slate-400">
+                Badge <strong className="text-indigo-700 dark:text-indigo-300">Arsip · N</strong> menandakan part sudah memiliki katalog arsip untuk pencarian kode seri otomatis (klik untuk memilih)
+              </span>
+            </div>
+            <div className="space-y-2">
+              {[
+                { label: 'Mekanik', items: archiveTypesMeta.mechAll, isElec: false },
+                { label: 'Elektrik', items: archiveTypesMeta.elecAll, isElec: true },
+                { label: 'Kustom / Umum', items: archiveTypesMeta.customAll, isElec: false },
+              ]
+                .filter((grp) => grp.items.length > 0)
+                .map((grp) => (
+                  <div key={grp.label}>
+                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      {grp.label}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {grp.items.map((dt) => {
+                        const cnt = archiveCountByType.get(dt.id) || 0;
+                        const isSelected = activeType?.id === dt.id;
+                        return (
+                          <button
+                            key={dt.id}
+                            type="button"
+                            onClick={() => {
+                              handleSelectRegisteredType(dt.id);
+                              setShowArchiveDirectory(false);
+                              scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'border-blue-600 bg-blue-600 font-semibold text-white'
+                                : cnt > 0
+                                  ? 'border-indigo-200 bg-white text-slate-800 hover:border-indigo-400 hover:bg-indigo-50 dark:border-indigo-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-indigo-950/60'
+                                  : 'border-slate-200 bg-white/70 text-slate-500 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400'
+                            }`}
+                          >
+                            {grp.isElec && (
+                              <Zap className={`h-3 w-3 ${isSelected ? 'text-amber-200' : 'text-amber-500'}`} />
+                            )}
+                            <span>{dt.name}</span>
+                            {cnt > 0 ? (
+                              <span
+                                className={`rounded px-1 py-0.2 font-mono text-[10px] font-semibold ${
+                                  isSelected
+                                    ? 'bg-blue-700 text-white'
+                                    : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
+                                }`}
+                              >
+                                Arsip · {cnt}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] opacity-65">·</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
 
         {savedRefs.length > 0 && (
           <div className="relative mb-3">
@@ -3116,6 +2956,202 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             </div>
           );
         })()}
+      </div>
+
+      {/* Standalone Bottom Container: Cari Referensi Online & Simpan Offline */}
+      <div
+        ref={onlineSectionRef}
+        className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+      >
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Globe className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Cari Referensi Online & Simpan Offline
+            </h3>
+          </div>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            {isOnline
+              ? 'Terhubung internet: cari referensi online, tinjau hasilnya, lalu simpan ke arsip offline.'
+              : 'Sedang offline: tetap bisa menyimpan spesifikasi aktif ke arsip offline perangkat.'}
+          </span>
+        </div>
+
+        {/* Inline Online Reference Search */}
+        <div className="mb-3 rounded-md border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[200px] sm:flex-1">
+              <Globe className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-emerald-600 dark:text-emerald-400" />
+              <input
+                value={onlineQuery}
+                onChange={(e) => setOnlineQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    runOnlineSearch();
+                  }
+                }}
+                placeholder={
+                  activeType && queryTuple
+                    ? `Cari online, mis. ${activeType.name} ${queryTuple.replace(/x/g, 'x')} mm`
+                    : 'Cari referensi online (cth: O-ring ISO 3601, lip seal, 6204 bearing)'
+                }
+                className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-7 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              />
+              {(onlineQuery || onlineResults.length > 0 || onlineError) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnlineQuery('');
+                    setOnlineResults([]);
+                    setOnlineError('');
+                  }}
+                  aria-label="Reset pencarian online"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={!isOnline || onlineLoading}
+              onClick={() => runOnlineSearch()}
+              className="inline-flex h-8 items-center gap-1.5 rounded bg-emerald-600 px-3 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-45 cursor-pointer"
+            >
+              <Search className="h-3.5 w-3.5" />
+              {onlineLoading ? 'Mencari...' : 'Cari Online'}
+            </button>
+            <a
+              href={`https://www.google.com/search?q=${encodeURIComponent(
+                `${onlineQuery.trim() || `${activeType?.name || 'oil seal'} ${queryTuple.replace(/x/g, 'x')}`} datasheet ID OD`,
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Google Datasheet
+              <ExternalLink className="h-3 w-3" />
+            </a>
+            <a
+              href={`https://www.123bearing.com/search?q=${encodeURIComponent(
+                onlineQuery.trim() || queryTuple.replace(/x/g, 'x'),
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              123Bearing
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+
+          {onlineError && (
+            <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-300">{onlineError}</p>
+          )}
+
+          {onlineResults.length > 0 && (
+            <div className="mt-2.5 grid grid-cols-1 gap-2 md:grid-cols-2">
+              {onlineResults.map((item) => (
+                <div
+                  key={item.pageid}
+                  className="flex flex-col justify-between gap-2 rounded border border-slate-200 bg-white p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-900"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {item.title}
+                      </span>
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 text-blue-600 hover:underline dark:text-blue-400"
+                        aria-label="Buka halaman sumber"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                    {item.snippet && (
+                      <p className="mt-1 line-clamp-2 text-slate-600 dark:text-slate-400">
+                        {item.snippet}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRefTitle(item.title);
+                        setRefUrl(item.url);
+                        setRefNotes(item.snippet.slice(0, 220));
+                        flash('Hasil dimuat ke form referensi — tinjau lalu klik "Simpan ke Arsip Offline".');
+                      }}
+                      className="inline-flex h-7 items-center gap-1 rounded border border-emerald-600 px-2 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/50 cursor-pointer"
+                    >
+                      Pilih & Tinjau
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Save Offline Form */}
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+          {activeType ? (
+            <span>
+              Part aktif untuk disimpan:{' '}
+              <strong className="text-slate-900 dark:text-slate-100">{activeType.name}</strong>
+              {queryTuple ? (
+                <>
+                  {' '}· <strong className="font-mono text-blue-700 dark:text-blue-300">{queryTuple.replace(/x/g, '×')}</strong>
+                </>
+              ) : null}
+            </span>
+          ) : (
+            <span className="text-amber-700 dark:text-amber-400">
+              Pilih atau ketik jenis part di bagian atas terlebih dahulu sebelum menyimpan ke arsip offline.
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+          <input
+            value={refTitle}
+            onChange={(e) => setRefTitle(e.target.value)}
+            placeholder="Label referensi (opsional)"
+            className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+          />
+          <input
+            value={refSearchCodes}
+            onChange={(e) => setRefSearchCodes(e.target.value)}
+            placeholder="Kode seri cari (cth: 6003, LC1D18)"
+            className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+          />
+          <input
+            value={refUrl}
+            onChange={(e) => setRefUrl(e.target.value)}
+            placeholder="Tautan sumber online (opsional)"
+            className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+          />
+          <input
+            value={refNotes}
+            onChange={(e) => setRefNotes(e.target.value)}
+            placeholder="Catatan material / standar (cth: NBR)"
+            className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+          />
+          <button
+            type="button"
+            disabled={!activeType}
+            onClick={() => saveCurrentOffline(refUrl.trim() ? 'online-auto' : 'manual')}
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded bg-blue-600 px-3 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-45 cursor-pointer"
+          >
+            <Save className="h-3.5 w-3.5" />
+            Simpan ke Arsip Offline
+          </button>
+        </div>
       </div>
 
       {/* Add New Part Type Modal (#11, #5) */}

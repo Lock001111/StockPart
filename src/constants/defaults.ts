@@ -385,7 +385,7 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
     name: 'Oil Seal',
     category: 'mechanical',
     template: 'oil_seal',
-    keywords: ['oil seal', 'oilseal', 'tc seal', 'shaft seal'],
+    keywords: ['oil seal', 'oilseal', 'tc seal', 'shaft seal', 'seal as', 'oil sill', 'sil as'],
     params: [
       { key: 'ID', label: 'Diameter Dalam / As (ID)', shortLabel: 'ID', unit: 'mm', role: 'id', inputType: 'number', required: true },
       { key: 'OD', label: 'Diameter Luar / Rumah (OD)', shortLabel: 'OD', unit: 'mm', role: 'od', inputType: 'number', required: true },
@@ -480,7 +480,7 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
     name: 'Rod / Wiper / Piston Seal',
     category: 'mechanical',
     template: 'rod_seal',
-    keywords: ['rod seal', 'wiper seal', 'piston seal', 'dhs', 'uhs', 'uph', 'lbh', 'dki'],
+    keywords: ['rod seal', 'wiper seal', 'piston seal', 'hydraulic seal', 'pneumatic seal', 'seal hidrolik', 'sil hidrolik', 'seal pneumatik', 'sil pneumatik', 'dust seal', 'u-cup', 'dhs', 'uhs', 'uph', 'lbh', 'dki'],
     params: [
       { key: 'ID', label: 'Diameter Dalam (ID)', shortLabel: 'ID', unit: 'mm', role: 'id', inputType: 'number', required: true },
       { key: 'OD', label: 'Diameter Luar (OD)', shortLabel: 'OD', unit: 'mm', role: 'od', inputType: 'number', required: true },
@@ -531,7 +531,7 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
     name: 'V-Belt',
     category: 'mechanical',
     template: 'belt',
-    keywords: ['v-belt', 'vbelt', 'v belt', 'van belt'],
+    keywords: ['v-belt', 'vbelt', 'v belt', 'v.belt', 'van belt', 'fan belt', 'fanbelt'],
     params: [
       { key: 'ID', label: 'Panjang (Li / Lw / Inci)', shortLabel: 'Panjang', unit: 'mm', role: 'id', inputType: 'number', required: true },
       { key: 'OD', label: 'Lebar Atas (Top W)', shortLabel: 'W', unit: 'mm', role: 'od', inputType: 'number', required: true },
@@ -692,7 +692,7 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
     name: 'Fitting Pipa & Flendes',
     category: 'other',
     template: 'generic',
-    keywords: ['flange', 'flendes', 'elbow', 'tee', 'sock', 'verlop', 'reducer', 'ferrule', 'nipple', 'water mur'],
+    keywords: ['flange', 'flendes', 'elbow', 'tee', 'sock', 'verlop', 'reducer', 'ferrule', 'triclover', 'tri-clover', 'nipple', 'water mur'],
     params: [
       { key: 'KIND', label: 'Jenis Fitting', shortLabel: 'Jenis', unit: '', role: 'spec', inputType: 'text', placeholder: 'cth: Elbow, Flange, Ferrule', required: true },
       { key: 'SIZE1', label: 'Ukuran 1 (DN / Inci)', shortLabel: 'Uk 1', unit: '', role: 'spec', inputType: 'text', placeholder: 'cth: 1", DN50', required: false },
@@ -710,7 +710,7 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
     name: 'Push-In Fitting Pneumatik',
     category: 'other',
     template: 'generic',
-    keywords: ['push in', 'qs-', 'qsl-', 'qsy-', 'qst-', 'quick star', 'festo qs'],
+    keywords: ['push in', 'qs-', 'qsl-', 'qsy-', 'qst-', 'quick star', 'festo qs', 'kq2', 'one-touch', 'fitting pneumatik', 'fitting pneumatic'],
     params: [
       { key: 'TYPE', label: 'Tipe (QS/QSL/QSY/QST)', shortLabel: 'Tipe', unit: '', role: 'spec', inputType: 'select', options: ['QS', 'QSL', 'QSY', 'QST', 'QSM', 'NPQH'], required: true },
       { key: 'THREAD', label: 'Ukuran Drat', shortLabel: 'Drat', unit: '', role: 'spec', inputType: 'select', options: ['M5', 'G1/8', 'G1/4', 'G3/8', 'G1/2', 'R1/8', 'R1/4', 'R3/8', 'R1/2'], required: false },
@@ -727,9 +727,9 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
     name: 'Silinder Pneumatik',
     category: 'other',
     template: 'generic',
-    keywords: ['dsnu', 'dnc', 'advu', 'dsbc', 'adn', 'dfm', 'silinder pneumatik', 'cylinder'],
+    keywords: ['dsnu', 'dnc', 'advu', 'dsbc', 'adn', 'dfm', 'cdj2b', 'cq2b', 'cmk2', 'silinder pneumatik', 'cylinder'],
     params: [
-      { key: 'SERIES', label: 'Seri Silinder', shortLabel: 'Seri', unit: '', role: 'spec', inputType: 'select', options: ['DSNU', 'DNC', 'DSBC', 'ADVU', 'ADN', 'DFM'], required: true },
+      { key: 'SERIES', label: 'Seri Silinder', shortLabel: 'Seri', unit: '', role: 'spec', inputType: 'select', options: ['DSNU', 'DNC', 'DSBC', 'ADVU', 'ADN', 'DFM', 'CDJ2B', 'CQ2B', 'MBB', 'MGPM', 'CMK2', 'SSD'], required: true },
       { key: 'BORE', label: 'Diameter Bore', shortLabel: 'Bore', unit: 'mm', role: 'spec', inputType: 'number', placeholder: 'cth: 16, 20, 25, 32, 40', required: false },
       { key: 'STROKE', label: 'Langkah (Stroke)', shortLabel: 'Stroke', unit: 'mm', role: 'spec', inputType: 'number', placeholder: 'cth: 50, 100, 200', required: false },
     ],
