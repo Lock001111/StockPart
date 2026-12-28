@@ -259,6 +259,25 @@ function matchesExactWordOrPhrase(haystack: string, exactTermLower: string): boo
   return re.test(normHay);
 }
 
+function normalizeSuffixForCompare(s: string): string {
+  return normalizeDashes(s || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function suffixTokensMatch(querySuffix: string, partSuffix: string): boolean {
+  const qNorm = normalizeSuffixForCompare(querySuffix);
+  if (!qNorm) return true;
+  const pNorm = normalizeSuffixForCompare(partSuffix);
+  if (!pNorm) return false;
+  if (pNorm === qNorm) return true;
+  const qTokens = qNorm.split(/\s*·\s*|\s+/).filter(Boolean);
+  const pTokens = pNorm.split(/\s*·\s*|\s+/).filter(Boolean);
+  if (qTokens.length > pTokens.length) return false;
+  return qTokens.every((qt, idx) => pTokens[idx] === qt);
+}
+
 /**
  * Filter spare parts using either:
  * - Smart Search: word-order independent, alias expansion, dimension-spacing normalization, AND/OR/min2/min3/exact
@@ -434,7 +453,9 @@ export function filterAndSortParts(
                 partTplHit.rule.id === cfLokasiTemplateHit.rule.id &&
                 pP?.tier === qP.tier &&
                 pP?.box === qP.box &&
-                (qP.stackPos ? pP?.stackPos === qP.stackPos : true);
+                (pP?.stackPos ?? null) === (qP.stackPos ?? null) &&
+                normalizeSuffixForCompare(pP?.suffix || '') ===
+                  normalizeSuffixForCompare(qP.suffix || '');
               if (!sameTemplateCell) continue;
             } else {
               continue;
@@ -455,7 +476,8 @@ export function filterAndSortParts(
                 ? true
                 : partParsed.box === cfLokasiParsed.box;
             const tierMatch = cfLokasiParsed.tier === null || partParsed.tier === cfLokasiParsed.tier;
-            if (!(areaMatch && boxMatch && tierMatch)) {
+            const suffixMatch = suffixTokensMatch(cfLokasiParsed.suffix, partParsed.suffix);
+            if (!(areaMatch && boxMatch && tierMatch && suffixMatch)) {
               const locCompact = locNorm.replace(/[\s._-]+/g, '');
               if (!locNorm.includes(normalizeDashes(cfLokasi.value)) && !locCompact.includes(cfLokasiCompact)) {
                 continue;
@@ -470,7 +492,8 @@ export function filterAndSortParts(
             const qArea = cfLokasiParsed.area.toUpperCase();
             const pArea = (partParsed.area || '').toUpperCase();
             const pGroup = (partParsed.group || '').toUpperCase();
-            if (pArea !== qArea && pGroup !== qArea) {
+            const suffixMatch = suffixTokensMatch(cfLokasiParsed.suffix, partParsed.suffix);
+            if ((pArea !== qArea && pGroup !== qArea) || !suffixMatch) {
               const locCompact = locNorm.replace(/[\s._-]+/g, '');
               if (!locNorm.includes(normalizeDashes(cfLokasi.value)) && !locCompact.includes(cfLokasiCompact)) {
                 continue;

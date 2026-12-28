@@ -295,6 +295,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showColorNotice, setShowColorNotice] = useState(false);
   const [showRefsInfo, setShowRefsInfo] = useState(false);
   const [showFormatInfo, setShowFormatInfo] = useState(false);
+  const [viewingFormatLocs, setViewingFormatLocs] = useState<{
+    kind: 'builtin' | 'custom';
+    id: string;
+    title: string;
+    subtitle: string;
+  } | null>(null);
+  const [viewingLocSearch, setViewingLocSearch] = useState('');
+  const [viewingLocMode, setViewingLocMode] = useState<'unique' | 'parts'>('unique');
 
   // Format Kode & Lokasi state
   const [localFormatSubTab, setLocalFormatSubTab] = useState<
@@ -572,6 +580,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return () => onOverlayChange('settings-format-info', null);
   }, [showFormatInfo, onOverlayChange]);
 
+  useEffect(() => {
+    if (!onOverlayChange) return;
+    if (viewingFormatLocs) {
+      onOverlayChange('settings-format-locations', () => setViewingFormatLocs(null));
+    } else {
+      onOverlayChange('settings-format-locations', null);
+    }
+    return () => onOverlayChange('settings-format-locations', null);
+  }, [viewingFormatLocs, onOverlayChange]);
+
   const customLocationRules = settings.customLocationRules || [];
 
   const overrideByAnyKode = useMemo(() => {
@@ -744,6 +762,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
     return { rackBox, fullTier, areaBox, stackedPos };
   }, [allParts]);
+
+  const viewingFormatMatches = useMemo(() => {
+    if (!viewingFormatLocs) {
+      return {
+        parts: [] as SparePart[],
+        uniqueLocs: [] as { lokasi: string; count: number; sampleNames: string[] }[],
+      };
+    }
+    let matched: SparePart[] = [];
+    if (viewingFormatLocs.kind === 'custom') {
+      const rule = customLocationRules.find((r) => r.id === viewingFormatLocs.id);
+      if (rule) {
+        const activeRule: CustomLocationRule = { ...rule, enabled: true };
+        matched = allParts.filter(
+          (p) => p.lokasi.trim() && !!matchCustomLocationRule(p.lokasi, [activeRule]),
+        );
+      }
+    } else {
+      matched = allParts.filter((p) => {
+        const raw = normalizeDashes((p.lokasi || '').trim()).replace(/\s+/g, ' ');
+        if (!raw) return false;
+        if (viewingFormatLocs.id === 'stacked-pos') {
+          return /\b(?:atas|bawah)\b/i.test(raw);
+        }
+        if (viewingFormatLocs.id === 'rack-box') {
+          return /^(?:[IVX]+|[A-Z]{1,2})\.\d+\s*-\s*\d+\.\d+/i.test(raw);
+        }
+        if (viewingFormatLocs.id === 'full-tier') {
+          return (
+            !/^(?:[IVX]+|[A-Z]{1,2})\.\d+\s*-\s*\d+\.\d+/i.test(raw) &&
+            /^(?:[IVX]+|[A-Z]{1,2})\.\d+\s*-\s*\d+(?:\s|$)/i.test(raw)
+          );
+        }
+        if (viewingFormatLocs.id === 'area-romawi') {
+          return (
+            !/^(?:[IVX]+|[A-Z]{1,2})\.\d+\s*-\s*\d+/i.test(raw) &&
+            /^(?:[IVX]+|[A-Z]{1,2})\s*-\s*(?:[A-Z]|\d+)\.\d+/i.test(raw)
+          );
+        }
+        return false;
+      });
+    }
+
+    const q = viewingLocSearch.trim().toLowerCase();
+    const filteredParts = q
+      ? matched.filter((p) =>
+          `${p.lokasi} ${p.kode} ${p.namaBarang}`.toLowerCase().includes(q),
+        )
+      : matched;
+
+    const bucket = new Map<string, { lokasi: string; count: number; sampleNames: string[] }>();
+    for (const p of filteredParts) {
+      const cleanLoc = normalizeDashes((p.lokasi || '').trim()).replace(/\s+/g, ' ');
+      const key = cleanLoc.toLowerCase();
+      const prev = bucket.get(key) || { lokasi: cleanLoc, count: 0, sampleNames: [] };
+      prev.count += 1;
+      if (prev.sampleNames.length < 2 && p.namaBarang && !prev.sampleNames.includes(p.namaBarang)) {
+        prev.sampleNames.push(p.namaBarang);
+      }
+      bucket.set(key, prev);
+    }
+
+    const uniqueLocs = Array.from(bucket.values()).sort((a, b) =>
+      a.lokasi.localeCompare(b.lokasi, 'id', { numeric: true }),
+    );
+    return { parts: filteredParts, uniqueLocs };
+  }, [viewingFormatLocs, viewingLocSearch, allParts, customLocationRules]);
 
   const selectedGroup = useMemo(
     () => (selectedGroupId ? smartLocationGroups.find((g) => g.id === selectedGroupId) || null : null),
@@ -4913,24 +4998,57 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
                                       {spec.badge}
                                     </span>
-                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setViewingLocSearch('');
+                                        setViewingLocMode('unique');
+                                        setViewingFormatLocs({
+                                          kind: 'builtin',
+                                          id: spec.id,
+                                          title: spec.title,
+                                          subtitle: spec.syntax,
+                                        });
+                                      }}
+                                      title="Lihat daftar lokasi yang menggunakan format ini"
+                                      className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-blue-700 underline-offset-2 hover:bg-blue-100 hover:underline dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60 cursor-pointer"
+                                    >
                                       {spec.count.toLocaleString('id-ID')} item cocok
-                                    </span>
+                                    </button>
                                   </div>
                                   <div className="mt-1 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                                     {spec.syntax}
                                   </div>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedBuiltinFormatId((cur) => (cur === spec.id ? null : spec.id))
-                                  }
-                                  className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
-                                >
-                                  <span>Detail Penyusunan</span>
-                                  {isExp ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                                </button>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setViewingLocSearch('');
+                                      setViewingLocMode('unique');
+                                      setViewingFormatLocs({
+                                        kind: 'builtin',
+                                        id: spec.id,
+                                        title: spec.title,
+                                        subtitle: spec.syntax,
+                                      });
+                                    }}
+                                    className="inline-flex h-7 items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 cursor-pointer"
+                                  >
+                                    <MapPin className="h-3 w-3" />
+                                    <span>Lihat Lokasi</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedBuiltinFormatId((cur) => (cur === spec.id ? null : spec.id))
+                                    }
+                                    className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                                  >
+                                    <span>Detail Penyusunan</span>
+                                    {isExp ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                                  </button>
+                                </div>
                               </div>
 
                               {isExp && (
@@ -5078,9 +5196,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300">
                                         Peta: {rule.rackArea}
                                       </span>
-                                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setViewingLocSearch('');
+                                          setViewingLocMode('unique');
+                                          setViewingFormatLocs({
+                                            kind: 'custom',
+                                            id: rule.id,
+                                            title: rule.name,
+                                            subtitle: `Area Peta: ${rule.rackArea} · ${summaryLine}`,
+                                          });
+                                        }}
+                                        title="Lihat daftar lokasi yang cocok dengan format kustom ini"
+                                        className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-blue-700 underline-offset-2 hover:bg-blue-100 hover:underline dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60 cursor-pointer"
+                                      >
                                         {hitCount.toLocaleString('id-ID')} item cocok
-                                      </span>
+                                      </button>
                                     </div>
                                     <div className="mt-0.5 break-words text-[10px] text-slate-500 dark:text-slate-400">
                                       {isTemplateRule
@@ -5094,6 +5226,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     </div>
                                   </div>
                                   <div className="flex flex-wrap items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setViewingLocSearch('');
+                                        setViewingLocMode('unique');
+                                        setViewingFormatLocs({
+                                          kind: 'custom',
+                                          id: rule.id,
+                                          title: rule.name,
+                                          subtitle: `Area Peta: ${rule.rackArea} · ${summaryLine}`,
+                                        });
+                                      }}
+                                      className="inline-flex h-7 items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 text-[10px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 cursor-pointer"
+                                    >
+                                      <MapPin className="h-3 w-3" />
+                                      <span>Lihat Lokasi</span>
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -6525,6 +6674,171 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer"
               >
                 Mengerti
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Popup Modal: Daftar Lokasi Terdaftar pada Format Lokasi Rak */}
+      {viewingFormatLocs && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setViewingFormatLocs(null);
+          }}
+        >
+          <div className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                    <MapPin className="h-3.5 w-3.5" />
+                  </span>
+                  <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {viewingFormatLocs.title}
+                  </h3>
+                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                    {viewingFormatMatches.uniqueLocs.length.toLocaleString('id-ID')} lokasi ·{' '}
+                    {viewingFormatMatches.parts.length.toLocaleString('id-ID')} item
+                  </span>
+                </div>
+                <p className="mt-1 break-words font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  {viewingFormatLocs.subtitle}
+                </p>
+              </div>
+              <IconBtn
+                size="sm"
+                tooltip="Tutup"
+                onClick={() => setViewingFormatLocs(null)}
+              >
+                <X className="h-4 w-4" />
+              </IconBtn>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={viewingLocSearch}
+                  onChange={(e) => setViewingLocSearch(e.target.value)}
+                  placeholder="Cari lokasi, kode, atau nama barang..."
+                  className="h-8 w-full rounded-md border border-slate-300 bg-white pl-8 pr-7 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                />
+                {viewingLocSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setViewingLocSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label="Hapus pencarian"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900">
+                <button
+                  type="button"
+                  onClick={() => setViewingLocMode('unique')}
+                  className={`h-7 rounded px-2.5 text-[11px] font-medium cursor-pointer ${
+                    viewingLocMode === 'unique'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  Lokasi Unik ({viewingFormatMatches.uniqueLocs.length.toLocaleString('id-ID')})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewingLocMode('parts')}
+                  className={`h-7 rounded px-2.5 text-[11px] font-medium cursor-pointer ${
+                    viewingLocMode === 'parts'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  Daftar Part ({viewingFormatMatches.parts.length.toLocaleString('id-ID')})
+                </button>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+              {viewingFormatMatches.parts.length === 0 ? (
+                <div className="rounded-md border border-dashed border-slate-300 px-4 py-8 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                  {viewingLocSearch
+                    ? 'Tidak ada lokasi atau sparepart yang cocok dengan pencarian.'
+                    : 'Belum ada data lokasi di stok yang sesuai dengan format ini.'}
+                </div>
+              ) : viewingLocMode === 'unique' ? (
+                <div className="space-y-1.5">
+                  {viewingFormatMatches.uniqueLocs.slice(0, 300).map((entry) => (
+                    <div
+                      key={entry.lokasi}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-950/60"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="break-words font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          {entry.lokasi}
+                        </div>
+                        {entry.sampleNames.length > 0 && (
+                          <div className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400">
+                            {entry.sampleNames.join(' · ')}
+                          </div>
+                        )}
+                      </div>
+                      <span className="shrink-0 rounded bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                        {entry.count.toLocaleString('id-ID')} part
+                      </span>
+                    </div>
+                  ))}
+                  {viewingFormatMatches.uniqueLocs.length > 300 && (
+                    <p className="pt-1 text-center text-[10px] text-slate-500 dark:text-slate-400">
+                      Menampilkan 300 dari {viewingFormatMatches.uniqueLocs.length.toLocaleString('id-ID')} lokasi unik. Gunakan kolom pencarian untuk mempersempit hasil.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {viewingFormatMatches.parts.slice(0, 300).map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-950/60"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[11px] font-semibold text-blue-700 dark:text-blue-400">
+                            {extractDisplayPartCode(p.kode)}
+                          </span>
+                          <span className="truncate font-medium text-slate-900 dark:text-slate-100">
+                            {p.namaBarang}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 break-words font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                          {p.lokasi}
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        Saldo: {formatSaldoId(p.saldo)}
+                      </span>
+                    </div>
+                  ))}
+                  {viewingFormatMatches.parts.length > 300 && (
+                    <p className="pt-1 text-center text-[10px] text-slate-500 dark:text-slate-400">
+                      Menampilkan 300 dari {viewingFormatMatches.parts.length.toLocaleString('id-ID')} item. Gunakan kolom pencarian untuk mempersempit hasil.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end border-t border-slate-200 px-4 py-2.5 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setViewingFormatLocs(null)}
+                className="rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer"
+              >
+                Tutup
               </button>
             </div>
           </div>

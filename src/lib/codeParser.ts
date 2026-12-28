@@ -518,6 +518,286 @@ export function formatCustomRuleLocationText(
   return prefix;
 }
 
+const VERTICAL_LABEL_RX = /^(?:atas|tengah|bawah|top|mid|middle|bottom|saft|shaf|saf|tingkat|lantai|lt)\b/i;
+
+function isVerticalHintLabel(label: string): boolean {
+  return VERTICAL_LABEL_RX.test(normalizeTokenText(label));
+}
+
+function compareMapAxisLabels(a: string, b: string): number {
+  const rankVertical = (s: string) => {
+    const low = s.toLowerCase();
+    if (/\batas\b|\btop\b/.test(low)) return 1;
+    if (/\btengah\b|\bmid\b|\bmiddle\b/.test(low)) return 2;
+    if (/\bbawah\b|\bbottom\b/.test(low)) return 3;
+    return 0;
+  };
+  const ra = rankVertical(a);
+  const rb = rankVertical(b);
+  if (ra > 0 && rb > 0 && ra !== rb) return rb - ra; // Bawah=1 (bottom row), Tengah=2, Atas=3 (top row)
+  return a.localeCompare(b, 'id', { numeric: true });
+}
+
+export interface AreaMapAxes {
+  area: string;
+  tierLabels: string[];
+  boxLabels: string[];
+  hasTextTier: boolean;
+  hasTextBox: boolean;
+  /** True when the area relies on fallback text labels for tier or box */
+  usesFallbackAxes: boolean;
+  /** Maps a raw lokasi string to resolved 1-based tier/box coordinates for map display */
+  resolveCoord: (
+    rawLokasi: string,
+    relocationNote?: string,
+  ) => {
+    tier: number | null;
+    box: number | null;
+    tierLabel?: string;
+    boxLabel?: string;
+    stackPos?: 'atas' | 'bawah' | null;
+    suffix: string;
+  };
+}
+
+/**
+ * Derives text-based tier/box axes for a warehouse area when parts cannot be fully parsed
+ * into numeric tier and box coordinates (e.g. choice labels with role='none', cabinet numbers
+ * stored as label text like "Almari 5 - 5", or descriptive simple-rule suffixes).
+ */
+export function deriveAreaMapAxes(
+  areaRaw: string,
+  partsInArea: Array<{ lokasi: string; relocationNote?: string }>,
+  customRules: CustomLocationRule[] = [],
+): AreaMapAxes {
+  const area = (areaRaw || '').trim().toUpperCase();
+  const rule = getCustomRuleForArea(area, customRules);
+  const isTemplate = rule?.mode === 'template' && (rule.segments?.length || 0) > 0;
+
+  // Check if template rule has explicit choice options for tier/box
+  const explicitTierChoice = isTemplate
+    ? (rule?.segments || []).find((s) => s.kind === 'choice' && s.role === 'tier')
+    : undefined;
+  const explicitBoxChoice = isTemplate
+    ? (rule?.segments || []).find((s) => s.kind === 'choice' && s.role === 'box')
+    : undefined;
+
+  const parsedList = partsInArea.map((p) => ({
+    raw: p.lokasi,
+    note: p.relocationNote || '',
+    parsed: parseRackLocation(p.lokasi, p.relocationNote || '', customRules),
+  }));
+
+  const hasNumericTier =
+    (isTemplate && (rule?.segments || []).some((s) => s.role === 'tier')) ||
+    parsedList.some((x) => x.parsed.tier !== null);
+  const hasNumericBox =
+    (isTemplate && (rule?.segments || []).some((s) => s.role === 'box')) ||
+    parsedList.some((x) => x.parsed.box !== null);
+
+  // Collect suffix token tuples split on " · " for fallback text axis derivation
+  const suffixTuples: string[][] = [];
+  for (const item of parsedList) {
+    const s = normalizeTokenText(item.parsed.suffix);
+    if (!s) continue;
+    const toks = s.split(/\s*·\s*/).map((t) => t.trim()).filter(Boolean);
+    if (toks.length > 0) suffixTuples.push(toks);
+  }
+
+  // Filter out stack-only words from standard racks if this is NOT a custom rule
+  if (!rule) {
+    const nonStackExplicit =
+      explicitTierChoice ||
+      explicitBoxChoice ||
+      parsedList.some((x) => x.parsed.tier === null && x.parsed.box === null);
+    if (!nonStackExplicit) {
+      return {
+        area,
+        tierLabels: [],
+        boxLabels: [],
+        hasTextTier: false,
+        hasTextBox: false,
+        usesFallbackAxes: false,
+        resolveCoord: (rawLokasi, relocationNote = '') => {
+          const p = parseRackLocation(rawLokasi, relocationNote, customRules);
+          return {
+            tier: p.tier,
+            box: p.box,
+            tierLabel: p.tierLabel,
+            stackPos: p.stackPos,
+            suffix: p.suffix,
+          };
+        },
+      };
+    }
+  }
+
+  // Determine explicit choice labels first
+  let tierLabels: string[] = explicitTierChoice
+    ? (explicitTierChoice.options || []).map((o) => normalizeTokenText(o)).filter(Boolean)
+    : [];
+  let boxLabels: string[] = explicitBoxChoice
+    ? (explicitBoxChoice.options || []).map((o) => normalizeTokenText(o)).filter(Boolean)
+    : [];
+  let hasTextTier = tierLabels.length > 0;
+  let hasTextBox = boxLabels.length > 0;
+
+  let tierSuffixIdx: number | null = null;
+  let boxSuffixIdx: number | null = null;
+  let usesFallbackAxes = false;
+
+  const needsTierText = !hasNumericTier && !hasTextTier;
+  const needsBoxText = !hasNumericBox && !hasTextBox;
+
+  // Exclude already-captured explicit choice/tier labels from unassigned suffix tuples when template rule
+  const getUnassignedTokens = (rawLokasi: string, relocationNote = ''): string[] => {
+    const p = parseRackLocation(rawLokasi, relocationNote, customRules);
+    const s = normalizeTokenText(p.suffix);
+    if (!s) return [];
+    const allToks = s.split(/\s*·\s*/).map((t) => t.trim()).filter(Boolean);
+    if (!isTemplate) return allToks;
+    const explicitSet = new Set<string>();
+    if (p.tierLabel && hasTextTier) explicitSet.add(p.tierLabel.toLowerCase());
+    if (p.box !== null && hasTextBox && boxLabels[p.box - 1]) {
+      explicitSet.add(boxLabels[p.box - 1].toLowerCase());
+    }
+    return allToks.filter((t) => !explicitSet.has(t.toLowerCase()));
+  };
+
+  const unassignedTuples = parsedList
+    .map((item) => getUnassignedTokens(item.raw, item.note))
+    .filter((toks) => toks.length > 0);
+
+  if ((needsTierText || needsBoxText) && unassignedTuples.length > 0) {
+    const maxLen = Math.max(...unassignedTuples.map((t) => t.length));
+    const uniqueByIdx = (idx: number) =>
+      Array.from(
+        new Set(
+          unassignedTuples
+            .map((t) => t[idx])
+            .filter((v): v is string => !!v),
+        ),
+      ).sort(compareMapAxisLabels);
+
+    if (needsTierText && needsBoxText) {
+      if (maxLen >= 2) {
+        const col0 = uniqueByIdx(0);
+        const col1 = uniqueByIdx(1);
+        const col0Vert = col0.some(isVerticalHintLabel);
+        const col1Vert = col1.some(isVerticalHintLabel);
+        if (col0Vert && !col1Vert) {
+          tierSuffixIdx = 0;
+          boxSuffixIdx = 1;
+        } else {
+          boxSuffixIdx = 0;
+          tierSuffixIdx = 1;
+        }
+        tierLabels = uniqueByIdx(tierSuffixIdx);
+        boxLabels = uniqueByIdx(boxSuffixIdx);
+        hasTextTier = tierLabels.length > 0;
+        hasTextBox = boxLabels.length > 0;
+        usesFallbackAxes = hasTextTier || hasTextBox;
+      } else {
+        const single = uniqueByIdx(0);
+        const vert = single.some(isVerticalHintLabel);
+        if (vert || single.length > 5) {
+          tierSuffixIdx = 0;
+          tierLabels = single;
+          hasTextTier = tierLabels.length > 0;
+        } else {
+          boxSuffixIdx = 0;
+          boxLabels = single;
+          hasTextBox = boxLabels.length > 0;
+        }
+        usesFallbackAxes = hasTextTier || hasTextBox;
+      }
+    } else if (needsBoxText) {
+      const col0 = uniqueByIdx(0);
+      if (col0.length > 0) {
+        boxSuffixIdx = 0;
+        boxLabels = col0;
+        hasTextBox = true;
+        usesFallbackAxes = true;
+      }
+    } else if (needsTierText) {
+      const col0 = uniqueByIdx(0);
+      if (col0.length > 0) {
+        tierSuffixIdx = 0;
+        tierLabels = col0;
+        hasTextTier = true;
+        usesFallbackAxes = true;
+      }
+    }
+  }
+
+  // If a custom area still has box values (e.g. Laci Baut 4) but no tier labels at all,
+  // place them on a single virtual tier row so every item appears on the map grid.
+  const forceSingleTierRow =
+    !!rule && !hasNumericTier && !hasTextTier && (hasNumericBox || hasTextBox);
+  if (forceSingleTierRow) {
+    tierLabels = ['1'];
+    usesFallbackAxes = true;
+  }
+
+  // Lookup maps (case-insensitive)
+  const tierIdxMap = new Map<string, number>();
+  tierLabels.forEach((lbl, i) => tierIdxMap.set(lbl.toLowerCase(), i + 1));
+  const boxIdxMap = new Map<string, number>();
+  boxLabels.forEach((lbl, i) => boxIdxMap.set(lbl.toLowerCase(), i + 1));
+
+  return {
+    area,
+    tierLabels,
+    boxLabels,
+    hasTextTier,
+    hasTextBox,
+    usesFallbackAxes,
+    resolveCoord: (rawLokasi, relocationNote = '') => {
+      const p = parseRackLocation(rawLokasi, relocationNote, customRules);
+      let tier = p.tier;
+      let box = p.box;
+      let tierLabel = p.tierLabel;
+      let boxLabel: string | undefined =
+        box !== null && hasTextBox && box >= 1 && box <= boxLabels.length
+          ? boxLabels[box - 1]
+          : undefined;
+
+      const toks = getUnassignedTokens(rawLokasi, relocationNote);
+
+      if (tier === null && tierSuffixIdx !== null && toks[tierSuffixIdx]) {
+        const idx = tierIdxMap.get(toks[tierSuffixIdx].toLowerCase());
+        if (idx) {
+          tier = idx;
+          tierLabel = tierLabels[idx - 1];
+        }
+      }
+      if (box === null && boxSuffixIdx !== null && toks[boxSuffixIdx]) {
+        const idx = boxIdxMap.get(toks[boxSuffixIdx].toLowerCase());
+        if (idx) {
+          box = idx;
+          boxLabel = boxLabels[idx - 1];
+        }
+      }
+      if (tier === null && forceSingleTierRow && (box !== null || !hasNumericBox)) {
+        tier = 1;
+        tierLabel = tierLabels[0];
+      }
+      if (box === null && !hasNumericBox && !hasTextBox && tier !== null && rule) {
+        // Keep full-tier behavior for custom tier-only racks unless box text was found
+      }
+
+      return {
+        tier,
+        box,
+        tierLabel,
+        boxLabel,
+        stackPos: p.stackPos,
+        suffix: p.suffix,
+      };
+    },
+  };
+}
+
 /**
  * Matches a normalized location string against a single template-mode CustomLocationRule.
  */

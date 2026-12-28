@@ -24,9 +24,11 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import {
+  deriveAreaMapAxes,
   formatCustomRuleLocationText,
   getCustomRuleForArea,
   parseRackLocation,
+  type AreaMapAxes,
 } from '../lib/codeParser';
 import type {
   CustomLocationRule,
@@ -576,6 +578,33 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     window.setTimeout(computeFitZoom, 60);
   };
 
+  // Group raw parts by parsed rackArea so text-based fallback axes can be derived per area
+  const areaAxesMap = useMemo(() => {
+    const grouped = new Map<string, Array<{ lokasi: string; relocationNote?: string }>>();
+    for (const p of allParts) {
+      if (!p.lokasi) continue;
+      const parsed = parseRackLocation(p.lokasi, p.relocationNote || '', customLocationRules);
+      if (!parsed.area) continue;
+      const key = parsed.area.toUpperCase();
+      const arr = grouped.get(key) || [];
+      arr.push({ lokasi: p.lokasi, relocationNote: p.relocationNote });
+      grouped.set(key, arr);
+    }
+    const map = new Map<string, AreaMapAxes>();
+    for (const [areaKey, items] of grouped.entries()) {
+      map.set(areaKey, deriveAreaMapAxes(areaKey, items, customLocationRules));
+    }
+    // Also register custom rule areas that might currently have 0 parts
+    for (const rule of customLocationRules) {
+      if (!rule.enabled) continue;
+      const key = rule.rackArea.trim().toUpperCase();
+      if (key && !map.has(key)) {
+        map.set(key, deriveAreaMapAxes(key, [], customLocationRules));
+      }
+    }
+    return map;
+  }, [allParts, customLocationRules, refreshTick]);
+
   // Derive rich stock stats per rack area (count, maxBox, maxTier, usesLetterTiers, usesHyphenFirst, usesGroupDot)
   const rackStatsMap = useMemo(() => {
     const stats = new Map<
@@ -594,6 +623,8 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       const parsed = parseRackLocation(p.lokasi, p.relocationNote || '', customLocationRules);
       if (!parsed.area) continue;
       const key = parsed.area.toUpperCase();
+      const axes = areaAxesMap.get(key);
+      const resolved = axes ? axes.resolveCoord(p.lokasi, p.relocationNote || '') : parsed;
       const prev = stats.get(key) || {
         count: 0,
         maxBox: 0,
@@ -603,13 +634,23 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
         usesGroupDot: false,
       };
       prev.count += 1;
-      if (parsed.box !== null && parsed.box > prev.maxBox) {
-        prev.maxBox = parsed.box;
+      if (resolved.box !== null && resolved.box > prev.maxBox) {
+        prev.maxBox = resolved.box;
       }
-      if (parsed.tier !== null && parsed.tier > prev.maxTier) {
-        prev.maxTier = parsed.tier;
+      if (resolved.tier !== null && resolved.tier > prev.maxTier) {
+        prev.maxTier = resolved.tier;
       }
-      if (parsed.tierLabel && /^[A-Z]$/i.test(parsed.tierLabel)) {
+      if (axes && axes.boxLabels.length > prev.maxBox) {
+        prev.maxBox = axes.boxLabels.length;
+      }
+      if (axes && axes.tierLabels.length > prev.maxTier) {
+        prev.maxTier = axes.tierLabels.length;
+      }
+      if (
+        !axes?.hasTextTier &&
+        resolved.tierLabel &&
+        /^[A-Z]$/i.test(resolved.tierLabel)
+      ) {
         prev.usesLetterTiers = true;
       }
       if (parsed.rackNumber !== null && parsed.rackNumber !== undefined) {
@@ -620,7 +661,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       stats.set(key, prev);
     }
     return stats;
-  }, [allParts, customLocationRules, refreshTick]);
+  }, [allParts, customLocationRules, areaAxesMap, refreshTick]);
 
   const getRecommendedRackDims = useCallback(
     (areaRaw: string) => {
@@ -672,45 +713,64 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       .sort((a, b) => compareRackAreas(a.area, b.area));
   }, [rackStatsMap, layout.zones]);
 
-  // Precompute per-cell counts, stacked Atas/Bawah counts, and full-tier (no-box) counts
-  const { cellCountMap, cellStackMap, fullTierCountMap } = useMemo(() => {
-    const counts = new Map<string, number>();
-    const stacks = new Map<
-      string,
-      { total: number; topCount: number; bawahCount: number; hasStacked: boolean }
-    >();
-    const fullTiers = new Map<string, number>();
-    for (const p of allParts) {
-      if (!p.lokasi) continue;
-      const parsed = parseRackLocation(p.lokasi, p.relocationNote || '', customLocationRules);
-      if (!parsed.area || parsed.tier === null) continue;
-      const areaKey = parsed.area.toUpperCase();
-      if (parsed.box === null) {
-        // Large part occupying entire tier row without a box (e.g. "A.1 - 5")
-        const ftKey = `${areaKey}|${parsed.tier}`;
-        fullTiers.set(ftKey, (fullTiers.get(ftKey) || 0) + 1);
-      } else {
-        const key = `${areaKey}|${parsed.tier}|${parsed.box}`;
-        counts.set(key, (counts.get(key) || 0) + 1);
-        const prev = stacks.get(key) || {
-          total: 0,
-          topCount: 0,
-          bawahCount: 0,
-          hasStacked: false,
-        };
-        prev.total += 1;
-        if (parsed.stackPos === 'bawah') {
-          prev.bawahCount += 1;
-          prev.hasStacked = true;
+  // Precompute per-cell counts, stacked Atas/Bawah counts, full-tier counts, and sample exact lokasi strings
+  const { cellCountMap, cellStackMap, fullTierCountMap, cellSampleLocMap, fullTierSampleLocMap } =
+    useMemo(() => {
+      const counts = new Map<string, number>();
+      const stacks = new Map<
+        string,
+        { total: number; topCount: number; bawahCount: number; hasStacked: boolean }
+      >();
+      const fullTiers = new Map<string, number>();
+      const cellSamples = new Map<string, string>();
+      const fullTierSamples = new Map<string, string>();
+      for (const p of allParts) {
+        if (!p.lokasi) continue;
+        const parsed = parseRackLocation(p.lokasi, p.relocationNote || '', customLocationRules);
+        if (!parsed.area) continue;
+        const areaKey = parsed.area.toUpperCase();
+        const axes = areaAxesMap.get(areaKey);
+        const resolved = axes ? axes.resolveCoord(p.lokasi, p.relocationNote || '') : parsed;
+        if (resolved.tier === null) continue;
+        const cleanLoc = p.lokasi.replace(/\s+/g, ' ').trim();
+        if (resolved.box === null) {
+          // Large part occupying entire tier row without a box (e.g. "A.1 - 5")
+          const ftKey = `${areaKey}|${resolved.tier}`;
+          fullTiers.set(ftKey, (fullTiers.get(ftKey) || 0) + 1);
+          if (!fullTierSamples.has(ftKey) && cleanLoc) {
+            fullTierSamples.set(ftKey, cleanLoc);
+          }
         } else {
-          prev.topCount += 1;
-          if (parsed.stackPos === 'atas') prev.hasStacked = true;
+          const key = `${areaKey}|${resolved.tier}|${resolved.box}`;
+          counts.set(key, (counts.get(key) || 0) + 1);
+          if (!cellSamples.has(key) && cleanLoc) {
+            cellSamples.set(key, cleanLoc);
+          }
+          const prev = stacks.get(key) || {
+            total: 0,
+            topCount: 0,
+            bawahCount: 0,
+            hasStacked: false,
+          };
+          prev.total += 1;
+          if (resolved.stackPos === 'bawah') {
+            prev.bawahCount += 1;
+            prev.hasStacked = true;
+          } else {
+            prev.topCount += 1;
+            if (resolved.stackPos === 'atas') prev.hasStacked = true;
+          }
+          stacks.set(key, prev);
         }
-        stacks.set(key, prev);
       }
-    }
-    return { cellCountMap: counts, cellStackMap: stacks, fullTierCountMap: fullTiers };
-  }, [allParts, customLocationRules, refreshTick]);
+      return {
+        cellCountMap: counts,
+        cellStackMap: stacks,
+        fullTierCountMap: fullTiers,
+        cellSampleLocMap: cellSamples,
+        fullTierSampleLocMap: fullTierSamples,
+      };
+    }, [allParts, customLocationRules, areaAxesMap, refreshTick]);
 
   // Derive all rack areas holding parts for targetMachineCode
   const machineRackAreas = useMemo(() => {
@@ -733,14 +793,22 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
   }, [allParts, targetMachineCode]);
 
   const parsedTarget = useMemo(() => {
-    if (testLocInput.trim()) {
-      return parseRackLocation(testLocInput.trim(), '', customLocationRules);
-    }
-    if (targetPart) {
-      return parseRackLocation(targetPart.lokasi, targetPart.relocationNote || '', customLocationRules);
-    }
-    return null;
-  }, [targetPart, testLocInput, customLocationRules]);
+    const rawStr = testLocInput.trim() || targetPart?.lokasi || '';
+    const relNote = testLocInput.trim() ? '' : targetPart?.relocationNote || '';
+    if (!rawStr) return null;
+    const base = parseRackLocation(rawStr, relNote, customLocationRules);
+    if (!base.area) return base;
+    const axes = areaAxesMap.get(base.area.toUpperCase());
+    if (!axes) return base;
+    const resolved = axes.resolveCoord(rawStr, relNote);
+    return {
+      ...base,
+      tier: resolved.tier ?? base.tier,
+      box: resolved.box ?? base.box,
+      tierLabel: resolved.tierLabel ?? base.tierLabel,
+      stackPos: resolved.stackPos ?? base.stackPos,
+    };
+  }, [targetPart, testLocInput, customLocationRules, areaAxesMap]);
 
   const activeZone = useMemo(() => {
     if (parsedTarget?.area) {
@@ -2457,15 +2525,25 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                           </span>
                         )}
                     </div>
-                    {parsedTarget &&
-                      parsedTarget.area?.toUpperCase() === (activeZone.rackArea || '').toUpperCase() &&
-                      ((parsedTarget.box && parsedTarget.box > activeZone.boxes) ||
-                        (parsedTarget.tier && parsedTarget.tier > activeZone.tiers)) && (
-                        <p className="mb-1.5 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-                          Lokasi ({parsedTarget.tier ? `T${parsedTarget.tier}` : ''}
-                          {parsedTarget.box ? ` Box ${parsedTarget.box}` : ''}) melebihi dimensi rak ({activeZone.boxes}B×{activeZone.tiers}T). Gunakan Generator Peta atau Edit untuk menyesuaikan.
-                        </p>
-                      )}
+                    {(() => {
+                      const activeAreaUpper = (activeZone.rackArea || '').toUpperCase();
+                      const activeAxes = areaAxesMap.get(activeAreaUpper);
+                      if (
+                        !activeAxes?.usesFallbackAxes &&
+                        parsedTarget &&
+                        parsedTarget.area?.toUpperCase() === activeAreaUpper &&
+                        ((parsedTarget.box && parsedTarget.box > activeZone.boxes!) ||
+                          (parsedTarget.tier && parsedTarget.tier > activeZone.tiers!))
+                      ) {
+                        return (
+                          <p className="mb-1.5 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                            Lokasi ({parsedTarget.tier ? `T${parsedTarget.tier}` : ''}
+                            {parsedTarget.box ? ` Box ${parsedTarget.box}` : ''}) melebihi dimensi rak ({activeZone.boxes}B×{activeZone.tiers}T). Gunakan Generator Peta atau Edit untuk menyesuaikan.
+                          </p>
+                        );
+                      }
+                      return null;
+                    })()}
                     {(() => {
                       const areaUpper = (activeZone.rackArea || '').toUpperCase();
                       const areaStats = activeZone.rackArea
@@ -2473,21 +2551,18 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                         : undefined;
                       const customAreaRule = getCustomRuleForArea(areaUpper, customLocationRules);
                       const isCustomTemplate = customAreaRule?.mode === 'template';
-                      const tierChoiceOpts = isCustomTemplate
-                        ? (customAreaRule?.segments || [])
-                            .find((s) => s.kind === 'choice' && s.role === 'tier')
-                            ?.options?.map((o) => o.trim())
-                            .filter(Boolean) || []
-                        : [];
-                      const boxChoiceOpts = isCustomTemplate
-                        ? (customAreaRule?.segments || [])
-                            .find((s) => s.kind === 'choice' && s.role === 'box')
-                            ?.options?.map((o) => o.trim())
-                            .filter(Boolean) || []
-                        : [];
-                      const useLetters = !!areaStats?.usesLetterTiers && tierChoiceOpts.length === 0;
-                      const totalBoxes = activeZone.boxes!;
-                      const totalTiers = activeZone.tiers!;
+                      const areaAxes = areaAxesMap.get(areaUpper);
+                      const tierChoiceOpts = areaAxes?.tierLabels || [];
+                      const boxChoiceOpts = areaAxes?.boxLabels || [];
+                      const hasTextTierAxis = tierChoiceOpts.length > 0 && (areaAxes?.hasTextTier || tierChoiceOpts.some((l) => !/^\d+$/.test(l)));
+                      const hasTextBoxAxis = boxChoiceOpts.length > 0;
+                      const useLetters = !!areaStats?.usesLetterTiers && !hasTextTierAxis;
+                      const totalBoxes = areaAxes?.usesFallbackAxes
+                        ? Math.max(activeZone.boxes || 1, boxChoiceOpts.length || 0, areaStats?.maxBox || 1)
+                        : activeZone.boxes!;
+                      const totalTiers = areaAxes?.usesFallbackAxes
+                        ? Math.max(activeZone.tiers || 1, tierChoiceOpts.length || 0, areaStats?.maxTier || 1)
+                        : activeZone.tiers!;
                       const orderedBoxes = Array.from({ length: totalBoxes }, (_, bIdx) =>
                         activeZone.boxOrder === 'reverse' ? totalBoxes - bIdx : bIdx + 1,
                       );
@@ -2548,7 +2623,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                   ? String.fromCharCode(64 + tierNum)
                                   : `${tierNum}`;
                               const rowBadge = tierChoiceLabel
-                                ? tierChoiceLabel.slice(0, 3)
+                                ? tierChoiceLabel.slice(0, 6)
                                 : useLetters
                                   ? tierDisp
                                   : `T${tierNum}`;
@@ -2558,9 +2633,14 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                 isTargetArea &&
                                 parsedTarget?.tier === tierNum &&
                                 parsedTarget?.box === null;
-                              const customTierLoc = customAreaRule
-                                ? formatCustomRuleLocationText(customAreaRule, tierNum, null)
-                                : null;
+                              const fullTierSampleLoc = fullTierSampleLocMap.get(
+                                `${areaUpper}|${tierNum}`,
+                              );
+                              const customTierLoc =
+                                (areaAxes?.usesFallbackAxes ? fullTierSampleLoc : undefined) ||
+                                (customAreaRule
+                                  ? formatCustomRuleLocationText(customAreaRule, tierNum, null)
+                                  : null);
                               const tierFilterLoc = customTierLoc || `${activeZone.rackArea} - ${tierDisp}`;
                               const exactTierQuery =
                                 customAreaRule && !isCustomTemplate
@@ -2580,7 +2660,9 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                   }`}
                                 >
                                   <span
-                                    className="flex w-6 shrink-0 items-center justify-end text-right font-mono text-[9px] font-semibold text-slate-400"
+                                    className={`flex shrink-0 items-center justify-end truncate text-right font-mono text-[9px] font-semibold text-slate-400 ${
+                                      hasTextTierAxis ? 'w-12' : 'w-6'
+                                    }`}
                                     title={
                                       tierChoiceLabel
                                         ? `Tingkat ${tierChoiceLabel} (${tierNum})`
@@ -2620,20 +2702,25 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                             boxChoiceOpts.length > 0 && boxNum >= 1 && boxNum <= boxChoiceOpts.length
                                               ? boxChoiceOpts[boxNum - 1]
                                               : null;
-                                          const customCellLoc = customAreaRule
-                                            ? formatCustomRuleLocationText(customAreaRule, tierNum, boxNum)
-                                            : null;
+                                          const cellSampleLoc = cellSampleLocMap.get(stackKey);
+                                          const customCellLoc =
+                                            (areaAxes?.usesFallbackAxes ? cellSampleLoc : undefined) ||
+                                            (customAreaRule
+                                              ? formatCustomRuleLocationText(customAreaRule, tierNum, boxNum)
+                                              : null) ||
+                                            cellSampleLoc ||
+                                            null;
                                           const filterLoc =
                                             customCellLoc || `${activeZone.rackArea} - ${tierDisp}.${boxNum}`;
                                           // For stacked boxes (Atas/Bawah) or legacy simple custom rules, omit quotes so Stock matches flexibly;
                                           // for template rules and standard racks, use quotes for exact cell match (template tolerates dot/case).
                                           const clickFilterQuery =
-                                            stack?.hasStacked || (customAreaRule && !isCustomTemplate)
+                                            stack?.hasStacked || (customAreaRule && !isCustomTemplate && !cellSampleLoc)
                                               ? filterLoc
                                               : `"${filterLoc}"`;
                                           const cellText =
                                             tierChoiceLabel || boxChoiceLabel
-                                              ? `${tierChoiceLabel ? tierChoiceLabel.slice(0, 3) : tierDisp}.${boxChoiceLabel ? boxChoiceLabel.slice(0, 3) : boxNum}`
+                                              ? `${tierChoiceLabel ? tierChoiceLabel.slice(0, 5) : tierDisp}${hasTextBoxAxis && boxChoiceLabel ? `·${boxChoiceLabel.slice(0, 5)}` : `.${boxChoiceLabel ? boxChoiceLabel.slice(0, 5) : boxNum}`}`
                                               : `${tierDisp}.${boxNum}`;
 
                                           if (stack?.hasStacked) {
@@ -2760,7 +2847,11 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
 
                           {/* Column Box footer aligned with grid */}
                           <div className="flex items-center gap-1 px-0.5 pt-0.5">
-                            <span className="w-6 shrink-0 text-right font-mono text-[8px] text-slate-400">
+                            <span
+                              className={`shrink-0 text-right font-mono text-[8px] text-slate-400 ${
+                                hasTextTierAxis ? 'w-12' : 'w-6'
+                              }`}
+                            >
                               B
                             </span>
                             <div
@@ -2773,7 +2864,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                 const bNum = orderedBoxes[i];
                                 const bLabel =
                                   boxChoiceOpts.length > 0 && bNum >= 1 && bNum <= boxChoiceOpts.length
-                                    ? boxChoiceOpts[bNum - 1].slice(0, 4)
+                                    ? boxChoiceOpts[bNum - 1].slice(0, 6)
                                     : null;
                                 return (
                                   <span
