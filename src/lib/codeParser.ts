@@ -567,7 +567,7 @@ export interface AreaMapAxes {
  */
 export function deriveAreaMapAxes(
   areaRaw: string,
-  partsInArea: Array<{ lokasi: string; relocationNote?: string }>,
+  partsInArea: Array<{ lokasi: string; relocationNote?: string; parsed?: ParsedLocation }>,
   customRules: CustomLocationRule[] = [],
 ): AreaMapAxes {
   const area = (areaRaw || '').trim().toUpperCase();
@@ -582,11 +582,26 @@ export function deriveAreaMapAxes(
     ? (rule?.segments || []).find((s) => s.kind === 'choice' && s.role === 'box')
     : undefined;
 
-  const parsedList = partsInArea.map((p) => ({
-    raw: p.lokasi,
-    note: p.relocationNote || '',
-    parsed: parseRackLocation(p.lokasi, p.relocationNote || '', customRules),
-  }));
+  const parsedByKey = new Map<string, ParsedLocation>();
+  const getParsed = (rawLokasi: string, relocationNote = '', preParsed?: ParsedLocation): ParsedLocation => {
+    if (preParsed) return preParsed;
+    const k = `${rawLokasi}\u0000${relocationNote}`;
+    const cached = parsedByKey.get(k);
+    if (cached) return cached;
+    const p = parseRackLocation(rawLokasi, relocationNote, customRules);
+    parsedByKey.set(k, p);
+    return p;
+  };
+
+  const parsedList = partsInArea.map((p) => {
+    const note = p.relocationNote || '';
+    const parsed = getParsed(p.lokasi, note, p.parsed);
+    return {
+      raw: p.lokasi,
+      note,
+      parsed,
+    };
+  });
 
   const hasNumericTier =
     (isTemplate && (rule?.segments || []).some((s) => s.role === 'tier')) ||
@@ -594,15 +609,6 @@ export function deriveAreaMapAxes(
   const hasNumericBox =
     (isTemplate && (rule?.segments || []).some((s) => s.role === 'box')) ||
     parsedList.some((x) => x.parsed.box !== null);
-
-  // Collect suffix token tuples split on " · " for fallback text axis derivation
-  const suffixTuples: string[][] = [];
-  for (const item of parsedList) {
-    const s = normalizeTokenText(item.parsed.suffix);
-    if (!s) continue;
-    const toks = s.split(/\s*·\s*/).map((t) => t.trim()).filter(Boolean);
-    if (toks.length > 0) suffixTuples.push(toks);
-  }
 
   // Filter out stack-only words from standard racks if this is NOT a custom rule
   if (!rule) {
@@ -619,7 +625,7 @@ export function deriveAreaMapAxes(
         hasTextBox: false,
         usesFallbackAxes: false,
         resolveCoord: (rawLokasi, relocationNote = '') => {
-          const p = parseRackLocation(rawLokasi, relocationNote, customRules);
+          const p = getParsed(rawLokasi, relocationNote);
           return {
             tier: p.tier,
             box: p.box,
@@ -650,8 +656,7 @@ export function deriveAreaMapAxes(
   const needsBoxText = !hasNumericBox && !hasTextBox;
 
   // Exclude already-captured explicit choice/tier labels from unassigned suffix tuples when template rule
-  const getUnassignedTokens = (rawLokasi: string, relocationNote = ''): string[] => {
-    const p = parseRackLocation(rawLokasi, relocationNote, customRules);
+  const getUnassignedTokensFromParsed = (p: ParsedLocation): string[] => {
     const s = normalizeTokenText(p.suffix);
     if (!s) return [];
     const allToks = s.split(/\s*·\s*/).map((t) => t.trim()).filter(Boolean);
@@ -665,7 +670,7 @@ export function deriveAreaMapAxes(
   };
 
   const unassignedTuples = parsedList
-    .map((item) => getUnassignedTokens(item.raw, item.note))
+    .map((item) => getUnassignedTokensFromParsed(item.parsed))
     .filter((toks) => toks.length > 0);
 
   if ((needsTierText || needsBoxText) && unassignedTuples.length > 0) {
@@ -753,7 +758,7 @@ export function deriveAreaMapAxes(
     hasTextBox,
     usesFallbackAxes,
     resolveCoord: (rawLokasi, relocationNote = '') => {
-      const p = parseRackLocation(rawLokasi, relocationNote, customRules);
+      const p = getParsed(rawLokasi, relocationNote);
       let tier = p.tier;
       let box = p.box;
       let tierLabel = p.tierLabel;
@@ -762,7 +767,10 @@ export function deriveAreaMapAxes(
           ? boxLabels[box - 1]
           : undefined;
 
-      const toks = getUnassignedTokens(rawLokasi, relocationNote);
+      const toks =
+        (tier === null && tierSuffixIdx !== null) || (box === null && boxSuffixIdx !== null)
+          ? getUnassignedTokensFromParsed(p)
+          : [];
 
       if (tier === null && tierSuffixIdx !== null && toks[tierSuffixIdx]) {
         const idx = tierIdxMap.get(toks[tierSuffixIdx].toLowerCase());
@@ -798,23 +806,64 @@ export function deriveAreaMapAxes(
   };
 }
 
-/**
- * Matches a normalized location string against a single template-mode CustomLocationRule.
- */
-export function matchTemplateLocationRule(
-  rawLoc: string,
-  rule: CustomLocationRule,
-  relocationNote = '',
-): CustomRuleMatchResult | null {
-  if (!rule.enabled || rule.mode !== 'template') return null;
-  const norm = normalizeTokenText(rawLoc);
-  if (!norm) return null;
+interface CompiledTemplateRule {
+  rule: CustomLocationRule;
+  rx: RegExp;
+  groupSegs: Array<{
+    seg: CustomLocationSegment;
+    cleanOpts: string[];
+    minVal: number;
+    maxVal: number | null;
+  }>;
+}
 
+interface CompiledSimpleCandidate {
+  rule: CustomLocationRule;
+  pat: string;
+  lowerPat: string;
+  rxPrefix: RegExp | null;
+  rxBoundary: RegExp | null;
+  rxRemove: RegExp | null;
+}
+
+interface CompiledRulesCache {
+  signature: string;
+  templateRules: CompiledTemplateRule[];
+  simpleCandidates: CompiledSimpleCandidate[];
+  parseCache: Map<string, ParsedLocation>;
+}
+
+const CUSTOM_RULES_CACHE = new WeakMap<CustomLocationRule[], CompiledRulesCache>();
+const EMPTY_RULES_FALLBACK_CACHE: CompiledRulesCache = {
+  signature: '',
+  templateRules: [],
+  simpleCandidates: [],
+  parseCache: new Map<string, ParsedLocation>(),
+};
+const MAX_PARSE_CACHE_SIZE = 25000;
+
+function computeRulesSignature(customRules: CustomLocationRule[]): string {
+  if (customRules.length === 0) return '';
+  let sig = String(customRules.length);
+  for (let i = 0; i < customRules.length; i++) {
+    const r = customRules[i];
+    sig += `|${r.id}:${r.enabled ? 1 : 0}:${r.mode || 'simple'}:${r.rackArea}:${r.matchType}:${r.parseOrder || ''}:${r.defaultBox || ''}:${r.defaultTier || ''}:${(r.patterns || []).join(',')}`;
+    if (r.segments && r.segments.length > 0) {
+      sig += `#${r.segments
+        .map((s) => `${s.kind}:${s.value || ''}:${s.startFrom ?? ''}:${s.maxValue ?? ''}:${(s.options || []).join('/')}:${s.role || ''}:${s.optional ? 1 : 0}`)
+        .join(';')}`;
+    }
+  }
+  return sig;
+}
+
+function compileTemplateRule(rule: CustomLocationRule): CompiledTemplateRule | null {
+  if (!rule.enabled || rule.mode !== 'template') return null;
   const active = getActiveTemplateSegments(rule.segments || []);
   if (active.length === 0) return null;
 
   let pattern = '^';
-  const groupSegs: CustomLocationSegment[] = [];
+  const groupSegs: CompiledTemplateRule['groupSegs'] = [];
 
   for (let i = 0; i < active.length; i++) {
     const seg = active[i];
@@ -836,17 +885,92 @@ export function matchTemplateLocationRule(
         pattern += `${sep}${compiled}`;
       }
     }
-    groupSegs.push(seg);
+    const minVal =
+      Number.isFinite(seg.startFrom) && (seg.startFrom ?? 1) >= 0
+        ? Math.floor(seg.startFrom!)
+        : 1;
+    const maxVal =
+      Number.isFinite(seg.maxValue) && (seg.maxValue ?? 0) >= minVal
+        ? Math.floor(seg.maxValue!)
+        : null;
+    const cleanOpts =
+      seg.kind === 'choice'
+        ? (seg.options || []).map((o) => normalizeTokenText(o)).filter(Boolean)
+        : [];
+    groupSegs.push({ seg, cleanOpts, minVal, maxVal });
   }
   pattern += '$';
 
-  let rx: RegExp;
   try {
-    rx = new RegExp(pattern, 'i');
+    return { rule, rx: new RegExp(pattern, 'i'), groupSegs };
   } catch {
     return null;
   }
+}
 
+function getCompiledRulesCache(customRules: CustomLocationRule[] = []): CompiledRulesCache {
+  if (!customRules || customRules.length === 0) {
+    return EMPTY_RULES_FALLBACK_CACHE;
+  }
+  const existing = CUSTOM_RULES_CACHE.get(customRules);
+  const sig = computeRulesSignature(customRules);
+  if (existing && existing.signature === sig) {
+    return existing;
+  }
+
+  const templateRules: CompiledTemplateRule[] = customRules
+    .filter((r) => r.enabled && r.mode === 'template')
+    .sort((a, b) => {
+      const sa = getTemplateSpecificityScore(a);
+      const sb = getTemplateSpecificityScore(b);
+      return sb[0] - sa[0] || sb[1] - sa[1] || sb[2] - sa[2];
+    })
+    .map(compileTemplateRule)
+    .filter((x): x is CompiledTemplateRule => x !== null);
+
+  const rawCandidates: { rule: CustomLocationRule; pat: string }[] = [];
+  for (const r of customRules) {
+    if (!r.enabled || r.mode === 'template') continue;
+    for (const p of r.patterns || []) {
+      const cp = normalizeDashes(p || '').replace(/\s+/g, ' ').trim();
+      if (cp) rawCandidates.push({ rule: r, pat: cp });
+    }
+  }
+  rawCandidates.sort((a, b) => b.pat.length - a.pat.length);
+
+  const simpleCandidates: CompiledSimpleCandidate[] = rawCandidates.map(({ rule, pat }) => {
+    const lowerPat = pat.toLowerCase();
+    if (rule.matchType === 'prefix') {
+      const patCleanDot = pat.replace(/\.$/, '');
+      const rxPrefix = pat.endsWith('.')
+        ? new RegExp(`^${escapeRegExp(patCleanDot)}\\.?\\s*(.*)$`, 'i')
+        : new RegExp(`^${escapeRegExp(pat)}(?=$|[\\s.\\-/])(.*)$`, 'i');
+      return { rule, pat, lowerPat, rxPrefix, rxBoundary: null, rxRemove: null };
+    }
+    const rxBoundary = new RegExp(
+      `(?:^|[\\s./-])${escapeRegExp(pat)}(?=$|[\\s./,-])`,
+      'i',
+    );
+    const rxRemove = new RegExp(escapeRegExp(pat), 'i');
+    return { rule, pat, lowerPat, rxPrefix: null, rxBoundary, rxRemove };
+  });
+
+  const built: CompiledRulesCache = {
+    signature: sig,
+    templateRules,
+    simpleCandidates,
+    parseCache: new Map<string, ParsedLocation>(),
+  };
+  CUSTOM_RULES_CACHE.set(customRules, built);
+  return built;
+}
+
+function execCompiledTemplateRule(
+  norm: string,
+  compiled: CompiledTemplateRule,
+  relocationNote = '',
+): CustomRuleMatchResult | null {
+  const { rule, rx, groupSegs } = compiled;
   const m = norm.match(rx);
   if (!m) return null;
 
@@ -859,7 +983,7 @@ export function matchTemplateLocationRule(
   let hasBoxRole = false;
 
   for (let i = 0; i < groupSegs.length; i++) {
-    const seg = groupSegs[i];
+    const { seg, cleanOpts, minVal, maxVal } = groupSegs[i];
     const captured = m[i + 1];
     if (captured === undefined || captured === '') continue;
 
@@ -869,14 +993,8 @@ export function matchTemplateLocationRule(
     if (seg.kind === 'number') {
       const n = Number.parseInt(captured, 10);
       if (!Number.isFinite(n)) return null;
-      const minVal =
-        Number.isFinite(seg.startFrom) && (seg.startFrom ?? 1) >= 0
-          ? Math.floor(seg.startFrom!)
-          : 1;
       if (n < minVal) return null;
-      if (Number.isFinite(seg.maxValue) && (seg.maxValue ?? 0) >= minVal) {
-        if (n > Math.floor(seg.maxValue!)) return null;
-      }
+      if (maxVal !== null && n > maxVal) return null;
       if (seg.role === 'tier') {
         tier = n;
         tierLabel = String(n);
@@ -886,7 +1004,6 @@ export function matchTemplateLocationRule(
         extraLabels.push(String(n));
       }
     } else if (seg.kind === 'choice') {
-      const cleanOpts = (seg.options || []).map((o) => normalizeTokenText(o)).filter(Boolean);
       const idx = findChoiceOptionIndex(cleanOpts, captured);
       if (idx < 0) return null;
       const displayLabel = cleanOpts[idx];
@@ -940,6 +1057,22 @@ export function matchTemplateLocationRule(
   };
 }
 
+/**
+ * Matches a normalized location string against a single template-mode CustomLocationRule.
+ */
+export function matchTemplateLocationRule(
+  rawLoc: string,
+  rule: CustomLocationRule,
+  relocationNote = '',
+): CustomRuleMatchResult | null {
+  if (!rule.enabled || rule.mode !== 'template') return null;
+  const norm = normalizeTokenText(rawLoc);
+  if (!norm) return null;
+  const compiled = compileTemplateRule(rule);
+  if (!compiled) return null;
+  return execCompiledTemplateRule(norm, compiled, relocationNote);
+}
+
 function getTemplateSpecificityScore(rule: CustomLocationRule): [number, number, number] {
   const active = getActiveTemplateSegments(rule.segments || []);
   const reqCount = active.filter((s) => !s.optional).length;
@@ -953,6 +1086,7 @@ function getTemplateSpecificityScore(rule: CustomLocationRule): [number, number,
  * Matches a normalized location string against enabled CustomLocationRule entries.
  * Template rules (flexible token sequence builder) are checked first by specificity,
  * followed by legacy simple pattern rules (longest pattern wins).
+ * Uses pre-compiled regexes cached per rules list for fast large-inventory scans.
  */
 export function matchCustomLocationRule(
   rawLoc: string,
@@ -963,65 +1097,39 @@ export function matchCustomLocationRule(
   const norm = normalizeTokenText(rawLoc);
   if (!norm || !customRules || customRules.length === 0) return null;
 
-  // 1. Template rules (sorted by required segments desc, total segments desc, text length desc)
+  const cache = getCompiledRulesCache(customRules);
+
+  // 1. Template rules (pre-sorted by specificity)
   if (modeFilter !== 'simple') {
-    const templateRules = customRules
-      .filter((r) => r.enabled && r.mode === 'template')
-      .sort((a, b) => {
-        const sa = getTemplateSpecificityScore(a);
-        const sb = getTemplateSpecificityScore(b);
-        return sb[0] - sa[0] || sb[1] - sa[1] || sb[2] - sa[2];
-      });
-    for (const rule of templateRules) {
-      const hit = matchTemplateLocationRule(norm, rule, relocationNote);
+    for (let i = 0; i < cache.templateRules.length; i++) {
+      const hit = execCompiledTemplateRule(norm, cache.templateRules[i], relocationNote);
       if (hit) return hit;
     }
   }
 
   if (modeFilter === 'template') return null;
 
-  // 2. Flatten and sort legacy simple (rule, pattern) pairs by descending pattern length
-  const candidates: { rule: CustomLocationRule; pat: string }[] = [];
-  for (const r of customRules) {
-    if (!r.enabled || r.mode === 'template') continue;
-    for (const p of r.patterns || []) {
-      const cp = normalizeDashes(p || '').replace(/\s+/g, ' ').trim();
-      if (cp) candidates.push({ rule: r, pat: cp });
-    }
-  }
-  candidates.sort((a, b) => b.pat.length - a.pat.length);
-
-  for (const { rule, pat } of candidates) {
+  // 2. Legacy simple (rule, pattern) candidates (pre-sorted by descending pattern length)
+  const lowerNorm = norm.toLowerCase();
+  for (let i = 0; i < cache.simpleCandidates.length; i++) {
+    const { rule, lowerPat, rxPrefix, rxBoundary, rxRemove } = cache.simpleCandidates[i];
     let matched = false;
     let remainder = '';
 
-    if (rule.matchType === 'prefix') {
-      const patCleanDot = pat.replace(/\.$/, '');
-      const rx = pat.endsWith('.')
-        ? new RegExp(`^${escapeRegExp(patCleanDot)}\\.?\\s*(.*)$`, 'i')
-        : new RegExp(`^${escapeRegExp(pat)}(?=$|[\\s.\\-/])(.*)$`, 'i');
-      const m = norm.match(rx);
+    if (rxPrefix) {
+      const m = norm.match(rxPrefix);
       if (m) {
         matched = true;
         remainder = (m[1] || '').trim();
       }
-    } else {
-      const lowerNorm = norm.toLowerCase();
-      const lowerPat = pat.toLowerCase();
-      const rxBoundary = new RegExp(
-        `(?:^|[\\s./-])${escapeRegExp(pat)}(?=$|[\\s./,-])`,
-        'i',
-      );
+    } else if (rxBoundary) {
       const m = norm.match(rxBoundary);
       if (m) {
         matched = true;
         remainder = norm.replace(rxBoundary, ' ').replace(/\s+/g, ' ').trim();
-      } else if (lowerPat.length >= 4 && lowerNorm.includes(lowerPat)) {
+      } else if (lowerPat.length >= 4 && lowerNorm.includes(lowerPat) && rxRemove) {
         matched = true;
-        remainder = norm
-          .replace(new RegExp(escapeRegExp(pat), 'i'), ' ')
-          .replace(/\s+/g, ' ')
-          .trim();
+        remainder = norm.replace(rxRemove, ' ').replace(/\s+/g, ' ').trim();
       }
     }
 
@@ -1164,6 +1272,18 @@ export function matchCustomLocationRule(
 }
 
 const ROMAN_OR_LETTER_AREA = '(X{1,2}I{0,2}|IX|VIII|VII|VI|IV|V|III|II|I|[A-Z])';
+const P1_RACK_REGEX = new RegExp(
+  `^(?:RAK\\s+)?${ROMAN_OR_LETTER_AREA}(?:\\.\\s*|\\s*(?=\\d))(\\d+)\\s*-\\s*(\\d+)(?:\\s*\\.\\s*(\\d+))?\\.?\\s*(.*)$`,
+  'i',
+);
+const P2_RACK_REGEX = new RegExp(
+  `^(?:RAK\\s+)?${ROMAN_OR_LETTER_AREA}\\s*-\\s*([A-Z]|\\d+)(?=$|[\\s.])(?:(?:\\s*\\.\\s*|\\s+)(\\d+))?\\.?\\s*(.*)$`,
+  'i',
+);
+const P3_RACK_REGEX = new RegExp(
+  `^(?:RAK\\s+)?${ROMAN_OR_LETTER_AREA}(?:\\.(\\d+))?(?=$|[\\s.\\-])(.*)$`,
+  'i',
+);
 
 function extractStackPos(suffix: string): 'atas' | 'bawah' | null {
   if (!suffix) return null;
@@ -1180,6 +1300,7 @@ function extractStackPos(suffix: string): 'atas' | 'bawah' | null {
  * - "VIII - B.1"      -> area: "VIII", tier: 2 (B), box: 1, isFullTier: false
  * - "IX - 2.2"        -> area: "IX", tier: 2, box: 2, isFullTier: false
  * Plus any registered user CustomLocationRule entries.
+ * Memoized per customRules list for fast map & settings rendering.
  */
 export function parseRackLocation(
   rawLoc: string,
@@ -1202,31 +1323,36 @@ export function parseRackLocation(
   };
   if (!norm) return base;
 
+  const cache = getCompiledRulesCache(customRules);
+  const cacheKey = `${norm}\u0000${relocationNote}`;
+  const cached = cache.parseCache.get(cacheKey);
+  if (cached) return cached;
+
+  const store = (res: ParsedLocation): ParsedLocation => {
+    if (cache.parseCache.size >= MAX_PARSE_CACHE_SIZE) {
+      cache.parseCache.clear();
+    }
+    cache.parseCache.set(cacheKey, res);
+    return res;
+  };
+
   // Explicit user-defined template format rules take priority over generic built-in regexes
-  if (customRules && customRules.length > 0) {
+  if (cache.templateRules.length > 0) {
     const templateHit = matchCustomLocationRule(norm, customRules, relocationNote, 'template');
     if (templateHit) {
-      return templateHit.parsed;
+      return store(templateHit.parsed);
     }
   }
 
   // Pattern 1: GROUP.RACK - TIER(.BOX)?( Suffix)?
-  // e.g. "A.1 - 3.4" -> area="A.1", tier=3, box=4
-  // e.g. "A.1 - 5"   -> area="A.1", tier=5, box=null, isFullTier=true
-  // e.g. "E.1 - 3.1 Bawah" -> area="E.1", tier=3, box=1, stackPos='bawah'
-  // Also tolerates missing dot / stray spaces ("A1 - 3.4", "A. 1 - 3.4", "C.1- 3.5").
-  const p1Regex = new RegExp(
-    `^(?:RAK\\s+)?${ROMAN_OR_LETTER_AREA}(?:\\.\\s*|\\s*(?=\\d))(\\d+)\\s*-\\s*(\\d+)(?:\\s*\\.\\s*(\\d+))?\\.?\\s*(.*)$`,
-    'i',
-  );
-  const m1 = norm.match(p1Regex);
+  const m1 = norm.match(P1_RACK_REGEX);
   if (m1) {
     const grp = m1[1].toUpperCase();
     const rackNum = Number.parseInt(m1[2], 10);
     const tierNum = Number.parseInt(m1[3], 10);
     const boxNum = m1[4] ? Number.parseInt(m1[4], 10) : null;
     const suf = (m1[5] || '').trim();
-    return {
+    return store({
       raw: norm,
       area: `${grp}.${rackNum}`,
       group: grp,
@@ -1239,16 +1365,11 @@ export function parseRackLocation(
       subSlot: null,
       suffix: suf,
       relocationNote,
-    };
+    });
   }
 
   // Pattern 2: Hyphen-first rack format "AREA - TIER(.BOX)?" (Roman or single-letter rack, e.g. "VIII - B.1", "IX - 2.2", "VI - D")
-  // First segment after '-' is tier (letter A..Z or number), second segment after '.' (or space-number typo) is box number.
-  const p2Regex = new RegExp(
-    `^(?:RAK\\s+)?${ROMAN_OR_LETTER_AREA}\\s*-\\s*([A-Z]|\\d+)(?=$|[\\s.])(?:(?:\\s*\\.\\s*|\\s+)(\\d+))?\\.?\\s*(.*)$`,
-    'i',
-  );
-  const m2 = norm.match(p2Regex);
+  const m2 = norm.match(P2_RACK_REGEX);
   if (m2) {
     const rawTier = m2[2].toUpperCase();
     const tierNum = /^\d+$/.test(rawTier)
@@ -1257,7 +1378,7 @@ export function parseRackLocation(
     const boxNum = m2[3] ? Number.parseInt(m2[3], 10) : null;
     const extraSuffix = (m2[4] || '').trim();
     const areaCode = m2[1].toUpperCase();
-    return {
+    return store({
       raw: norm,
       area: areaCode,
       group: areaCode,
@@ -1270,32 +1391,28 @@ export function parseRackLocation(
       subSlot: null,
       suffix: extraSuffix,
       relocationNote,
-    };
+    });
   }
 
   // Registered legacy simple Custom Location Formats (e.g. "Almari Coklat", "Almari Kaca", "AL - 1.5", "Almari 7 - 2")
-  if (customRules && customRules.length > 0) {
+  if (cache.simpleCandidates.length > 0) {
     const customHit = matchCustomLocationRule(norm, customRules, relocationNote, 'simple');
     if (customHit) {
-      return {
+      return store({
         ...customHit.parsed,
         isFullTier: customHit.parsed.box === null && customHit.parsed.tier !== null,
         stackPos: extractStackPos(customHit.parsed.suffix),
-      };
+      });
     }
   }
 
   // Pattern 3: Prefix only like "A.1" (Kelompok A Rak 1), "C", or "VIII" (with strict boundary)
-  const p3Regex = new RegExp(
-    `^(?:RAK\\s+)?${ROMAN_OR_LETTER_AREA}(?:\\.(\\d+))?(?=$|[\\s.\\-])(.*)$`,
-    'i',
-  );
-  const m3 = norm.match(p3Regex);
+  const m3 = norm.match(P3_RACK_REGEX);
   if (m3) {
     const grp = m3[1].toUpperCase();
     const rackNum = m3[2] ? Number.parseInt(m3[2], 10) : null;
     const suf = (m3[3] || '').replace(/^\s*-\s*/, '').trim();
-    return {
+    return store({
       raw: norm,
       area: rackNum !== null ? `${grp}.${rackNum}` : grp,
       group: grp,
@@ -1307,10 +1424,10 @@ export function parseRackLocation(
       subSlot: null,
       suffix: suf,
       relocationNote,
-    };
+    });
   }
 
-  return base;
+  return store(base);
 }
 
 export interface LocationFormatValidation {

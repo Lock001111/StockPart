@@ -288,10 +288,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [synSearch, setSynSearch] = useState('');
   const [synStatusFilter, setSynStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [synGroupFilter, setSynGroupFilter] = useState<string>('all');
-  const [collapsedSynGroups, setCollapsedSynGroups] = useState<Record<string, boolean>>({});
+  const [collapsedSynGroups, setCollapsedSynGroups] = useState<Record<string, boolean>>({
+    seal_bearing: true,
+    mech: true,
+    piping: true,
+    electric: true,
+    custom: true,
+  });
   const [dimSearch, setDimSearch] = useState('');
   const [dimCatFilter, setDimCatFilter] = useState<'all' | 'mechanical' | 'electrical' | 'custom'>('all');
-  const [collapsedDimGroups, setCollapsedDimGroups] = useState<Record<string, boolean>>({});
+  const [collapsedDimGroups, setCollapsedDimGroups] = useState<Record<string, boolean>>({
+    mechanical: true,
+    electrical: true,
+    custom: true,
+  });
   const [showColorNotice, setShowColorNotice] = useState(false);
   const [showRefsInfo, setShowRefsInfo] = useState(false);
   const [showFormatInfo, setShowFormatInfo] = useState(false);
@@ -322,7 +332,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [formatScanTick, setFormatScanTick] = useState(0);
   const [batchFixingLocations, setBatchFixingLocations] = useState(false);
   const [fixingSpaceKey, setFixingSpaceKey] = useState<string | null>(null);
-  const [expandedBuiltinFormatId, setExpandedBuiltinFormatId] = useState<string | null>('rack-box');
+  const [expandedBuiltinFormatId, setExpandedBuiltinFormatId] = useState<string | null>(null);
   const [expandedCustomRuleIds, setExpandedCustomRuleIds] = useState<Record<string, boolean>>({});
   const [changesSearch, setChangesSearch] = useState('');
   const [changesFilter, setChangesFilter] = useState<'all' | 'space_dot' | 'manual'>('all');

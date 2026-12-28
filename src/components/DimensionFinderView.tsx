@@ -920,7 +920,13 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
   const archiveSearchResult = useMemo(() => {
     if (!enableArchiveSmartSearch || !areParamsComplete || !activeType || activeArchiveCount === 0) {
-      return { matchedRefs: [], matchedRefMeta: [], stockMatches: [], stockQueryCodes: [] };
+      return {
+        matchedRefs: [],
+        matchedRefMeta: [],
+        stockMatches: [],
+        directOverlapCount: 0,
+        stockQueryCodes: [],
+      };
     }
     const matchedRefMeta = matchArchiveRefsByParamsWithMeta({
       activeType,
@@ -932,22 +938,46 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       includeNextRatingUp: hasElectricalRatingParam && includeNextElectricalRating,
     });
     if (matchedRefMeta.length === 0) {
-      return { matchedRefs: [], matchedRefMeta: [], stockMatches: [], stockQueryCodes: [] };
+      return {
+        matchedRefs: [],
+        matchedRefMeta: [],
+        stockMatches: [],
+        directOverlapCount: 0,
+        stockQueryCodes: [],
+      };
     }
-    const excludeIds = new Set(liveMatches.map((p) => p.id));
-    return findArchiveAssistedStockMatches({
+    const directIds = new Set(liveMatches.map((p) => p.id));
+    const fullResult = findArchiveAssistedStockMatches({
       activeType,
       matchedRefs: matchedRefMeta.map((m) => m.ref),
       matchedRefMeta,
       parts,
       machineMap,
-      excludePartIds: excludeIds,
+      excludePartIds: new Set(),
       inStockOnly,
       includeHashtags,
       includeNotes,
       searchSynonyms,
-      limit: 250,
+      limit: 500,
     });
+    const extraMatches = [];
+    let directOverlapCount = 0;
+    const extraCodes = new Set<string>();
+    for (const m of fullResult.stockMatches) {
+      if (directIds.has(m.part.id)) {
+        directOverlapCount += 1;
+      } else if (extraMatches.length < 250) {
+        extraMatches.push(m);
+        m.matchedCodes.forEach((c) => extraCodes.add(c));
+      }
+    }
+    return {
+      matchedRefs: fullResult.matchedRefs,
+      matchedRefMeta: fullResult.matchedRefMeta,
+      stockMatches: extraMatches,
+      directOverlapCount,
+      stockQueryCodes: Array.from(extraCodes),
+    };
   }, [
     enableArchiveSmartSearch,
     areParamsComplete,
@@ -2102,7 +2132,15 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                     .map((r) => r.referenceTitle.split('—')[0].trim())
                     .join(', ')}
                 </strong>
-                , namun belum ditemukan item stok dengan kode seri tersebut.
+                {archiveSearchResult.directOverlapCount > 0 ? (
+                  <>
+                    {' '}
+                    — item stok dengan kode seri tersebut sudah cocok langsung dan ditampilkan pada hasil stok di atas (
+                    <strong>{archiveSearchResult.directOverlapCount} item</strong>).
+                  </>
+                ) : (
+                  <>, namun belum ditemukan item stok dengan kode seri tersebut.</>
+                )}
               </p>
             ) : (
               <div className="overflow-x-auto">

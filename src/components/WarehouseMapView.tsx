@@ -578,17 +578,48 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
     window.setTimeout(computeFitZoom, 60);
   };
 
-  // Group raw parts by parsed rackArea so text-based fallback axes can be derived per area
-  const areaAxesMap = useMemo(() => {
-    const grouped = new Map<string, Array<{ lokasi: string; relocationNote?: string }>>();
-    for (const p of allParts) {
+  // Parse every part's lokasi ONCE (reused across axes, stats, cell counts, and machine highlight)
+  const parsedParts = useMemo(() => {
+    const out: Array<{
+      lokasi: string;
+      relocationNote: string;
+      cleanLoc: string;
+      machineCode: string;
+      areaKey: string;
+      parsed: ReturnType<typeof parseRackLocation>;
+    }> = [];
+    for (let i = 0; i < allParts.length; i++) {
+      const p = allParts[i];
       if (!p.lokasi) continue;
-      const parsed = parseRackLocation(p.lokasi, p.relocationNote || '', customLocationRules);
+      const relNote = p.relocationNote || '';
+      const parsed = parseRackLocation(p.lokasi, relNote, customLocationRules);
       if (!parsed.area) continue;
-      const key = parsed.area.toUpperCase();
-      const arr = grouped.get(key) || [];
-      arr.push({ lokasi: p.lokasi, relocationNote: p.relocationNote });
-      grouped.set(key, arr);
+      out.push({
+        lokasi: p.lokasi,
+        relocationNote: relNote,
+        cleanLoc: p.lokasi.replace(/\s+/g, ' ').trim(),
+        machineCode: p.machineCode,
+        areaKey: parsed.area.toUpperCase(),
+        parsed,
+      });
+    }
+    return out;
+  }, [allParts, customLocationRules, refreshTick]);
+
+  // Group pre-parsed parts by rackArea so text-based fallback axes can be derived per area
+  const areaAxesMap = useMemo(() => {
+    const grouped = new Map<
+      string,
+      Array<{ lokasi: string; relocationNote: string; parsed: ReturnType<typeof parseRackLocation> }>
+    >();
+    for (let i = 0; i < parsedParts.length; i++) {
+      const item = parsedParts[i];
+      let arr = grouped.get(item.areaKey);
+      if (!arr) {
+        arr = [];
+        grouped.set(item.areaKey, arr);
+      }
+      arr.push(item);
     }
     const map = new Map<string, AreaMapAxes>();
     for (const [areaKey, items] of grouped.entries()) {
@@ -603,10 +634,17 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       }
     }
     return map;
-  }, [allParts, customLocationRules, refreshTick]);
+  }, [parsedParts, customLocationRules]);
 
-  // Derive rich stock stats per rack area (count, maxBox, maxTier, usesLetterTiers, usesHyphenFirst, usesGroupDot)
-  const rackStatsMap = useMemo(() => {
+  // Single-pass computation of rack stats, per-cell counts, stacked Atas/Bawah, full-tier counts, and sample exact lokasi strings
+  const {
+    rackStatsMap,
+    cellCountMap,
+    cellStackMap,
+    fullTierCountMap,
+    cellSampleLocMap,
+    fullTierSampleLocMap,
+  } = useMemo(() => {
     const stats = new Map<
       string,
       {
@@ -618,33 +656,39 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
         usesGroupDot: boolean;
       }
     >();
-    for (const p of allParts) {
-      if (!p.lokasi) continue;
-      const parsed = parseRackLocation(p.lokasi, p.relocationNote || '', customLocationRules);
-      if (!parsed.area) continue;
-      const key = parsed.area.toUpperCase();
-      const axes = areaAxesMap.get(key);
-      const resolved = axes ? axes.resolveCoord(p.lokasi, p.relocationNote || '') : parsed;
-      const prev = stats.get(key) || {
-        count: 0,
-        maxBox: 0,
-        maxTier: 0,
-        usesLetterTiers: false,
-        usesHyphenFirst: false,
-        usesGroupDot: false,
-      };
+    const counts = new Map<string, number>();
+    const stacks = new Map<
+      string,
+      { total: number; topCount: number; bawahCount: number; hasStacked: boolean }
+    >();
+    const fullTiers = new Map<string, number>();
+    const cellSamples = new Map<string, string>();
+    const fullTierSamples = new Map<string, string>();
+
+    for (let i = 0; i < parsedParts.length; i++) {
+      const item = parsedParts[i];
+      const { areaKey, parsed, cleanLoc } = item;
+      const axes = areaAxesMap.get(areaKey);
+      const resolved = axes ? axes.resolveCoord(item.lokasi, item.relocationNote) : parsed;
+
+      let prev = stats.get(areaKey);
+      if (!prev) {
+        prev = {
+          count: 0,
+          maxBox: axes ? axes.boxLabels.length : 0,
+          maxTier: axes ? axes.tierLabels.length : 0,
+          usesLetterTiers: false,
+          usesHyphenFirst: false,
+          usesGroupDot: false,
+        };
+        stats.set(areaKey, prev);
+      }
       prev.count += 1;
       if (resolved.box !== null && resolved.box > prev.maxBox) {
         prev.maxBox = resolved.box;
       }
       if (resolved.tier !== null && resolved.tier > prev.maxTier) {
         prev.maxTier = resolved.tier;
-      }
-      if (axes && axes.boxLabels.length > prev.maxBox) {
-        prev.maxBox = axes.boxLabels.length;
-      }
-      if (axes && axes.tierLabels.length > prev.maxTier) {
-        prev.maxTier = axes.tierLabels.length;
       }
       if (
         !axes?.hasTextTier &&
@@ -658,10 +702,50 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       } else if (/^[A-Z0-9]+\s*-/i.test(parsed.raw)) {
         prev.usesHyphenFirst = true;
       }
-      stats.set(key, prev);
+
+      if (resolved.tier === null) continue;
+      if (resolved.box === null) {
+        const ftKey = `${areaKey}|${resolved.tier}`;
+        fullTiers.set(ftKey, (fullTiers.get(ftKey) || 0) + 1);
+        if (!fullTierSamples.has(ftKey) && cleanLoc) {
+          fullTierSamples.set(ftKey, cleanLoc);
+        }
+      } else {
+        const key = `${areaKey}|${resolved.tier}|${resolved.box}`;
+        counts.set(key, (counts.get(key) || 0) + 1);
+        if (!cellSamples.has(key) && cleanLoc) {
+          cellSamples.set(key, cleanLoc);
+        }
+        let sPrev = stacks.get(key);
+        if (!sPrev) {
+          sPrev = {
+            total: 0,
+            topCount: 0,
+            bawahCount: 0,
+            hasStacked: false,
+          };
+          stacks.set(key, sPrev);
+        }
+        sPrev.total += 1;
+        if (resolved.stackPos === 'bawah') {
+          sPrev.bawahCount += 1;
+          sPrev.hasStacked = true;
+        } else {
+          sPrev.topCount += 1;
+          if (resolved.stackPos === 'atas') sPrev.hasStacked = true;
+        }
+      }
     }
-    return stats;
-  }, [allParts, customLocationRules, areaAxesMap, refreshTick]);
+
+    return {
+      rackStatsMap: stats,
+      cellCountMap: counts,
+      cellStackMap: stacks,
+      fullTierCountMap: fullTiers,
+      cellSampleLocMap: cellSamples,
+      fullTierSampleLocMap: fullTierSamples,
+    };
+  }, [parsedParts, areaAxesMap]);
 
   const getRecommendedRackDims = useCallback(
     (areaRaw: string) => {
@@ -713,79 +797,17 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       .sort((a, b) => compareRackAreas(a.area, b.area));
   }, [rackStatsMap, layout.zones]);
 
-  // Precompute per-cell counts, stacked Atas/Bawah counts, full-tier counts, and sample exact lokasi strings
-  const { cellCountMap, cellStackMap, fullTierCountMap, cellSampleLocMap, fullTierSampleLocMap } =
-    useMemo(() => {
-      const counts = new Map<string, number>();
-      const stacks = new Map<
-        string,
-        { total: number; topCount: number; bawahCount: number; hasStacked: boolean }
-      >();
-      const fullTiers = new Map<string, number>();
-      const cellSamples = new Map<string, string>();
-      const fullTierSamples = new Map<string, string>();
-      for (const p of allParts) {
-        if (!p.lokasi) continue;
-        const parsed = parseRackLocation(p.lokasi, p.relocationNote || '', customLocationRules);
-        if (!parsed.area) continue;
-        const areaKey = parsed.area.toUpperCase();
-        const axes = areaAxesMap.get(areaKey);
-        const resolved = axes ? axes.resolveCoord(p.lokasi, p.relocationNote || '') : parsed;
-        if (resolved.tier === null) continue;
-        const cleanLoc = p.lokasi.replace(/\s+/g, ' ').trim();
-        if (resolved.box === null) {
-          // Large part occupying entire tier row without a box (e.g. "A.1 - 5")
-          const ftKey = `${areaKey}|${resolved.tier}`;
-          fullTiers.set(ftKey, (fullTiers.get(ftKey) || 0) + 1);
-          if (!fullTierSamples.has(ftKey) && cleanLoc) {
-            fullTierSamples.set(ftKey, cleanLoc);
-          }
-        } else {
-          const key = `${areaKey}|${resolved.tier}|${resolved.box}`;
-          counts.set(key, (counts.get(key) || 0) + 1);
-          if (!cellSamples.has(key) && cleanLoc) {
-            cellSamples.set(key, cleanLoc);
-          }
-          const prev = stacks.get(key) || {
-            total: 0,
-            topCount: 0,
-            bawahCount: 0,
-            hasStacked: false,
-          };
-          prev.total += 1;
-          if (resolved.stackPos === 'bawah') {
-            prev.bawahCount += 1;
-            prev.hasStacked = true;
-          } else {
-            prev.topCount += 1;
-            if (resolved.stackPos === 'atas') prev.hasStacked = true;
-          }
-          stacks.set(key, prev);
-        }
-      }
-      return {
-        cellCountMap: counts,
-        cellStackMap: stacks,
-        fullTierCountMap: fullTiers,
-        cellSampleLocMap: cellSamples,
-        fullTierSampleLocMap: fullTierSamples,
-      };
-    }, [allParts, customLocationRules, areaAxesMap, refreshTick]);
-
   // Derive all rack areas holding parts for targetMachineCode
   const machineRackAreas = useMemo(() => {
     const map = new Map<string, number>();
     if (!targetMachineCode) return map;
-    for (const p of allParts) {
-      if (p.machineCode !== targetMachineCode || !p.lokasi) continue;
-      const parsed = parseRackLocation(p.lokasi, p.relocationNote || '', customLocationRules);
-      if (parsed.area) {
-        const key = parsed.area.toUpperCase();
-        map.set(key, (map.get(key) || 0) + 1);
-      }
+    for (let i = 0; i < parsedParts.length; i++) {
+      const item = parsedParts[i];
+      if (item.machineCode !== targetMachineCode) continue;
+      map.set(item.areaKey, (map.get(item.areaKey) || 0) + 1);
     }
     return map;
-  }, [allParts, targetMachineCode, customLocationRules]);
+  }, [parsedParts, targetMachineCode]);
 
   const machinePartsTotal = useMemo(() => {
     if (!targetMachineCode) return 0;
@@ -2569,6 +2591,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                       const isTargetArea =
                         parsedTarget?.area?.toUpperCase() === areaUpper;
                       let rackHasFullTier = false;
+                      let rackHasAnyBoxItem = false;
                       let rackHasStacked = false;
                       for (let t = 1; t <= totalTiers; t++) {
                         if ((fullTierCountMap.get(`${areaUpper}|${t}`) || 0) > 0) {
@@ -2578,10 +2601,95 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                           rackHasFullTier = true;
                         }
                         for (let b = 1; b <= totalBoxes; b++) {
-                          if (cellStackMap.get(`${areaUpper}|${t}|${b}`)?.hasStacked) {
+                          const st = cellStackMap.get(`${areaUpper}|${t}|${b}`);
+                          if (st && st.total > 0) rackHasAnyBoxItem = true;
+                          if (st?.hasStacked) {
                             rackHasStacked = true;
                           }
                         }
+                      }
+                      const isTargetWithBox = isTargetArea && parsedTarget?.box !== null;
+                      // Single-number location mode: no matrix needed when all occupied slots only use 1 numbering (tier/nomor) without box
+                      const isSingleAxisNumberOnly =
+                        rackHasFullTier && !rackHasAnyBoxItem && !isTargetWithBox;
+                      const isSingleVirtualTierRow =
+                        tierChoiceOpts.length === 1 && tierChoiceOpts[0] === '1' && !areaAxes?.hasTextTier;
+
+                      if (isSingleAxisNumberOnly) {
+                        const orderedTiers = Array.from({ length: totalTiers }, (_, idx) =>
+                          activeZone.boxOrder === 'reverse' ? totalTiers - idx : idx + 1,
+                        );
+                        return (
+                          <div className="space-y-1.5">
+                            <label className="flex cursor-pointer select-none items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
+                              <input
+                                type="checkbox"
+                                checked={showCellCounts}
+                                onChange={(e) => toggleShowCellCounts(e.target.checked)}
+                                className="h-3 w-3 accent-blue-600"
+                              />
+                              <span>Tampilkan jumlah part di nomor</span>
+                            </label>
+
+                            <div className="grid grid-cols-3 gap-1 sm:grid-cols-4">
+                              {orderedTiers.map((tierNum) => {
+                                const tierChoiceLabel =
+                                  tierChoiceOpts.length > 0 && tierNum >= 1 && tierNum <= tierChoiceOpts.length
+                                    ? tierChoiceOpts[tierNum - 1]
+                                    : null;
+                                const tierDisp = tierChoiceLabel
+                                  ? tierChoiceLabel
+                                  : useLetters
+                                    ? String.fromCharCode(64 + tierNum)
+                                    : `${tierNum}`;
+                                const count = fullTierCountMap.get(`${areaUpper}|${tierNum}`) || 0;
+                                const isTargetSlot =
+                                  isTargetArea && parsedTarget?.tier === tierNum;
+                                const sampleLoc = fullTierSampleLocMap.get(`${areaUpper}|${tierNum}`);
+                                const customLoc =
+                                  (areaAxes?.usesFallbackAxes ? sampleLoc : undefined) ||
+                                  sampleLoc ||
+                                  (customAreaRule
+                                    ? formatCustomRuleLocationText(customAreaRule, tierNum, null)
+                                    : null);
+                                const filterLoc = customLoc || `${activeZone.rackArea} - ${tierDisp}`;
+                                const clickQuery =
+                                  customAreaRule && !isCustomTemplate && !sampleLoc
+                                    ? filterLoc
+                                    : `"${filterLoc}"`;
+
+                                return (
+                                  <button
+                                    key={tierNum}
+                                    type="button"
+                                    onClick={() => onSelectRackCell?.(clickQuery)}
+                                    title={`Nomor ${tierDisp} (${filterLoc} · ${count} item) — Klik filter di Stok`}
+                                    className={`flex min-h-9 min-w-0 flex-col items-center justify-center rounded border px-1.5 py-1 font-mono text-[10px] leading-tight font-semibold transition-colors ${
+                                      onSelectRackCell ? 'cursor-pointer' : 'cursor-default'
+                                    } ${
+                                      isTargetSlot
+                                        ? 'border-blue-700 bg-blue-600 text-white shadow-sm hover:bg-blue-700'
+                                        : count > 0
+                                          ? 'border-emerald-300 bg-emerald-50/90 text-emerald-900 hover:border-blue-400 hover:bg-blue-50 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                                          : 'border-slate-200 bg-white text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    <span className="max-w-full truncate">{tierDisp}</span>
+                                    {showCellCounts && count > 0 && (
+                                      <span
+                                        className={`text-[8px] font-normal leading-none ${
+                                          isTargetSlot ? 'text-blue-100' : 'opacity-75'
+                                        }`}
+                                      >
+                                        ({count})
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
                       }
 
                       const displayCols = Math.min(MAX_RACK_LANE, totalBoxes);
@@ -2719,9 +2827,11 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
                                               ? filterLoc
                                               : `"${filterLoc}"`;
                                           const cellText =
-                                            tierChoiceLabel || boxChoiceLabel
-                                              ? `${tierChoiceLabel ? tierChoiceLabel.slice(0, 5) : tierDisp}${hasTextBoxAxis && boxChoiceLabel ? `·${boxChoiceLabel.slice(0, 5)}` : `.${boxChoiceLabel ? boxChoiceLabel.slice(0, 5) : boxNum}`}`
-                                              : `${tierDisp}.${boxNum}`;
+                                            isSingleVirtualTierRow && boxChoiceLabel
+                                              ? boxChoiceLabel.slice(0, 7)
+                                              : tierChoiceLabel || boxChoiceLabel
+                                                ? `${tierChoiceLabel ? tierChoiceLabel.slice(0, 5) : tierDisp}${hasTextBoxAxis && boxChoiceLabel ? `·${boxChoiceLabel.slice(0, 5)}` : `.${boxChoiceLabel ? boxChoiceLabel.slice(0, 5) : boxNum}`}`
+                                                : `${tierDisp}.${boxNum}`;
 
                                           if (stack?.hasStacked) {
                                             const topHit =

@@ -107,6 +107,7 @@ import type {
 interface NavSnapshot {
   fromLabel: string;
   view: AppView;
+  targetView?: AppView;
   searchOptions: SearchOptions;
   sortField: SortField;
   sortDir: SortDir;
@@ -1082,13 +1083,14 @@ export default function App() {
   ]);
 
   // Universal Back Stack helpers preserving scroll position (#6, #17)
-  const pushNavSnapshot = useCallback(() => {
+  const pushNavSnapshot = useCallback((targetView?: AppView) => {
     const currentScroll = scrollTopByViewRef.current[view] || 0;
     setNavStack((prev) => [
       ...prev,
       {
         fromLabel: VIEW_LABELS[view],
         view,
+        targetView,
         searchOptions: {
           ...searchOptions,
           columnFilters: { ...searchOptions.columnFilters },
@@ -1163,10 +1165,41 @@ export default function App() {
     });
   }, [logActivity]);
 
-  // Main nav click switches views while preserving all filters, search, Dimensi state & scroll positions
+  // Main nav click switches views; if abandoning a cross-view jump without clicking "Kembali ke ...",
+  // clear the back button and reset any temporary filter/target applied by that jump.
   const handleMainNavClick = useCallback(
     (target: AppView) => {
       if (target !== view) {
+        if (navStack.length > 0) {
+          let stockResetSnap: NavSnapshot | null = null;
+          let clearWarehouseTarget = false;
+          let machineResetSnap: NavSnapshot | null = null;
+          for (let i = navStack.length - 1; i >= 0; i--) {
+            const snap = navStack[i];
+            if (snap.targetView === 'stock') {
+              stockResetSnap = snap;
+            } else if (snap.targetView === 'warehouse') {
+              clearWarehouseTarget = true;
+            } else if (snap.targetView === 'machines') {
+              machineResetSnap = snap;
+            }
+          }
+          if (stockResetSnap) {
+            setSearchOptions(stockResetSnap.searchOptions);
+            setSortField(stockResetSnap.sortField);
+            setSortDir(stockResetSnap.sortDir);
+            setPageSize(stockResetSnap.pageSize);
+            setPage(stockResetSnap.page);
+          }
+          if (clearWarehouseTarget) {
+            setWarehouseTargetPart(null);
+            setWarehouseTargetMachineCode(null);
+          }
+          if (machineResetSnap) {
+            setMachineInitialSearch(machineResetSnap.machineInitialSearch);
+          }
+          setNavStack([]);
+        }
         logActivity('navigation', 'Pindah Menu', `${VIEW_LABELS[view]} → ${VIEW_LABELS[target]}`);
       }
       setView(target);
@@ -1180,7 +1213,7 @@ export default function App() {
         });
       }
     },
-    [view, logActivity],
+    [view, navStack, logActivity],
   );
 
   const currentBackEntry = navStack.length > 0 ? navStack[navStack.length - 1] : null;
@@ -2103,7 +2136,7 @@ export default function App() {
               scrollTopByViewRef.current.stock = top;
             }}
             onCheckLocation={(part) => {
-              pushNavSnapshot();
+              pushNavSnapshot('warehouse');
               setWarehouseSelectedZoneId(null);
               setWarehouseTestLoc('');
               setWarehouseTargetMachineCode(null);
@@ -2124,7 +2157,7 @@ export default function App() {
               setPartModalOpen(true);
             }}
             onOpenFormatIssues={() => {
-              pushNavSnapshot();
+              pushNavSnapshot('settings');
               setSettingsRequestedTab('formats');
               setView('settings');
               logActivity('navigation', 'Cek Format Kode & Lokasi', 'Stok → Setting (Format Kode & Lokasi)');
@@ -2158,7 +2191,7 @@ export default function App() {
             onSaveMachine={handleSaveMachine}
             onDeleteMachine={(code) => setConfirmDelete({ kind: 'machine', code })}
             onViewMachineParts={(code) => {
-              pushNavSnapshot();
+              pushNavSnapshot('stock');
               setSearchOptions((prev) => ({
                 ...prev,
                 query: '',
@@ -2170,7 +2203,7 @@ export default function App() {
               logActivity('navigation', 'Filter Mesin ke Stok', `Mesin ${code}`);
             }}
             onViewMachineOnMap={(code) => {
-              pushNavSnapshot();
+              pushNavSnapshot('warehouse');
               setWarehouseSelectedZoneId(null);
               setWarehouseTestLoc('');
               setWarehouseTargetPart(null);
@@ -2213,7 +2246,7 @@ export default function App() {
             onBack={currentBackEntry ? popNavSnapshot : undefined}
             backLabel={currentBackLabel}
             onSelectRackCell={(cellCode) => {
-              pushNavSnapshot();
+              pushNavSnapshot('stock');
               setSearchOptions((prev) => ({
                 ...prev,
                 query: '',
@@ -2254,7 +2287,7 @@ export default function App() {
               logActivity('settings', 'Update Tipe Dimensi', `${next.length} tipe part terdaftar`);
             }}
             onSearchInStock={(partTypeId, tupleQuery, opts) => {
-              pushNavSnapshot();
+              pushNavSnapshot('stock');
               if (opts?.archiveFilter) {
                 setSearchOptions((prev) => ({
                   ...prev,
@@ -2301,7 +2334,7 @@ export default function App() {
               logActivity('navigation', 'Cari Dimensi ke Stok', `Ukuran/Spek: ${cleanedQuery}`);
             }}
             onCheckLocation={(part) => {
-              pushNavSnapshot();
+              pushNavSnapshot('warehouse');
               setWarehouseSelectedZoneId(null);
               setWarehouseTestLoc('');
               setWarehouseTargetMachineCode(null);
@@ -2421,7 +2454,7 @@ export default function App() {
               logActivity('settings', 'Cek Ulang Format', summaryText);
             }}
             onCheckLocation={(part) => {
-              pushNavSnapshot();
+              pushNavSnapshot('warehouse');
               setWarehouseSelectedZoneId(null);
               setWarehouseTestLoc('');
               setWarehouseTargetMachineCode(null);
