@@ -54,7 +54,9 @@ import {
 } from '../constants/defaults';
 import { formatBytesId, parseBackupFile } from '../lib/backup';
 import {
+  buildTemplateSamples,
   extractDisplayPartCode,
+  formatTemplateSyntax,
   groupInvalidLocations,
   isSpaceOrDotOnlyDiff,
   isValidLocationFormat,
@@ -79,6 +81,9 @@ import type {
   BackupSnapshot,
   ColorRule,
   CustomLocationRule,
+  CustomLocationSegment,
+  CustomLocationSegmentKind,
+  CustomLocationSegmentRole,
   DimParamDef,
   DimParamInputType,
   DimTemplate,
@@ -330,7 +335,80 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [ruleFormOpen, setRuleFormOpen] = useState(false);
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
   const [ruleError, setRuleError] = useState('');
+  type SegmentDraft = {
+    id: string;
+    kind: CustomLocationSegmentKind;
+    value: string;
+    startFrom: string;
+    maxValue: string;
+    optionsText: string;
+    role: CustomLocationSegmentRole;
+    optional: boolean;
+  };
+  const makeSegmentDraft = (
+    kind: CustomLocationSegmentKind,
+    overrides?: Partial<SegmentDraft>,
+  ): SegmentDraft => ({
+    id: `seg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    kind,
+    value: '',
+    startFrom: '1',
+    maxValue: '',
+    optionsText: '',
+    role: kind === 'number' ? 'tier' : 'none',
+    optional: false,
+    ...overrides,
+  });
+  const draftsToSegments = (drafts: SegmentDraft[]): CustomLocationSegment[] =>
+    drafts.map((d) => {
+      if (d.kind === 'text') {
+        return {
+          id: d.id,
+          kind: 'text',
+          value: d.value.trim(),
+          optional: d.optional || undefined,
+        };
+      }
+      if (d.kind === 'number') {
+        const startParsed = Number.parseInt(d.startFrom, 10);
+        const startFrom = Number.isFinite(startParsed) && startParsed >= 0 ? startParsed : 1;
+        const maxParsed = Number.parseInt(d.maxValue, 10);
+        const maxValue = Number.isFinite(maxParsed) && maxParsed >= startFrom ? maxParsed : undefined;
+        return {
+          id: d.id,
+          kind: 'number',
+          startFrom,
+          maxValue,
+          role: d.role,
+          optional: d.optional || undefined,
+        };
+      }
+      const options = d.optionsText
+        .split(/[,|;]/)
+        .map((o) => o.trim())
+        .filter(Boolean);
+      return {
+        id: d.id,
+        kind: 'choice',
+        options,
+        role: d.role,
+        optional: d.optional || undefined,
+      };
+    });
+  const segmentsToDrafts = (segs: CustomLocationSegment[] = []): SegmentDraft[] =>
+    segs.map((s) => ({
+      id: s.id || `seg_${Math.random().toString(36).slice(2, 8)}`,
+      kind: s.kind,
+      value: s.value || '',
+      startFrom: s.startFrom !== undefined ? String(s.startFrom) : '1',
+      maxValue: s.maxValue !== undefined ? String(s.maxValue) : '',
+      optionsText: (s.options || []).join(', '),
+      role: s.role || (s.kind === 'number' ? 'tier' : 'none'),
+      optional: !!s.optional,
+    }));
+
   const [ruleDraft, setRuleDraft] = useState<{
+    mode: 'simple' | 'template';
     name: string;
     matchType: 'contains' | 'prefix';
     patternsText: string;
@@ -338,7 +416,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     parseOrder: 'auto' | 'tier-box' | 'box-tier';
     defaultBox: string;
     defaultTier: string;
+    segments: SegmentDraft[];
   }>({
+    mode: 'template',
     name: '',
     matchType: 'contains',
     patternsText: '',
@@ -346,6 +426,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     parseOrder: 'auto',
     defaultBox: '',
     defaultTier: '',
+    segments: [
+      makeSegmentDraft('text', { value: '' }),
+      makeSegmentDraft('number', { startFrom: '1', role: 'tier' }),
+    ],
   });
 
   // Activity Log filters + pagination (#12)
@@ -692,33 +776,139 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return counts;
   }, [allParts, customLocationRules]);
 
-  const ruleDraftPreviewCount = useMemo(() => {
-    const patterns = ruleDraft.patternsText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (patterns.length === 0) return 0;
-    const tempRule: CustomLocationRule = {
-      id: 'preview',
-      name: ruleDraft.name || 'Preview',
-      matchType: ruleDraft.matchType,
-      patterns,
-      rackArea: ruleDraft.rackArea || 'KUSTOM',
-      parseOrder: ruleDraft.parseOrder,
-      enabled: true,
-      createdAt: new Date().toISOString(),
-    };
-    let c = 0;
-    for (const p of allParts) {
-      if (p.lokasi.trim() && matchCustomLocationRule(p.lokasi, [tempRule])) c++;
+  const ruleDraftPreview = useMemo(() => {
+    const empty = { count: 0, samples: [] as string[], syntax: '', sampleExamples: [] as string[] };
+    const defBox = Number.parseInt(ruleDraft.defaultBox, 10);
+    const defTier = Number.parseInt(ruleDraft.defaultTier, 10);
+
+    let tempRule: CustomLocationRule | null = null;
+    let syntax = '';
+    let sampleExamples: string[] = [];
+
+    if (ruleDraft.mode === 'template') {
+      const segs = draftsToSegments(ruleDraft.segments);
+      const validSegs = segs.filter((s) =>
+        s.kind === 'text' ? !!s.value : s.kind === 'choice' ? (s.options?.length || 0) > 0 : true,
+      );
+      if (validSegs.length === 0) return empty;
+      syntax = formatTemplateSyntax(segs);
+      sampleExamples = buildTemplateSamples(segs);
+      tempRule = {
+        id: 'preview',
+        name: ruleDraft.name || 'Preview',
+        mode: 'template',
+        segments: segs,
+        matchType: 'contains',
+        patterns: [],
+        rackArea: ruleDraft.rackArea || 'KUSTOM',
+        defaultBox: Number.isFinite(defBox) && defBox > 0 ? defBox : undefined,
+        defaultTier: Number.isFinite(defTier) && defTier > 0 ? defTier : undefined,
+        enabled: true,
+        createdAt: new Date().toISOString(),
+      };
+    } else {
+      const patterns = ruleDraft.patternsText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (patterns.length === 0) return empty;
+      tempRule = {
+        id: 'preview',
+        name: ruleDraft.name || 'Preview',
+        mode: 'simple',
+        matchType: ruleDraft.matchType,
+        patterns,
+        rackArea: ruleDraft.rackArea || 'KUSTOM',
+        parseOrder: ruleDraft.parseOrder,
+        defaultBox: Number.isFinite(defBox) && defBox > 0 ? defBox : undefined,
+        defaultTier: Number.isFinite(defTier) && defTier > 0 ? defTier : undefined,
+        enabled: true,
+        createdAt: new Date().toISOString(),
+      };
     }
-    return c;
+
+    let c = 0;
+    const samples: string[] = [];
+    for (const p of allParts) {
+      const loc = p.lokasi.trim();
+      if (!loc) continue;
+      if (matchCustomLocationRule(loc, [tempRule])) {
+        c++;
+        if (samples.length < 4 && !samples.includes(loc)) {
+          samples.push(loc);
+        }
+      }
+    }
+    return { count: c, samples, syntax, sampleExamples };
   }, [allParts, ruleDraft]);
+
+  const applyTemplatePreset = (preset: 'saft-no' | 'almari-choice') => {
+    setRuleError('');
+    if (preset === 'saft-no') {
+      setRuleDraft((prev) => ({
+        ...prev,
+        mode: 'template',
+        name: prev.name.trim() ? prev.name : 'Rak Dalam Saft',
+        rackArea: prev.rackArea.trim() ? prev.rackArea : 'RAKSAFT',
+        segments: [
+          makeSegmentDraft('text', { value: 'Rak Dalam Saft' }),
+          makeSegmentDraft('number', { startFrom: '1', role: 'tier' }),
+          makeSegmentDraft('text', { value: 'No.' }),
+          makeSegmentDraft('number', { startFrom: '1', role: 'box' }),
+        ],
+      }));
+    } else {
+      setRuleDraft((prev) => ({
+        ...prev,
+        mode: 'template',
+        name: prev.name.trim() ? prev.name : 'Almari Kaca',
+        rackArea: prev.rackArea.trim() ? prev.rackArea : 'ALMARIKACA',
+        segments: [
+          makeSegmentDraft('text', { value: 'Almari Kaca' }),
+          makeSegmentDraft('choice', { optionsText: 'Kanan, Kiri', role: 'box' }),
+          makeSegmentDraft('choice', { optionsText: 'Atas, Bawah', role: 'tier' }),
+        ],
+      }));
+    }
+  };
+
+  const addDraftSegment = (kind: CustomLocationSegmentKind) => {
+    setRuleDraft((prev) => ({
+      ...prev,
+      segments: [...prev.segments, makeSegmentDraft(kind)],
+    }));
+  };
+
+  const updateDraftSegment = (id: string, patch: Partial<SegmentDraft>) => {
+    setRuleDraft((prev) => ({
+      ...prev,
+      segments: prev.segments.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+    }));
+  };
+
+  const moveDraftSegment = (idx: number, dir: -1 | 1) => {
+    setRuleDraft((prev) => {
+      const target = idx + dir;
+      if (target < 0 || target >= prev.segments.length) return prev;
+      const copy = [...prev.segments];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(target, 0, item);
+      return { ...prev, segments: copy };
+    });
+  };
+
+  const removeDraftSegment = (id: string) => {
+    setRuleDraft((prev) => ({
+      ...prev,
+      segments: prev.segments.filter((s) => s.id !== id),
+    }));
+  };
 
   const openNewRuleForm = () => {
     setEditingRuleId(null);
     setRuleError('');
     setRuleDraft({
+      mode: 'template',
       name: '',
       matchType: 'contains',
       patternsText: '',
@@ -726,6 +916,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       parseOrder: 'auto',
       defaultBox: '',
       defaultTier: '',
+      segments: [
+        makeSegmentDraft('text', { value: '' }),
+        makeSegmentDraft('number', { startFrom: '1', role: 'tier' }),
+      ],
     });
     setRuleFormOpen(true);
   };
@@ -733,7 +927,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const openRegisterFromGroup = (group: SmartLocationGroup) => {
     setEditingRuleId(null);
     setRuleError('');
+    const starterText = group.suggestedRule.patterns[0] || group.label || '';
     setRuleDraft({
+      mode: 'simple',
       name: group.suggestedRule.name,
       matchType: group.suggestedRule.matchType,
       patternsText: group.suggestedRule.patterns.join(', '),
@@ -741,6 +937,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       parseOrder: group.suggestedRule.parseOrder,
       defaultBox: '',
       defaultTier: '',
+      segments: [
+        makeSegmentDraft('text', { value: starterText }),
+        makeSegmentDraft('number', { startFrom: '1', role: 'tier' }),
+      ],
     });
     setRuleFormOpen(true);
   };
@@ -748,7 +948,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const openEditRuleForm = (rule: CustomLocationRule) => {
     setEditingRuleId(rule.id);
     setRuleError('');
+    const mode: 'simple' | 'template' = rule.mode === 'template' ? 'template' : 'simple';
+    const segDrafts =
+      rule.segments && rule.segments.length > 0
+        ? segmentsToDrafts(rule.segments)
+        : [
+            makeSegmentDraft('text', { value: rule.patterns[0] || rule.name }),
+            makeSegmentDraft('number', { startFrom: '1', role: 'tier' }),
+          ];
     setRuleDraft({
+      mode,
       name: rule.name,
       matchType: rule.matchType,
       patternsText: rule.patterns.join(', '),
@@ -756,6 +965,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       parseOrder: rule.parseOrder || 'auto',
       defaultBox: rule.defaultBox ? String(rule.defaultBox) : '',
       defaultTier: rule.defaultTier ? String(rule.defaultTier) : '',
+      segments: segDrafts,
     });
     setRuleFormOpen(true);
   };
@@ -763,10 +973,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleSaveCustomRule = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = ruleDraft.name.trim();
-    const patterns = ruleDraft.patternsText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
     const cleanArea = ruleDraft.rackArea
       .trim()
       .toUpperCase()
@@ -775,33 +981,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setRuleError('Nama format lokasi wajib diisi.');
       return;
     }
-    if (patterns.length === 0) {
-      setRuleError('Minimal isi 1 pola teks / awalan yang dikenali.');
-      return;
-    }
     if (!cleanArea) {
-      setRuleError('Kode Area/Rak di peta wajib diisi (mis. ALMARICOKLAT, AL, RAK1).');
+      setRuleError('Kode Area/Rak di peta wajib diisi (mis. RAKSAFT, ALMARIKACA, AL).');
       return;
     }
+
     const defBox = Number.parseInt(ruleDraft.defaultBox, 10);
     const defTier = Number.parseInt(ruleDraft.defaultTier, 10);
-
     const existingRule = editingRuleId
       ? customLocationRules.find((r) => r.id === editingRuleId)
       : undefined;
 
-    const nextRule: CustomLocationRule = {
-      id: editingRuleId || `locrule_${Date.now()}`,
-      name: cleanName,
-      matchType: ruleDraft.matchType,
-      patterns,
-      rackArea: cleanArea,
-      parseOrder: ruleDraft.parseOrder,
-      defaultBox: Number.isFinite(defBox) && defBox > 0 ? defBox : undefined,
-      defaultTier: Number.isFinite(defTier) && defTier > 0 ? defTier : undefined,
-      enabled: existingRule ? existingRule.enabled : true,
-      createdAt: existingRule?.createdAt || new Date().toISOString(),
-    };
+    let nextRule: CustomLocationRule;
+
+    if (ruleDraft.mode === 'template') {
+      const segs = draftsToSegments(ruleDraft.segments);
+      if (segs.length === 0) {
+        setRuleError('Tambahkan minimal 1 bagian (teks, urutan angka, atau pilihan kustom).');
+        return;
+      }
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i];
+        if (s.kind === 'text' && !s.value) {
+          setRuleError(`Bagian #${i + 1} (Teks) tidak boleh kosong.`);
+          return;
+        }
+        if (s.kind === 'choice' && (!s.options || s.options.length === 0)) {
+          setRuleError(`Bagian #${i + 1} (Pilihan Kustom) minimal harus berisi 1 pilihan.`);
+          return;
+        }
+      }
+      const firstText = segs.find((s) => s.kind === 'text' && s.value)?.value;
+      nextRule = {
+        id: editingRuleId || `locrule_${Date.now()}`,
+        name: cleanName,
+        mode: 'template',
+        segments: segs,
+        matchType: 'prefix',
+        patterns: firstText ? [firstText] : [cleanName],
+        rackArea: cleanArea,
+        parseOrder: 'auto',
+        defaultBox: Number.isFinite(defBox) && defBox > 0 ? defBox : undefined,
+        defaultTier: Number.isFinite(defTier) && defTier > 0 ? defTier : undefined,
+        enabled: existingRule ? existingRule.enabled : true,
+        createdAt: existingRule?.createdAt || new Date().toISOString(),
+      };
+    } else {
+      const patterns = ruleDraft.patternsText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (patterns.length === 0) {
+        setRuleError('Minimal isi 1 pola teks / awalan yang dikenali.');
+        return;
+      }
+      nextRule = {
+        id: editingRuleId || `locrule_${Date.now()}`,
+        name: cleanName,
+        mode: 'simple',
+        matchType: ruleDraft.matchType,
+        patterns,
+        rackArea: cleanArea,
+        parseOrder: ruleDraft.parseOrder,
+        defaultBox: Number.isFinite(defBox) && defBox > 0 ? defBox : undefined,
+        defaultTier: Number.isFinite(defTier) && defTier > 0 ? defTier : undefined,
+        enabled: existingRule ? existingRule.enabled : true,
+        createdAt: existingRule?.createdAt || new Date().toISOString(),
+      };
+    }
 
     const nextRules = editingRuleId
       ? customLocationRules.map((r) => (r.id === editingRuleId ? nextRule : r))
@@ -3689,7 +3936,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onSubmit={handleSaveCustomRule}
                 className="rounded-md border border-blue-200 bg-white p-3 text-xs shadow-2xs dark:border-blue-900 dark:bg-slate-900"
               >
-                <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
                   <span className="font-semibold text-slate-900 dark:text-slate-100">
                     {editingRuleId ? 'Edit Format Lokasi Kustom' : 'Daftarkan Format Lokasi Baru'}
                   </span>
@@ -3708,13 +3955,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 {ruleError && (
-                  <div className="mb-2 rounded border border-red-300 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
+                  <div className="mb-2.5 rounded border border-red-300 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
                     {ruleError}
                   </div>
                 )}
 
+                {/* Mode switcher */}
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5 dark:border-slate-800">
+                  <div className="inline-flex flex-wrap rounded-md border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setRuleDraft((prev) => ({ ...prev, mode: 'template' }))}
+                      className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                        ruleDraft.mode === 'template'
+                          ? 'bg-white text-blue-700 shadow-2xs dark:bg-slate-950 dark:text-blue-300'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                      }`}
+                    >
+                      <Layers className="h-3 w-3" />
+                      Penyusun Format Bebas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRuleDraft((prev) => ({ ...prev, mode: 'simple' }))}
+                      className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                        ruleDraft.mode === 'simple'
+                          ? 'bg-white text-blue-700 shadow-2xs dark:bg-slate-950 dark:text-blue-300'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                      }`}
+                    >
+                      Pola Sederhana
+                    </button>
+                  </div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                    {ruleDraft.mode === 'template'
+                      ? 'Susun bebas: Teks + Urutan Angka / Pilihan Kustom'
+                      : 'Cocokkan kata kunci atau awalan secara otomatis'}
+                  </span>
+                </div>
+
+                {/* Common header fields */}
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                  <label className="block sm:col-span-4">
+                  <label className="block sm:col-span-5">
                     <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
                       Nama Format / Kelompok
                     </span>
@@ -3722,46 +4004,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="text"
                       value={ruleDraft.name}
                       onChange={(e) => setRuleDraft((prev) => ({ ...prev, name: e.target.value }))}
-                      placeholder="cth: Almari Coklat"
+                      placeholder={
+                        ruleDraft.mode === 'template' ? 'cth: Rak Dalam Saft' : 'cth: Almari Coklat'
+                      }
                       className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </label>
                   <label className="block sm:col-span-3">
-                    <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                      Jenis Pencocokan
-                    </span>
-                    <select
-                      value={ruleDraft.matchType}
-                      onChange={(e) =>
-                        setRuleDraft((prev) => ({
-                          ...prev,
-                          matchType: e.target.value as 'contains' | 'prefix',
-                        }))
-                      }
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    >
-                      <option value="contains">Mengandung Teks (Frasa)</option>
-                      <option value="prefix">Diawali Kode / Awalan</option>
-                    </select>
-                  </label>
-                  <label className="block sm:col-span-5">
-                    <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                      Pola Teks (pisahkan koma jika lebih dari 1)
-                    </span>
-                    <input
-                      type="text"
-                      value={ruleDraft.patternsText}
-                      onChange={(e) =>
-                        setRuleDraft((prev) => ({ ...prev, patternsText: e.target.value }))
-                      }
-                      placeholder={
-                        ruleDraft.matchType === 'prefix' ? 'cth: AL' : 'cth: almari coklat, lemari coklat'
-                      }
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </label>
-
-                  <label className="block sm:col-span-4">
                     <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
                       Kode Rak/Area di Peta
                     </span>
@@ -3774,48 +4023,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           rackArea: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''),
                         }))
                       }
-                      placeholder="cth: ALMARICOKLAT"
+                      placeholder="cth: RAKSAFT"
                       className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
-                  </label>
-                  <label className="block sm:col-span-4">
-                    <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                      Urutan Angka (jika ada 2 angka)
-                    </span>
-                    <select
-                      value={ruleDraft.parseOrder}
-                      onChange={(e) =>
-                        setRuleDraft((prev) => ({
-                          ...prev,
-                          parseOrder: e.target.value as 'auto' | 'tier-box' | 'box-tier',
-                        }))
-                      }
-                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    >
-                      <option value="auto">Otomatis (Tingkat.Kotak / Tanda Strip)</option>
-                      <option value="tier-box">Tingkat lalu Kotak (cth: C.3 = T.3 K.3)</option>
-                      <option value="box-tier">Kotak lalu Tingkat (cth: 1 - 5 = K.1 T.5)</option>
-                    </select>
                   </label>
                   <div className="grid grid-cols-2 gap-2 sm:col-span-4">
                     <label className="block">
                       <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                        Kotak Default (opt)
-                      </span>
-                      <input
-                        type="number"
-                        min={1}
-                        value={ruleDraft.defaultBox}
-                        onChange={(e) =>
-                          setRuleDraft((prev) => ({ ...prev, defaultBox: e.target.value }))
-                        }
-                        placeholder="cth: 1"
-                        className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                        Tingkat Default (opt)
+                        Tingkat Default
                       </span>
                       <input
                         type="number"
@@ -3824,39 +4039,411 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         onChange={(e) =>
                           setRuleDraft((prev) => ({ ...prev, defaultTier: e.target.value }))
                         }
-                        placeholder="cth: 1"
+                        placeholder="Ops."
+                        className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                        Box Default
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={ruleDraft.defaultBox}
+                        onChange={(e) =>
+                          setRuleDraft((prev) => ({ ...prev, defaultBox: e.target.value }))
+                        }
+                        placeholder="Ops."
                         className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                       />
                     </label>
                   </div>
                 </div>
 
-                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 dark:border-slate-800">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                    Pratinjau kecocokan di stok:{' '}
-                    <strong className="font-mono text-blue-700 dark:text-blue-400">
-                      {ruleDraftPreviewCount.toLocaleString('id-ID')} item
-                    </strong>
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRuleFormOpen(false);
-                        setEditingRuleId(null);
-                        setRuleError('');
-                      }}
-                      className="h-7 rounded border border-slate-300 px-3 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      Batal
-                    </button>
-                    <button
-                      type="submit"
-                      className="h-7 rounded bg-blue-600 px-3 text-[11px] font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                    >
-                      {editingRuleId ? 'Simpan Perubahan' : 'Daftarkan Format'}
-                    </button>
+                {ruleDraft.mode === 'template' ? (
+                  <div className="mt-3 space-y-2.5">
+                    {/* Quick presets */}
+                    <div className="flex flex-wrap items-center gap-1.5 rounded border border-dashed border-slate-300 bg-slate-50/80 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-950/40">
+                      <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        Isi Cepat:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => applyTemplatePreset('saft-no')}
+                        className="rounded border border-blue-200 bg-white px-2 py-0.5 text-[10px] font-medium text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:bg-slate-900 dark:text-blue-300 cursor-pointer"
+                      >
+                        Rak Dalam Saft + No.
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyTemplatePreset('almari-choice')}
+                        className="rounded border border-purple-200 bg-white px-2 py-0.5 text-[10px] font-medium text-purple-700 hover:bg-purple-50 dark:border-purple-800 dark:bg-slate-900 dark:text-purple-300 cursor-pointer"
+                      >
+                        Almari Kaca + Kanan/Kiri + Atas/Bawah
+                      </button>
+                    </div>
+
+                    {/* Ordered segment builder */}
+                    <div className="space-y-1.5">
+                      {ruleDraft.segments.map((seg, idx) => {
+                        const kindTone =
+                          seg.kind === 'text'
+                            ? 'border-blue-200 bg-blue-50/50 dark:border-blue-900/70 dark:bg-blue-950/20'
+                            : seg.kind === 'number'
+                              ? 'border-amber-200 bg-amber-50/50 dark:border-amber-900/70 dark:bg-amber-950/20'
+                              : 'border-purple-200 bg-purple-50/50 dark:border-purple-900/70 dark:bg-purple-950/20';
+                        const badgeTone =
+                          seg.kind === 'text'
+                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/70 dark:text-blue-200'
+                            : seg.kind === 'number'
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/70 dark:text-amber-200'
+                              : 'bg-purple-100 text-purple-800 dark:bg-purple-900/70 dark:text-purple-200';
+                        return (
+                          <div key={seg.id}>
+                            {idx > 0 && (
+                              <div className="my-0.5 flex items-center justify-center">
+                                <span className="rounded bg-slate-200 px-1.5 py-0 font-mono text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                  +
+                                </span>
+                              </div>
+                            )}
+                            <div className={`rounded-md border p-2 ${kindTone}`}>
+                              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${badgeTone}`}>
+                                    #{idx + 1}
+                                  </span>
+                                  <select
+                                    value={seg.kind}
+                                    onChange={(e) => {
+                                      const nextKind = e.target.value as CustomLocationSegmentKind;
+                                      updateDraftSegment(seg.id, {
+                                        kind: nextKind,
+                                        role: nextKind === 'number' ? 'tier' : 'none',
+                                      });
+                                    }}
+                                    className="h-6 rounded border border-slate-300 bg-white px-1.5 text-[11px] font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                    aria-label={`Jenis bagian ${idx + 1}`}
+                                  >
+                                    <option value="text">Teks Tetap</option>
+                                    <option value="number">Urutan Angka</option>
+                                    <option value="choice">Pilihan Kustom</option>
+                                  </select>
+                                  <label className="inline-flex items-center gap-1 text-[10px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={seg.optional}
+                                      onChange={(e) =>
+                                        updateDraftSegment(seg.id, { optional: e.target.checked })
+                                      }
+                                      className="h-3 w-3 rounded border-slate-300"
+                                    />
+                                    <span>Opsional</span>
+                                  </label>
+                                </div>
+                                <div className="flex items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => moveDraftSegment(idx, -1)}
+                                    disabled={idx === 0}
+                                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                                    title="Geser ke atas"
+                                  >
+                                    <ArrowUp className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => moveDraftSegment(idx, 1)}
+                                    disabled={idx === ruleDraft.segments.length - 1}
+                                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                                    title="Geser ke bawah"
+                                  >
+                                    <ArrowDown className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeDraftSegment(seg.id)}
+                                    disabled={ruleDraft.segments.length <= 1}
+                                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-red-200 bg-white text-red-600 hover:bg-red-50 disabled:opacity-35 dark:border-red-900/60 dark:bg-slate-900 dark:text-red-400 cursor-pointer"
+                                    title="Hapus bagian"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {seg.kind === 'text' ? (
+                                <label className="block">
+                                  <span className="mb-0.5 block text-[10px] text-slate-600 dark:text-slate-400">
+                                    Teks yang dikenali (tidak peka huruf besar/kecil; titik akhir fleksibel)
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={seg.value}
+                                    onChange={(e) =>
+                                      updateDraftSegment(seg.id, { value: e.target.value })
+                                    }
+                                    placeholder={idx === 0 ? 'cth: Rak Dalam Saft' : 'cth: No.'}
+                                    className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                  />
+                                </label>
+                              ) : seg.kind === 'number' ? (
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                                  <label className="block sm:col-span-3">
+                                    <span className="mb-0.5 block text-[10px] text-slate-600 dark:text-slate-400">
+                                      Mulai dari
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={seg.startFrom}
+                                      onChange={(e) =>
+                                        updateDraftSegment(seg.id, { startFrom: e.target.value })
+                                      }
+                                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                    />
+                                  </label>
+                                  <label className="block sm:col-span-3">
+                                    <span className="mb-0.5 block text-[10px] text-slate-600 dark:text-slate-400">
+                                      Maks (ops)
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={seg.maxValue}
+                                      onChange={(e) =>
+                                        updateDraftSegment(seg.id, { maxValue: e.target.value })
+                                      }
+                                      placeholder="Bebas"
+                                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                    />
+                                  </label>
+                                  <label className="block sm:col-span-6">
+                                    <span className="mb-0.5 block text-[10px] text-slate-600 dark:text-slate-400">
+                                      Fungsi di Peta Gudang
+                                    </span>
+                                    <select
+                                      value={seg.role}
+                                      onChange={(e) =>
+                                        updateDraftSegment(seg.id, {
+                                          role: e.target.value as CustomLocationSegmentRole,
+                                        })
+                                      }
+                                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                    >
+                                      <option value="tier">Sebagai Tingkat / Saft</option>
+                                      <option value="box">Sebagai Box / Kotak / No</option>
+                                      <option value="none">Hanya Label (tanpa koordinat)</option>
+                                    </select>
+                                  </label>
+                                </div>
+                              ) : (
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                                  <label className="block sm:col-span-7">
+                                    <span className="mb-0.5 block text-[10px] text-slate-600 dark:text-slate-400">
+                                      Daftar pilihan (pisahkan dengan koma)
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={seg.optionsText}
+                                      onChange={(e) =>
+                                        updateDraftSegment(seg.id, { optionsText: e.target.value })
+                                      }
+                                      placeholder="cth: Kanan, Kiri atau Atas, Bawah"
+                                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                    />
+                                  </label>
+                                  <label className="block sm:col-span-5">
+                                    <span className="mb-0.5 block text-[10px] text-slate-600 dark:text-slate-400">
+                                      Fungsi di Peta Gudang
+                                    </span>
+                                    <select
+                                      value={seg.role}
+                                      onChange={(e) =>
+                                        updateDraftSegment(seg.id, {
+                                          role: e.target.value as CustomLocationSegmentRole,
+                                        })
+                                      }
+                                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                    >
+                                      <option value="none">Hanya Label</option>
+                                      <option value="tier">Sebagai Tingkat (urutan 1, 2…)</option>
+                                      <option value="box">Sebagai Box / Sisi (urutan 1, 2…)</option>
+                                      <option value="stack">Posisi Tumpuk (Atas / Bawah)</option>
+                                    </select>
+                                  </label>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Add segment buttons */}
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => addDraftSegment('text')}
+                        className="inline-flex h-7 items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Teks
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addDraftSegment('number')}
+                        className="inline-flex h-7 items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300 cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Urutan Angka
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addDraftSegment('choice')}
+                        className="inline-flex h-7 items-center gap-1 rounded border border-purple-300 bg-purple-50 px-2.5 text-[11px] font-semibold text-purple-800 hover:bg-purple-100 dark:border-purple-800 dark:bg-purple-950/40 dark:text-purple-300 cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Pilihan Kustom
+                      </button>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Boleh hanya Tingkat, hanya Box, keduanya, atau label saja.
+                      </span>
+                    </div>
+
+                    {/* Live syntax & sample preview */}
+                    {(ruleDraftPreview.syntax || ruleDraftPreview.sampleExamples.length > 0) && (
+                      <div className="rounded-md border border-slate-200 bg-slate-50 p-2 text-[11px] dark:border-slate-800 dark:bg-slate-950/60">
+                        {ruleDraftPreview.syntax && (
+                          <div className="mb-1 break-words">
+                            <span className="font-semibold text-slate-600 dark:text-slate-400">
+                              Susunan:{' '}
+                            </span>
+                            <code className="font-mono text-[10px] text-slate-900 dark:text-slate-100">
+                              {ruleDraftPreview.syntax}
+                            </code>
+                          </div>
+                        )}
+                        {ruleDraftPreview.sampleExamples.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                              Contoh valid:
+                            </span>
+                            {ruleDraftPreview.sampleExamples.map((ex) => (
+                              <span
+                                key={ex}
+                                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                              >
+                                {ex}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
+                ) : (
+                  <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                    <label className="block sm:col-span-4">
+                      <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                        Jenis Pencocokan
+                      </span>
+                      <select
+                        value={ruleDraft.matchType}
+                        onChange={(e) =>
+                          setRuleDraft((prev) => ({
+                            ...prev,
+                            matchType: e.target.value as 'contains' | 'prefix',
+                          }))
+                        }
+                        className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      >
+                        <option value="contains">Mengandung Teks (Frasa)</option>
+                        <option value="prefix">Diawali Kode / Awalan</option>
+                      </select>
+                    </label>
+                    <label className="block sm:col-span-8">
+                      <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                        Pola Teks (pisahkan koma jika lebih dari 1)
+                      </span>
+                      <input
+                        type="text"
+                        value={ruleDraft.patternsText}
+                        onChange={(e) =>
+                          setRuleDraft((prev) => ({ ...prev, patternsText: e.target.value }))
+                        }
+                        placeholder={
+                          ruleDraft.matchType === 'prefix' ? 'cth: AL' : 'cth: almari coklat, lemari coklat'
+                        }
+                        className="h-8 w-full rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      />
+                    </label>
+                    <label className="block sm:col-span-12">
+                      <span className="mb-0.5 block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                        Urutan Angka (jika ada 2 angka)
+                      </span>
+                      <select
+                        value={ruleDraft.parseOrder}
+                        onChange={(e) =>
+                          setRuleDraft((prev) => ({
+                            ...prev,
+                            parseOrder: e.target.value as 'auto' | 'tier-box' | 'box-tier',
+                          }))
+                        }
+                        className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      >
+                        <option value="auto">Otomatis (Tingkat.Kotak / Tanda Strip)</option>
+                        <option value="tier-box">Tingkat lalu Kotak (cth: C.3 = T.3 K.3)</option>
+                        <option value="box-tier">Kotak lalu Tingkat (cth: 1 - 5 = K.1 T.5)</option>
+                      </select>
+                    </label>
+                  </div>
+                )}
+
+                <div className="mt-3 space-y-2 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                      Pratinjau kecocokan di stok:{' '}
+                      <strong className="font-mono text-blue-700 dark:text-blue-400">
+                        {ruleDraftPreview.count.toLocaleString('id-ID')} item
+                      </strong>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRuleFormOpen(false);
+                          setEditingRuleId(null);
+                          setRuleError('');
+                        }}
+                        className="h-7 rounded border border-slate-300 px-3 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="submit"
+                        className="h-7 rounded bg-blue-600 px-3 text-[11px] font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                      >
+                        {editingRuleId ? 'Simpan Perubahan' : 'Daftarkan Format'}
+                      </button>
+                    </div>
+                  </div>
+                  {ruleDraftPreview.samples.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Terdeteksi di stok:
+                      </span>
+                      {ruleDraftPreview.samples.map((loc) => (
+                        <span
+                          key={loc}
+                          className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+                        >
+                          {loc}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </form>
             ) : null;
@@ -4451,11 +5038,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 : rule.parseOrder === 'box-tier'
                                   ? 'Kotak lalu Tingkat (cth: 1 - 5 → Kotak 1, Tingkat 5)'
                                   : 'Otomatis (Tingkat.Kotak atau tanda strip)';
+                            const isTemplateRule = rule.mode === 'template' && (rule.segments?.length || 0) > 0;
                             const firstPattern = rule.patterns[0] || rule.name;
-                            const sampleLoc =
-                              rule.matchType === 'prefix'
+                            const templateSamples = isTemplateRule
+                              ? buildTemplateSamples(rule.segments || [])
+                              : [];
+                            const sampleLoc = isTemplateRule
+                              ? templateSamples[0] || rule.name
+                              : rule.matchType === 'prefix'
                                 ? `${firstPattern} - 1.2`
                                 : `${firstPattern} 1.2`;
+                            const summaryLine = isTemplateRule
+                              ? formatTemplateSyntax(rule.segments || [])
+                              : rule.patterns.join(', ');
                             return (
                               <div
                                 key={rule.id}
@@ -4471,6 +5066,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       <span className="font-semibold text-xs text-slate-900 dark:text-slate-100">
                                         {rule.name}
                                       </span>
+                                      <span
+                                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                          isTemplateRule
+                                            ? 'bg-purple-100 text-purple-800 dark:bg-purple-950/70 dark:text-purple-300'
+                                            : 'bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300'
+                                        }`}
+                                      >
+                                        {isTemplateRule ? 'Susunan Bebas' : 'Pola Sederhana'}
+                                      </span>
                                       <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300">
                                         Peta: {rule.rackArea}
                                       </span>
@@ -4478,10 +5082,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                         {hitCount.toLocaleString('id-ID')} item cocok
                                       </span>
                                     </div>
-                                    <div className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400">
-                                      {rule.matchType === 'prefix' ? 'Diawali: ' : 'Mengandung: '}
+                                    <div className="mt-0.5 break-words text-[10px] text-slate-500 dark:text-slate-400">
+                                      {isTemplateRule
+                                        ? 'Susunan: '
+                                        : rule.matchType === 'prefix'
+                                          ? 'Diawali: '
+                                          : 'Mengandung: '}
                                       <span className="font-mono text-slate-700 dark:text-slate-300">
-                                        {rule.patterns.join(', ')}
+                                        {summaryLine}
                                       </span>
                                     </div>
                                   </div>
@@ -4528,7 +5136,86 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   </div>
                                 </div>
 
-                                {isExp && (
+                                {isExp && isTemplateRule && (
+                                  <div className="space-y-2 border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-950/50">
+                                    <div>
+                                      <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                        Urutan Komponen Format
+                                      </span>
+                                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                                        {(rule.segments || []).map((seg, sIdx) => {
+                                          const chipCls =
+                                            seg.kind === 'text'
+                                              ? 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-200'
+                                              : seg.kind === 'number'
+                                                ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-200'
+                                                : 'border-purple-200 bg-purple-50 text-purple-800 dark:border-purple-900 dark:bg-purple-950/60 dark:text-purple-200';
+                                          const roleTag =
+                                            seg.role === 'tier'
+                                              ? 'Tingkat'
+                                              : seg.role === 'box'
+                                                ? 'Box'
+                                                : seg.role === 'stack'
+                                                  ? 'Atas/Bawah'
+                                                  : '';
+                                          return (
+                                            <React.Fragment key={seg.id || sIdx}>
+                                              {sIdx > 0 && (
+                                                <span className="font-mono text-[10px] font-bold text-slate-400">
+                                                  +
+                                                </span>
+                                              )}
+                                              <span className={`inline-flex flex-wrap items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] ${chipCls}`}>
+                                                <span className="font-semibold">
+                                                  {seg.kind === 'text'
+                                                    ? `"${seg.value || ''}"`
+                                                    : seg.kind === 'number'
+                                                      ? `Angka ${seg.startFrom ?? 1}${seg.maxValue !== undefined ? `–${seg.maxValue}` : '+'}`
+                                                      : `Pilihan: ${(seg.options || []).join(' / ')}`}
+                                                </span>
+                                                {roleTag && (
+                                                  <span className="rounded bg-white/80 px-1 font-mono text-[9px] font-bold text-slate-700 dark:bg-slate-900/70 dark:text-slate-200">
+                                                    {roleTag}
+                                                  </span>
+                                                )}
+                                                {seg.optional && (
+                                                  <span className="italic opacity-75">(ops)</span>
+                                                )}
+                                              </span>
+                                            </React.Fragment>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                      <div>
+                                        <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                          Target Area di Peta Gudang
+                                        </span>
+                                        <div className="mt-0.5 font-mono font-semibold text-indigo-700 dark:text-indigo-300">
+                                          {rule.rackArea} · Tingkat Default: {rule.defaultTier ?? '-'} · Box Default: {rule.defaultBox ?? '-'}
+                                        </div>
+                                      </div>
+                                      <div>
+                                        <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                          Contoh Lokasi Valid
+                                        </span>
+                                        <div className="mt-0.5 flex flex-wrap gap-1">
+                                          {(templateSamples.length > 0 ? templateSamples : [sampleLoc]).map((ex) => (
+                                            <code
+                                              key={ex}
+                                              className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                                            >
+                                              {ex}
+                                            </code>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {isExp && !isTemplateRule && (
                                   <div className="grid grid-cols-1 gap-2 border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[11px] sm:grid-cols-2 dark:border-slate-800 dark:bg-slate-950/50">
                                     <div>
                                       <span className="text-[10px] font-semibold uppercase text-slate-500">

@@ -1,4 +1,9 @@
-import type { CustomLocationRule, ParsedLocation, SparePart } from '../types';
+import type {
+  CustomLocationRule,
+  CustomLocationSegment,
+  ParsedLocation,
+  SparePart,
+} from '../types';
 
 export function normalizeDashes(input: string): string {
   return (input || '').replace(/[\u2012\u2013\u2014\u2015\u2212]/g, '-');
@@ -245,22 +250,339 @@ interface CustomRuleMatchResult {
   parsed: ParsedLocation;
 }
 
+function normalizeTokenText(s: string): string {
+  return normalizeDashes(s || '').replace(/\s+/g, ' ').trim();
+}
+
+function escapeLiteralWithFlexibleSpace(raw: string): string {
+  const clean = normalizeTokenText(raw);
+  if (!clean) return '';
+  const hasTrailingDot = clean.endsWith('.');
+  const core = hasTrailingDot ? clean.slice(0, -1).trim() : clean;
+  const escaped = escapeRegExp(core).replace(/\s+/g, '\\s+');
+  return hasTrailingDot ? `${escaped}\\.?` : escaped;
+}
+
+function getActiveTemplateSegments(segments: CustomLocationSegment[] = []): CustomLocationSegment[] {
+  return segments.filter((seg) => {
+    if (seg.kind === 'text') return normalizeTokenText(seg.value || '').length > 0;
+    if (seg.kind === 'choice') {
+      return (seg.options || []).some((o) => normalizeTokenText(o).length > 0);
+    }
+    return true; // number segment is always active
+  });
+}
+
+function separatorPatternBetween(
+  prev: CustomLocationSegment,
+  curr: CustomLocationSegment,
+): string {
+  if (prev.kind === 'text' && /[.\-/:]$/.test(normalizeTokenText(prev.value || ''))) {
+    return '[\\s.,/-]*';
+  }
+  if (prev.kind === 'number' && curr.kind === 'number') {
+    return '[\\s.,/-]+';
+  }
+  if (prev.kind === 'number' || curr.kind === 'number') {
+    return '[\\s.,/-]*';
+  }
+  return '[\\s.,/-]+';
+}
+
+function compileSegmentPattern(seg: CustomLocationSegment): string | null {
+  if (seg.kind === 'text') {
+    const lit = escapeLiteralWithFlexibleSpace(seg.value || '');
+    return lit ? `(${lit})` : null;
+  }
+  if (seg.kind === 'number') {
+    return '(\\d+)';
+  }
+  if (seg.kind === 'choice') {
+    const opts = Array.from(
+      new Set(
+        (seg.options || [])
+          .map((o) => normalizeTokenText(o))
+          .filter(Boolean),
+      ),
+    ).sort((a, b) => b.length - a.length);
+    if (opts.length === 0) return null;
+    const alt = opts.map((o) => escapeLiteralWithFlexibleSpace(o)).join('|');
+    return `((?:${alt}))`;
+  }
+  return null;
+}
+
+function findChoiceOptionIndex(options: string[], matchedRaw: string): number {
+  const normMatch = normalizeTokenText(matchedRaw).replace(/\.$/, '').toLowerCase();
+  for (let i = 0; i < options.length; i++) {
+    const normOpt = normalizeTokenText(options[i]).replace(/\.$/, '').toLowerCase();
+    if (normOpt === normMatch) return i;
+  }
+  return -1;
+}
+
+/**
+ * Produces a human-readable syntax label from template segments, e.g.:
+ * "Rak Dalam Saft + [Angka≥1 (Tingkat)] + No. + [Angka≥1 (Box)]"
+ */
+export function formatTemplateSyntax(segments: CustomLocationSegment[] = []): string {
+  const active = getActiveTemplateSegments(segments);
+  if (active.length === 0) return '(Belum ada susunan)';
+  return active
+    .map((seg) => {
+      const optSuffix = seg.optional ? '?' : '';
+      const roleLabel =
+        seg.role === 'tier'
+          ? 'Tingkat'
+          : seg.role === 'box'
+            ? 'Box'
+            : seg.role === 'stack'
+              ? 'Tumpuk'
+              : '';
+      if (seg.kind === 'text') {
+        return `${normalizeTokenText(seg.value || '')}${optSuffix}`;
+      }
+      if (seg.kind === 'number') {
+        const start = Number.isFinite(seg.startFrom) && (seg.startFrom ?? 1) >= 0 ? Math.floor(seg.startFrom!) : 1;
+        const max = Number.isFinite(seg.maxValue) && (seg.maxValue ?? 0) >= start ? `-${Math.floor(seg.maxValue!)}` : '+';
+        const inner = roleLabel ? `No ${start}${max} · ${roleLabel}` : `No ${start}${max}`;
+        return `[${inner}]${optSuffix}`;
+      }
+      const opts = (seg.options || []).map((o) => normalizeTokenText(o)).filter(Boolean);
+      const preview = opts.length > 3 ? `${opts.slice(0, 3).join('|')}|…` : opts.join('|');
+      const inner = roleLabel ? `${preview} · ${roleLabel}` : preview;
+      return `{${inner}}${optSuffix}`;
+    })
+    .join(' + ');
+}
+
+/**
+ * Generates up to 3 realistic example location strings from template segments.
+ */
+export function buildTemplateSamples(segments: CustomLocationSegment[] = []): string[] {
+  const active = getActiveTemplateSegments(segments);
+  if (active.length === 0) return [];
+
+  const renderVariant = (variantIdx: number, includeOptional: boolean): string => {
+    const parts: string[] = [];
+    for (const seg of active) {
+      if (seg.optional && !includeOptional) continue;
+      if (seg.kind === 'text') {
+        parts.push(normalizeTokenText(seg.value || ''));
+      } else if (seg.kind === 'number') {
+        const start = Number.isFinite(seg.startFrom) && (seg.startFrom ?? 1) >= 0 ? Math.floor(seg.startFrom!) : 1;
+        const max = Number.isFinite(seg.maxValue) && (seg.maxValue ?? 0) >= start ? Math.floor(seg.maxValue!) : start + 10;
+        parts.push(String(Math.min(max, start + variantIdx)));
+      } else if (seg.kind === 'choice') {
+        const opts = (seg.options || []).map((o) => normalizeTokenText(o)).filter(Boolean);
+        if (opts.length > 0) {
+          parts.push(opts[variantIdx % opts.length]);
+        }
+      }
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  };
+
+  const out: string[] = [];
+  const pushUnique = (s: string) => {
+    if (s && !out.includes(s)) out.push(s);
+  };
+  pushUnique(renderVariant(0, true));
+  pushUnique(renderVariant(1, true));
+  if (active.some((s) => s.optional)) {
+    pushUnique(renderVariant(0, false));
+  } else {
+    pushUnique(renderVariant(2, true));
+  }
+  return out.slice(0, 3);
+}
+
+/**
+ * Matches a normalized location string against a single template-mode CustomLocationRule.
+ */
+export function matchTemplateLocationRule(
+  rawLoc: string,
+  rule: CustomLocationRule,
+  relocationNote = '',
+): CustomRuleMatchResult | null {
+  if (!rule.enabled || rule.mode !== 'template') return null;
+  const norm = normalizeTokenText(rawLoc);
+  if (!norm) return null;
+
+  const active = getActiveTemplateSegments(rule.segments || []);
+  if (active.length === 0) return null;
+
+  let pattern = '^';
+  const groupSegs: CustomLocationSegment[] = [];
+
+  for (let i = 0; i < active.length; i++) {
+    const seg = active[i];
+    const compiled = compileSegmentPattern(seg);
+    if (!compiled) continue;
+
+    if (i === 0) {
+      if (seg.optional) {
+        pattern += `(?:${compiled}[\\s.,/-]*)?`;
+      } else {
+        pattern += compiled;
+      }
+    } else {
+      const prev = active[i - 1];
+      const sep = separatorPatternBetween(prev, seg);
+      if (seg.optional) {
+        pattern += `(?:${sep}${compiled})?`;
+      } else {
+        pattern += `${sep}${compiled}`;
+      }
+    }
+    groupSegs.push(seg);
+  }
+  pattern += '$';
+
+  let rx: RegExp;
+  try {
+    rx = new RegExp(pattern, 'i');
+  } catch {
+    return null;
+  }
+
+  const m = norm.match(rx);
+  if (!m) return null;
+
+  let box: number | null = null;
+  let tier: number | null = null;
+  let tierLabel: string | undefined;
+  let stackPos: 'atas' | 'bawah' | null = null;
+  const extraLabels: string[] = [];
+  let hasTierRole = false;
+  let hasBoxRole = false;
+
+  for (let i = 0; i < groupSegs.length; i++) {
+    const seg = groupSegs[i];
+    const captured = m[i + 1];
+    if (captured === undefined || captured === '') continue;
+
+    if (seg.role === 'tier') hasTierRole = true;
+    if (seg.role === 'box') hasBoxRole = true;
+
+    if (seg.kind === 'number') {
+      const n = Number.parseInt(captured, 10);
+      if (!Number.isFinite(n)) return null;
+      const minVal =
+        Number.isFinite(seg.startFrom) && (seg.startFrom ?? 1) >= 0
+          ? Math.floor(seg.startFrom!)
+          : 1;
+      if (n < minVal) return null;
+      if (Number.isFinite(seg.maxValue) && (seg.maxValue ?? 0) >= minVal) {
+        if (n > Math.floor(seg.maxValue!)) return null;
+      }
+      if (seg.role === 'tier') {
+        tier = n;
+        tierLabel = String(n);
+      } else if (seg.role === 'box') {
+        box = n;
+      } else {
+        extraLabels.push(String(n));
+      }
+    } else if (seg.kind === 'choice') {
+      const cleanOpts = (seg.options || []).map((o) => normalizeTokenText(o)).filter(Boolean);
+      const idx = findChoiceOptionIndex(cleanOpts, captured);
+      if (idx < 0) return null;
+      const displayLabel = cleanOpts[idx];
+      if (seg.role === 'tier') {
+        tier = idx + 1;
+        tierLabel = displayLabel;
+        extraLabels.push(displayLabel);
+      } else if (seg.role === 'box') {
+        box = idx + 1;
+        extraLabels.push(displayLabel);
+      } else if (seg.role === 'stack') {
+        if (/\bbawah\b/i.test(displayLabel)) stackPos = 'bawah';
+        else if (/\batas\b/i.test(displayLabel)) stackPos = 'atas';
+        extraLabels.push(displayLabel);
+      } else {
+        extraLabels.push(displayLabel);
+      }
+    }
+  }
+
+  if (box === null && !hasBoxRole && rule.defaultBox && rule.defaultBox > 0) {
+    box = rule.defaultBox;
+  }
+  if (tier === null && !hasTierRole && rule.defaultTier && rule.defaultTier > 0) {
+    tier = rule.defaultTier;
+    tierLabel = String(rule.defaultTier);
+  }
+  // If user marked a box/tier role as optional and it was omitted, allow fallback default only if explicitly set
+  if (box === null && hasBoxRole && rule.defaultBox && rule.defaultBox > 0) {
+    box = rule.defaultBox;
+  }
+  if (tier === null && hasTierRole && rule.defaultTier && rule.defaultTier > 0) {
+    tier = rule.defaultTier;
+    tierLabel = String(rule.defaultTier);
+  }
+
+  return {
+    rule,
+    parsed: {
+      raw: norm,
+      area: rule.rackArea.trim().toUpperCase(),
+      box,
+      tier,
+      tierLabel,
+      isFullTier: box === null && tier !== null,
+      stackPos,
+      subSlot: null,
+      suffix: extraLabels.join(' · '),
+      relocationNote,
+    },
+  };
+}
+
+function getTemplateSpecificityScore(rule: CustomLocationRule): [number, number, number] {
+  const active = getActiveTemplateSegments(rule.segments || []);
+  const reqCount = active.filter((s) => !s.optional).length;
+  const textLen = active
+    .filter((s) => s.kind === 'text')
+    .reduce((sum, s) => sum + normalizeTokenText(s.value || '').length, 0);
+  return [reqCount, active.length, textLen];
+}
+
 /**
  * Matches a normalized location string against enabled CustomLocationRule entries.
- * Longest/most-specific pattern wins.
+ * Template rules (flexible token sequence builder) are checked first by specificity,
+ * followed by legacy simple pattern rules (longest pattern wins).
  */
 export function matchCustomLocationRule(
   rawLoc: string,
   customRules: CustomLocationRule[] = [],
   relocationNote = '',
+  modeFilter?: 'all' | 'template' | 'simple',
 ): CustomRuleMatchResult | null {
-  const norm = normalizeDashes(rawLoc || '').replace(/\s+/g, ' ').trim();
+  const norm = normalizeTokenText(rawLoc);
   if (!norm || !customRules || customRules.length === 0) return null;
 
-  // Flatten and sort (rule, pattern) pairs by descending pattern length
+  // 1. Template rules (sorted by required segments desc, total segments desc, text length desc)
+  if (modeFilter !== 'simple') {
+    const templateRules = customRules
+      .filter((r) => r.enabled && r.mode === 'template')
+      .sort((a, b) => {
+        const sa = getTemplateSpecificityScore(a);
+        const sb = getTemplateSpecificityScore(b);
+        return sb[0] - sa[0] || sb[1] - sa[1] || sb[2] - sa[2];
+      });
+    for (const rule of templateRules) {
+      const hit = matchTemplateLocationRule(norm, rule, relocationNote);
+      if (hit) return hit;
+    }
+  }
+
+  if (modeFilter === 'template') return null;
+
+  // 2. Flatten and sort legacy simple (rule, pattern) pairs by descending pattern length
   const candidates: { rule: CustomLocationRule; pat: string }[] = [];
   for (const r of customRules) {
-    if (!r.enabled) continue;
+    if (!r.enabled || r.mode === 'template') continue;
     for (const p of r.patterns || []) {
       const cp = normalizeDashes(p || '').replace(/\s+/g, ' ').trim();
       if (cp) candidates.push({ rule: r, pat: cp });
@@ -479,6 +801,14 @@ export function parseRackLocation(
   };
   if (!norm) return base;
 
+  // Explicit user-defined template format rules take priority over generic built-in regexes
+  if (customRules && customRules.length > 0) {
+    const templateHit = matchCustomLocationRule(norm, customRules, relocationNote, 'template');
+    if (templateHit) {
+      return templateHit.parsed;
+    }
+  }
+
   // Pattern 1: GROUP.RACK - TIER(.BOX)?( Suffix)?
   // e.g. "A.1 - 3.4" -> area="A.1", tier=3, box=4
   // e.g. "A.1 - 5"   -> area="A.1", tier=5, box=null, isFullTier=true
@@ -542,9 +872,9 @@ export function parseRackLocation(
     };
   }
 
-  // Registered Custom Location Formats (e.g. "Almari Coklat", "Almari Kaca", "AL - 1.5", "Almari 7 - 2", "1 - C.3")
+  // Registered legacy simple Custom Location Formats (e.g. "Almari Coklat", "Almari Kaca", "AL - 1.5", "Almari 7 - 2")
   if (customRules && customRules.length > 0) {
-    const customHit = matchCustomLocationRule(norm, customRules, relocationNote);
+    const customHit = matchCustomLocationRule(norm, customRules, relocationNote, 'simple');
     if (customHit) {
       return {
         ...customHit.parsed,

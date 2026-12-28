@@ -290,6 +290,26 @@ export interface ActivityLogEntry {
   details?: string;
 }
 
+export type CustomLocationSegmentKind = 'text' | 'number' | 'choice';
+export type CustomLocationSegmentRole = 'none' | 'tier' | 'box' | 'stack';
+
+export interface CustomLocationSegment {
+  id: string;
+  kind: CustomLocationSegmentKind;
+  /** Used when kind === 'text' (literal label, e.g. 'Rak Dalam Saft' or 'No.') */
+  value?: string;
+  /** Used when kind === 'number' (minimum starting number, default 1) */
+  startFrom?: number;
+  /** Optional maximum number when kind === 'number' */
+  maxValue?: number;
+  /** Used when kind === 'choice' (user-defined comma-separated labels, e.g. ['Kanan', 'Kiri']) */
+  options?: string[];
+  /** Maps matched token to warehouse coordinates ('tier', 'box', 'stack', or 'none' label only) */
+  role?: CustomLocationSegmentRole;
+  /** Allow this segment to be omitted in location strings */
+  optional?: boolean;
+}
+
 export interface CustomLocationRule {
   id: string;
   name: string;
@@ -299,6 +319,10 @@ export interface CustomLocationRule {
   defaultBox?: number;
   defaultTier?: number;
   parseOrder?: 'auto' | 'box-tier' | 'tier-box';
+  /** 'simple' (default legacy matchType/patterns) or 'template' (custom token sequence builder) */
+  mode?: 'simple' | 'template';
+  /** Ordered sequence of segments when mode === 'template' */
+  segments?: CustomLocationSegment[];
   enabled: boolean;
   createdAt?: string;
 }
