@@ -109,8 +109,13 @@ export function computeImportDiff(params: {
 
   const overrideMatches: ImportOverrideMatch[] = [];
 
-  const curPartByKode = new Map<string, SparePart>();
-  for (const p of currentParts) curPartByKode.set(p.kode, p);
+  const curPartsByKode = new Map<string, SparePart[]>();
+  for (const p of currentParts) {
+    const list = curPartsByKode.get(p.kode);
+    if (list) list.push(p);
+    else curPartsByKode.set(p.kode, [p]);
+  }
+  const matchedCurIds = new Set<string>();
 
   const incPartByKode = new Map<string, SparePart>();
   const seenIncomingKodes = new Map<string, number>();
@@ -154,11 +159,12 @@ export function computeImportDiff(params: {
         apply: shouldApply,
       });
       if (shouldApply) {
+        const resolvedMachineCode = ov.adjustedMachineCode || rawInc.machineCode;
         inc = {
           ...rawInc,
           kode: ov.adjustedKode || rawInc.kode,
-          machineCode: ov.adjustedMachineCode || rawInc.machineCode,
-          isLetterPrefixed: /^[A-Z]/.test(ov.adjustedMachineCode || rawInc.machineCode),
+          machineCode: resolvedMachineCode,
+          isLetterPrefixed: resolvedMachineCode !== 'UMUM' && /^[A-Z]/.test(resolvedMachineCode),
           namaBarang: ov.adjustedNamaBarang || rawInc.namaBarang,
           satuan: ov.adjustedSatuan || rawInc.satuan,
           lokasi: ov.adjustedLokasi ? ov.adjustedLokasi : rawInc.lokasi,
@@ -170,7 +176,9 @@ export function computeImportDiff(params: {
     seenIncomingKodes.set(inc.kode, occurrence);
     incPartByKode.set(inc.kode, inc);
 
-    const existing = occurrence === 1 ? curPartByKode.get(inc.kode) : undefined;
+    const existingList = curPartsByKode.get(inc.kode);
+    const existing = existingList && existingList.length > 0 ? existingList.shift() : undefined;
+    if (existing) matchedCurIds.add(existing.id);
     if (!existing) {
       const uniquePart: SparePart = {
         ...inc,
@@ -212,7 +220,7 @@ export function computeImportDiff(params: {
   }
 
   for (const cur of currentParts) {
-    if (!incPartByKode.has(cur.kode)) {
+    if (!matchedCurIds.has(cur.id)) {
       if (mode === 'update' && !removeMissingPartsOnUpdate) {
         mergedParts.push({
           ...cur,

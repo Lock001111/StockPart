@@ -497,11 +497,27 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     setError('');
     try {
       const txt = await file.text();
-      const parsed = JSON.parse(txt) as SyncBundle;
-      if (!Array.isArray(parsed.parts) || !Array.isArray(parsed.machines)) {
+      const parsed = JSON.parse(txt) as Partial<SyncBundle> | null;
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        !Array.isArray(parsed.parts) ||
+        !Array.isArray(parsed.machines)
+      ) {
         throw new Error('Format file sync JSON tidak valid.');
       }
-      setIncomingBundle(parsed);
+      setIncomingBundle({
+        version: typeof parsed.version === 'number' ? parsed.version : 2,
+        exportedAt:
+          typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date().toISOString(),
+        sourceLabel: typeof parsed.sourceLabel === 'string' ? parsed.sourceLabel : file.name,
+        parts: parsed.parts,
+        machines: parsed.machines,
+        dimensionRefs: Array.isArray(parsed.dimensionRefs) ? parsed.dimensionRefs : [],
+        partOverrides: Array.isArray(parsed.partOverrides) ? parsed.partOverrides : [],
+        settings: parsed.settings,
+        meta: parsed.meta,
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Gagal membaca file JSON.');
     }
@@ -509,10 +525,15 @@ export const SyncModal: React.FC<SyncModalProps> = ({
 
   const confirmApply = async () => {
     if (!diffSummary) return;
-    await onApplySyncDiff(diffSummary, incomingBundle?.settings, incomingBundle?.partOverrides);
-    setIncomingBundle(null);
-    handleResetQrRx();
-    setStatus('Sinkronisasi berhasil diterapkan ke perangkat ini.');
+    setError('');
+    try {
+      await onApplySyncDiff(diffSummary, incomingBundle?.settings, incomingBundle?.partOverrides);
+      setIncomingBundle(null);
+      handleResetQrRx();
+      setStatus('Sinkronisasi berhasil diterapkan ke perangkat ini.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Gagal menyimpan data sinkronisasi.');
+    }
   };
 
   const formatKb = (bytes: number) => {

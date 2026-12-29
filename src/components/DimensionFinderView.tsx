@@ -266,9 +266,21 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     return () => onOverlayChange('dim-param-editor', null);
   }, [showParamEditor, onOverlayChange]);
 
+  const toastTimerRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
   const flash = (msg: string) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setToastMsg(msg);
-    setTimeout(() => setToastMsg(''), 2800);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMsg('');
+      toastTimerRef.current = 0;
+    }, 2800);
   };
 
   const resetSearchAndParams = () => {

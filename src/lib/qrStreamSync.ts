@@ -3,6 +3,7 @@ import type { SyncBundle } from '../types';
 
 export const QR_FRAME_PREFIX = 'GPQ1:';
 export const TEXT_CODE_PREFIX = 'GPB1:';
+const MAX_QR_FRAMES = 4096;
 
 function uint8ToBase64(bytes: Uint8Array): string {
   const chunkSize = 0x8000;
@@ -40,11 +41,27 @@ function decompressBase64ToBundle(b64: string): SyncBundle {
   const bytes = base64ToUint8(b64);
   const inflated = inflate(bytes);
   const decoder = new TextDecoder();
-  const parsed = JSON.parse(decoder.decode(inflated)) as SyncBundle;
-  if (!parsed || !Array.isArray(parsed.parts) || !Array.isArray(parsed.machines)) {
+  const parsed = JSON.parse(decoder.decode(inflated)) as Partial<SyncBundle> | null;
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    !Array.isArray(parsed.parts) ||
+    !Array.isArray(parsed.machines)
+  ) {
     throw new Error('Struktur paket sinkronisasi tidak valid.');
   }
-  return parsed;
+  return {
+    version: typeof parsed.version === 'number' ? parsed.version : 2,
+    exportedAt:
+      typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date().toISOString(),
+    sourceLabel: typeof parsed.sourceLabel === 'string' ? parsed.sourceLabel : 'Sinkronisasi QR',
+    parts: parsed.parts,
+    machines: parsed.machines,
+    dimensionRefs: Array.isArray(parsed.dimensionRefs) ? parsed.dimensionRefs : [],
+    partOverrides: Array.isArray(parsed.partOverrides) ? parsed.partOverrides : [],
+    settings: parsed.settings,
+    meta: parsed.meta,
+  };
 }
 
 /** Encode SyncBundle into a single copy/pasteable compressed text code (GPB1:...). */
@@ -161,11 +178,18 @@ export class QrFrameAssembler {
     const sessionId = match[3];
     const chunk = match[4];
 
-    if (!Number.isInteger(index) || !Number.isInteger(total) || total < 1 || index < 1 || index > total) {
+    if (
+      !Number.isInteger(index) ||
+      !Number.isInteger(total) ||
+      total < 1 ||
+      total > MAX_QR_FRAMES ||
+      index < 1 ||
+      index > total
+    ) {
       return {
         ...this.getStatus(),
         accepted: false,
-        error: 'Nomor frame QR tidak valid.',
+        error: 'Nomor atau jumlah frame QR tidak valid.',
       };
     }
 

@@ -488,7 +488,7 @@ export default function App() {
       const stack = overlayStackRef.current;
       if (stack.length === 0) return;
       e.preventDefault();
-      const top = stack.pop();
+      const top = stack[stack.length - 1];
       top?.close();
     };
 
@@ -1012,16 +1012,17 @@ export default function App() {
     setPage(1);
   }, []);
 
-  const handleToggleSort = useCallback((field: SortField) => {
-    setSortField((prev) => {
-      if (prev === field) {
+  const handleToggleSort = useCallback(
+    (field: SortField) => {
+      if (sortField === field) {
         setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-        return prev;
+      } else {
+        setSortField(field);
+        setSortDir('asc');
       }
-      setSortDir('asc');
-      return field;
-    });
-  }, []);
+    },
+    [sortField],
+  );
 
   const handleUpdateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => {
@@ -1068,13 +1069,11 @@ export default function App() {
       const snap = createBackupSnapshot(bundle, reason, label);
       const maxKeep = Math.max(1, settings.autoBackup.maxSnapshots || 5);
       await saveBackupSnapshot(snap, maxKeep);
-      const allSnaps = await loadAllBackups();
-      if (allSnaps.length > maxKeep) {
-        for (const extra of allSnaps.slice(maxKeep)) {
-          await deleteBackupSnapshot(extra.id);
-        }
-      }
-      setBackups(allSnaps.slice(0, maxKeep));
+      setBackups((prev) =>
+        [snap, ...prev.filter((b) => b.id !== snap.id)]
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .slice(0, maxKeep),
+      );
       setSettings((prev) => ({
         ...prev,
         autoBackup: { ...prev.autoBackup, lastBackupAt: snap.createdAt },
@@ -1086,6 +1085,7 @@ export default function App() {
   );
 
   // Automatic scheduled backup timer (#5)
+  const autoBackupFailedRef = useRef(false);
   useEffect(() => {
     if (loading || parts.length === 0 || !settings.autoBackup.enabled) return;
     const checkDue = () => {
@@ -1098,7 +1098,20 @@ export default function App() {
           'auto-interval',
           `Backup otomatis (${settings.autoBackup.intervalHours} jam)`,
           settings.autoBackup.autoDownloadFile,
-        ).catch(() => {});
+        )
+          .then(() => {
+            autoBackupFailedRef.current = false;
+          })
+          .catch((err) => {
+            if (!autoBackupFailedRef.current) {
+              autoBackupFailedRef.current = true;
+              notify(
+                err instanceof Error
+                  ? `Backup otomatis gagal: ${err.message}`
+                  : 'Backup otomatis gagal disimpan. Periksa ruang penyimpanan browser.',
+              );
+            }
+          });
       }
     };
     const timer = window.setInterval(checkDue, 60_000);
@@ -1116,6 +1129,7 @@ export default function App() {
     settings.autoBackup.lastBackupAt,
     settings.autoBackup.autoDownloadFile,
     saveSnapshotWithLimit,
+    notify,
   ]);
 
   // Universal Back Stack helpers preserving scroll position (#6, #17)
@@ -1167,39 +1181,37 @@ export default function App() {
   ]);
 
   const popNavSnapshot = useCallback(() => {
-    setNavStack((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setView(last.view);
-      setSearchOptions(last.searchOptions);
-      setSortField(last.sortField);
-      setSortDir(last.sortDir);
-      setPageSize(last.pageSize);
-      setPage(last.page);
-      setMachineInitialSearch(last.machineInitialSearch);
-      setWarehouseTargetPart(last.warehouseTargetPart);
-      setWarehouseTargetMachineCode(last.warehouseTargetMachineCode);
-      setWarehouseSelectedZoneId(last.warehouseSelectedZoneId);
-      setWarehouseTestLoc(last.warehouseTestLoc);
-      warehouseScrollRef.current = {
-        listTop: last.warehouseListScrollTop,
-        infoTop: last.warehouseInfoScrollTop,
-        canvas: { ...last.warehouseCanvasScroll },
-      };
-      setRestoredWarehouseScroll({
-        listTop: last.warehouseListScrollTop,
-        infoTop: last.warehouseInfoScrollTop,
-        canvas: { ...last.warehouseCanvasScroll },
-      });
-      setSettingsActiveTab(last.settingsActiveTab);
-      setSettingsFormatSubTab(last.settingsFormatSubTab);
-      setSettingsLocationViewMode(last.settingsLocationViewMode);
-      scrollTopByViewRef.current[last.view] = last.scrollTop;
-      setRestoredScrolls((cur) => ({ ...cur, [last.view]: last.scrollTop }));
-      logActivity('navigation', 'Kembali', `Kembali ke ${VIEW_LABELS[last.view]}`);
-      return prev.slice(0, -1);
+    if (navStack.length === 0) return;
+    const last = navStack[navStack.length - 1];
+    setNavStack((prev) => prev.slice(0, -1));
+    setView(last.view);
+    setSearchOptions(last.searchOptions);
+    setSortField(last.sortField);
+    setSortDir(last.sortDir);
+    setPageSize(last.pageSize);
+    setPage(last.page);
+    setMachineInitialSearch(last.machineInitialSearch);
+    setWarehouseTargetPart(last.warehouseTargetPart);
+    setWarehouseTargetMachineCode(last.warehouseTargetMachineCode);
+    setWarehouseSelectedZoneId(last.warehouseSelectedZoneId);
+    setWarehouseTestLoc(last.warehouseTestLoc);
+    warehouseScrollRef.current = {
+      listTop: last.warehouseListScrollTop,
+      infoTop: last.warehouseInfoScrollTop,
+      canvas: { ...last.warehouseCanvasScroll },
+    };
+    setRestoredWarehouseScroll({
+      listTop: last.warehouseListScrollTop,
+      infoTop: last.warehouseInfoScrollTop,
+      canvas: { ...last.warehouseCanvasScroll },
     });
-  }, [logActivity]);
+    setSettingsActiveTab(last.settingsActiveTab);
+    setSettingsFormatSubTab(last.settingsFormatSubTab);
+    setSettingsLocationViewMode(last.settingsLocationViewMode);
+    scrollTopByViewRef.current[last.view] = last.scrollTop;
+    setRestoredScrolls((cur) => ({ ...cur, [last.view]: last.scrollTop }));
+    logActivity('navigation', 'Kembali', `Kembali ke ${VIEW_LABELS[last.view]}`);
+  }, [navStack, logActivity]);
 
   // Main nav click switches views; if abandoning a cross-view jump without clicking "Kembali ke ...",
   // clear the back button and reset any temporary filter/target applied by that jump.
@@ -1388,6 +1400,10 @@ export default function App() {
       const ov: PartOverride = {
         originalKode: prevOv ? prevOv.originalKode : part.kode.trim(),
         prevLokasi: prevOv?.prevLokasi !== undefined ? prevOv.prevLokasi : part.lokasi,
+        prevMachineCode: prevOv?.prevMachineCode,
+        prevNamaBarang: prevOv?.prevNamaBarang,
+        prevSatuan: prevOv?.prevSatuan,
+        prevColorKey: prevOv?.prevColorKey,
         adjustedKode: prevOv?.adjustedKode || part.kode,
         adjustedMachineCode: prevOv?.adjustedMachineCode || part.machineCode,
         adjustedNamaBarang: prevOv?.adjustedNamaBarang || '',
@@ -1423,6 +1439,10 @@ export default function App() {
         overrides.push({
           originalKode: prevOv ? prevOv.originalKode : part.kode.trim(),
           prevLokasi: prevOv?.prevLokasi !== undefined ? prevOv.prevLokasi : part.lokasi,
+          prevMachineCode: prevOv?.prevMachineCode,
+          prevNamaBarang: prevOv?.prevNamaBarang,
+          prevSatuan: prevOv?.prevSatuan,
+          prevColorKey: prevOv?.prevColorKey,
           adjustedKode: prevOv?.adjustedKode || part.kode,
           adjustedMachineCode: prevOv?.adjustedMachineCode || part.machineCode,
           adjustedNamaBarang: prevOv?.adjustedNamaBarang || '',
@@ -1478,6 +1498,10 @@ export default function App() {
         overrides.push({
           originalKode: origKode,
           prevLokasi: prevOv?.prevLokasi !== undefined ? prevOv.prevLokasi : part.lokasi,
+          prevMachineCode: prevOv?.prevMachineCode,
+          prevNamaBarang: prevOv?.prevNamaBarang,
+          prevSatuan: prevOv?.prevSatuan,
+          prevColorKey: prevOv?.prevColorKey,
           adjustedKode: prevOv?.adjustedKode || part.kode,
           adjustedMachineCode: prevOv?.adjustedMachineCode || part.machineCode,
           adjustedNamaBarang: prevOv?.adjustedNamaBarang || '',
@@ -2046,7 +2070,7 @@ export default function App() {
       lastSourceFile: bundle.meta?.lastSourceFile || bundle.sourceLabel,
       totalRowsAtLastUpdate: bundle.meta?.totalRowsAtLastUpdate ?? bundle.parts.length,
     };
-    const nextOverrides = bundle.partOverrides || partOverrides;
+    const nextOverrides = Array.isArray(bundle.partOverrides) ? bundle.partOverrides : [];
     try {
       await replaceFullDataset(
         bundle.parts,
@@ -2069,7 +2093,9 @@ export default function App() {
     setPartOverrides(nextOverrides);
     setMeta(nextMeta);
     if (bundle.settings) {
-      setSettings((prev) => normalizeAndMigrateSettings({ ...prev, ...bundle.settings }, 1));
+      setSettings((prev) =>
+        normalizeAndMigrateSettings({ ...prev, ...bundle.settings }, SETTINGS_VERSION),
+      );
     }
     notify('Data berhasil dipulihkan dari backup.');
     logActivity(
@@ -2112,7 +2138,9 @@ export default function App() {
       setPartOverrides(nextOverrides);
       setMeta(nextMeta);
       if (incomingSettings) {
-        setSettings((prev) => normalizeAndMigrateSettings({ ...prev, ...incomingSettings }, 1));
+        setSettings((prev) =>
+          normalizeAndMigrateSettings({ ...prev, ...incomingSettings }, SETTINGS_VERSION),
+        );
       }
       notify('Sinkronisasi lokal berhasil diterapkan.');
       logActivity(
@@ -2122,7 +2150,12 @@ export default function App() {
         `+${summary.partsAdded.length} baru, ~${summary.partsModified.length} ubah`,
       );
     } catch (err) {
-      notify(err instanceof Error ? `Sinkronisasi gagal: ${err.message}` : 'Gagal menyimpan data sinkronisasi.');
+      const msg =
+        err instanceof Error
+          ? `Sinkronisasi gagal: ${err.message}`
+          : 'Gagal menyimpan data sinkronisasi.';
+      notify(msg);
+      throw err;
     }
   };
 

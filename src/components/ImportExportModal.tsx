@@ -239,6 +239,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
         initialChoices,
         importMode,
         preserveNotes,
+        removeMissingOnUpdate,
       );
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Gagal membaca file impor.');
@@ -277,6 +278,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
       overrideChoices,
       importMode,
       preserveNotes,
+      removeMissingOnUpdate,
     );
   };
 
