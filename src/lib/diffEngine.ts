@@ -86,6 +86,8 @@ export function computeImportDiff(params: {
   partOverrides?: PartOverride[];
   overrideChoices?: Record<string, boolean>;
   preserveLocalAnnotationsOnUpdate?: boolean;
+  /** In update mode, delete local parts missing from incoming file only when explicitly enabled (default: false = preserve). */
+  removeMissingPartsOnUpdate?: boolean;
 }): ImportDiffSummary {
   const {
     mode,
@@ -99,6 +101,7 @@ export function computeImportDiff(params: {
     partOverrides = [],
     overrideChoices = {},
     preserveLocalAnnotationsOnUpdate = true,
+    removeMissingPartsOnUpdate = false,
   } = params;
 
   const overrideByOrigKode = new Map<string, PartOverride>();
@@ -111,6 +114,7 @@ export function computeImportDiff(params: {
 
   const incPartByKode = new Map<string, SparePart>();
   const seenIncomingKodes = new Map<string, number>();
+  const usedMergedIds = new Set<string>();
 
   const partsAdded: PartDiffItem[] = [];
   const partsModified: PartDiffItem[] = [];
@@ -118,6 +122,22 @@ export function computeImportDiff(params: {
   let partsUnchangedCount = 0;
 
   const mergedParts: SparePart[] = [];
+
+  const ensureUniqueId = (baseId: string, fallbackKode: string, occurrence: number): string => {
+    const cleanBase = baseId || `${fallbackKode || 'ROW'}_${occurrence}`;
+    if (!usedMergedIds.has(cleanBase)) {
+      usedMergedIds.add(cleanBase);
+      return cleanBase;
+    }
+    let suffix = Math.max(2, occurrence);
+    let candidate = `${cleanBase}_dup${suffix}`;
+    while (usedMergedIds.has(candidate)) {
+      suffix++;
+      candidate = `${cleanBase}_dup${suffix}`;
+    }
+    usedMergedIds.add(candidate);
+    return candidate;
+  };
 
   for (const rawInc of incomingParts) {
     // Check if this raw incoming code has a saved manual adjustment override (#3)
@@ -146,16 +166,21 @@ export function computeImportDiff(params: {
         };
       }
     }
-    seenIncomingKodes.set(inc.kode, (seenIncomingKodes.get(inc.kode) || 0) + 1);
+    const occurrence = (seenIncomingKodes.get(inc.kode) || 0) + 1;
+    seenIncomingKodes.set(inc.kode, occurrence);
     incPartByKode.set(inc.kode, inc);
 
-    const existing = curPartByKode.get(inc.kode);
+    const existing = occurrence === 1 ? curPartByKode.get(inc.kode) : undefined;
     if (!existing) {
-      partsAdded.push({ kode: inc.kode, namaBarang: inc.namaBarang, status: 'added', after: inc });
-      mergedParts.push(inc);
+      const uniquePart: SparePart = {
+        ...inc,
+        id: ensureUniqueId(inc.id, inc.kode, occurrence),
+      };
+      partsAdded.push({ kode: uniquePart.kode, namaBarang: uniquePart.namaBarang, status: 'added', after: uniquePart });
+      mergedParts.push(uniquePart);
     } else {
       // In Update mode, preserve local hashtags/notes if incoming doesn't carry any
-      const candidate: SparePart =
+      const baseCandidate: SparePart =
         mode === 'update' && preserveLocalAnnotationsOnUpdate
           ? {
               ...inc,
@@ -165,6 +190,10 @@ export function computeImportDiff(params: {
               namaBarang: inc.namaBarang || existing.namaBarang,
             }
           : inc;
+      const candidate: SparePart = {
+        ...baseCandidate,
+        id: ensureUniqueId(baseCandidate.id, baseCandidate.kode, occurrence),
+      };
       const changes = comparePartFields(existing, candidate);
       if (changes.length > 0) {
         partsModified.push({
@@ -184,12 +213,19 @@ export function computeImportDiff(params: {
 
   for (const cur of currentParts) {
     if (!incPartByKode.has(cur.kode)) {
-      partsRemoved.push({
-        kode: cur.kode,
-        namaBarang: cur.namaBarang,
-        status: 'removed',
-        before: cur,
-      });
+      if (mode === 'update' && !removeMissingPartsOnUpdate) {
+        mergedParts.push({
+          ...cur,
+          id: ensureUniqueId(cur.id, cur.kode, 1),
+        });
+      } else {
+        partsRemoved.push({
+          kode: cur.kode,
+          namaBarang: cur.namaBarang,
+          status: 'removed',
+          before: cur,
+        });
+      }
     }
   }
 
@@ -210,11 +246,21 @@ export function computeImportDiff(params: {
       machinesAdded.push({ code: inc.code, name: inc.name, status: 'added', after: inc });
       mergedMachines.push(inc);
     } else {
+      const isAutoGenName = (name: string): boolean =>
+        /^(?:Mesin\s+\S+|Unit\s+Subkode\s+\S+|Kelompok\s+Subkode\s+\S+|Umum\s*\/\s*Tanpa\s+Kode\s+Mesin)$/i.test(
+          name.trim(),
+        );
+      const resolvedName =
+        mode === 'update'
+          ? inc.name && (!ex.name || isAutoGenName(ex.name) || !isAutoGenName(inc.name))
+            ? inc.name
+            : ex.name || inc.name
+          : inc.name;
       const candidate: Machine =
         mode === 'update'
           ? {
               ...inc,
-              name: inc.name || ex.name,
+              name: resolvedName,
               location: inc.location || ex.location,
               hashtags: inc.hashtags.length > 0 ? inc.hashtags : ex.hashtags,
               notes: inc.notes || ex.notes,
@@ -273,7 +319,7 @@ export function computeImportDiff(params: {
     dimensionRefsAddedCount,
     overrideMatches,
     duplicateKodes,
-    mergedParts: mode === 'replace' ? mergedParts : mergedParts,
+    mergedParts,
     mergedMachines: mode === 'replace' ? incomingMachines : mergedMachines,
     mergedDimensionRefs: Array.from(refMap.values()),
   };

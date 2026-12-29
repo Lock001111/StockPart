@@ -176,7 +176,7 @@ function parseNumericRefValue(
     const u = (paramUnit || '').trim();
     if (u) {
       const escU = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const m = blob.match(new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*${escU}(?![a-z0-9])`, 'i'));
+      const m = blob.match(getCachedArchiveRegex(`(\\d+(?:[.,]\\d+)?)\\s*${escU}(?![a-z0-9])`));
       if (m) {
         const n = Number.parseFloat(m[1].replace(',', '.'));
         if (Number.isFinite(n) && n > 0) return n;
@@ -185,6 +185,20 @@ function parseNumericRefValue(
   }
 
   return null;
+}
+
+const ARCHIVE_RX_CACHE = new Map<string, RegExp>();
+
+function getCachedArchiveRegex(pattern: string): RegExp {
+  let rx = ARCHIVE_RX_CACHE.get(pattern);
+  if (!rx) {
+    if (ARCHIVE_RX_CACHE.size >= 256) {
+      ARCHIVE_RX_CACHE.clear();
+    }
+    rx = new RegExp(pattern, 'i');
+    ARCHIVE_RX_CACHE.set(pattern, rx);
+  }
+  return rx;
 }
 
 function isNearNumeric(a: number, b: number): boolean {
@@ -287,7 +301,7 @@ function matchesTextOrSelectRef(
   if (parts.length > 1) {
     return parts.every((pt) => {
       const esc = pt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp(`(^|[^a-z0-9])${esc}(?=$|[^a-z0-9])`, 'i').test(blob);
+      return getCachedArchiveRegex(`(^|[^a-z0-9])${esc}(?=$|[^a-z0-9])`).test(blob);
     });
   }
 
@@ -300,7 +314,9 @@ function matchesTextOrSelectRef(
 
   // Single-char option like "S", "H", "E", "A", "B", "C", "Z"
   const esc = baseOption.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(^|[^a-z0-9])${esc}(?=$|[^a-z0-9])|(^|[^a-z])${esc}[-\\s]?\\d`, 'i').test(blob);
+  return getCachedArchiveRegex(
+    `(^|[^a-z0-9])${esc}(?=$|[^a-z0-9])|(^|[^a-z])${esc}[-\\s]?\\d`,
+  ).test(blob);
 }
 
 /**

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -525,6 +525,7 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({
   scaleLabel = 'Auto',
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const [webglError, setWebglError] = useState<string | null>(null);
   const stateRef = useRef<{
     scene?: THREE.Scene;
     camera?: THREE.PerspectiveCamera;
@@ -537,6 +538,7 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({
   useEffect(() => {
     const mount = mountRef.current;
     if (!mount) return;
+    setWebglError(null);
 
     const width = Math.max(200, mount.clientWidth);
     const height = Math.max(220, mount.clientHeight);
@@ -549,10 +551,18 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
     camera.position.set(3.2, 2.5, 4.1);
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      setWebglError(
+        'Pratinjau 3D tidak tersedia pada browser atau perangkat ini (WebGL nonaktif). Gunakan tampilan skema 2D.',
+      );
+      return;
+    }
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
@@ -562,8 +572,17 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({
     renderer.setSize(width, height);
     mount.appendChild(renderer.domElement);
 
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      setWebglError(
+        'Koneksi grafis 3D terputus sementara. Tutup lalu buka kembali mode 3D, atau gunakan skema 2D.',
+      );
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+
     const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envTarget.texture;
     pmrem.dispose();
 
     // Balanced warm key + cool hemi fill + subtle rim light
@@ -698,10 +717,14 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({
           }
         });
       }
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost, false);
+      envTarget.dispose();
+      scene.environment = null;
       renderer.dispose();
       if (renderer.domElement.parentNode === mount) {
         mount.removeChild(renderer.domElement);
       }
+      stateRef.current = {};
     };
   }, [isDark]);
 
@@ -735,12 +758,22 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({
   return (
     <div className="relative h-64 w-full overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 sm:h-72">
       <div ref={mountRef} className="h-full w-full" />
-      <div className="pointer-events-none absolute left-2 top-2 rounded bg-slate-900/75 px-2 py-0.5 font-mono text-[10px] font-medium text-white">
-        Skala: {scaleLabel} · OD {odMm} mm
-      </div>
-      <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-slate-900/75 px-2 py-0.5 text-[10px] font-medium text-white">
-        Seret untuk putar · Scroll/pinch untuk zoom (3D Offline)
-      </div>
+      {webglError ? (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-100/95 p-4 text-center dark:bg-slate-900/95">
+          <p className="max-w-xs text-xs font-medium text-slate-700 dark:text-slate-200">
+            {webglError}
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="pointer-events-none absolute left-2 top-2 rounded bg-slate-900/75 px-2 py-0.5 font-mono text-[10px] font-medium text-white">
+            Skala: {scaleLabel} · OD {odMm} mm
+          </div>
+          <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-slate-900/75 px-2 py-0.5 text-[10px] font-medium text-white">
+            Seret untuk putar · Scroll/pinch untuk zoom (3D Offline)
+          </div>
+        </>
+      )}
     </div>
   );
 };

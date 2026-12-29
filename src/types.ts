@@ -204,6 +204,8 @@ export interface SearchOptions {
   includeNotes: boolean;
   activePartTypeId: string; // Used to interpret Defined Search dimension order
   inStockOnly?: boolean;
+  /** Include parts with non-standard/invalid code format (e.g. when jumping from Peta/Mesin or toggled in Stok) */
+  includeInvalidCodes?: boolean;
   /** Optional exact part ID filter populated when jumping from Dimensi -> Arsip Cerdas */
   archiveFilter?: {
     label: string;
@@ -250,6 +252,11 @@ export interface PartOverride {
   originalKode: string;
   /** Previous location before adjustment (for clear change log display & undo) */
   prevLokasi?: string;
+  /** Previous field values before adjustment so Undo restores full part state */
+  prevMachineCode?: string;
+  prevNamaBarang?: string;
+  prevSatuan?: string;
+  prevColorKey?: string;
   /** Adjusted fields saved by the user */
   adjustedKode: string;
   adjustedMachineCode: string;

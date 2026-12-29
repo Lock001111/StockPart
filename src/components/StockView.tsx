@@ -641,7 +641,28 @@ export const StockView: React.FC<StockViewProps> = ({
             <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
               {totalFiltered.toLocaleString('id-ID')}
             </span>
-            <span>dari {totalPartsCount.toLocaleString('id-ID')} kode valid</span>
+            <span>
+              dari{' '}
+              {(searchOptions.includeInvalidCodes
+                ? totalPartsCount + invalidParts.length
+                : totalPartsCount
+              ).toLocaleString('id-ID')}{' '}
+              {searchOptions.includeInvalidCodes ? 'total part' : 'kode valid'}
+            </span>
+            {searchOptions.includeInvalidCodes && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => onChangeSearchOptions({ includeInvalidCodes: false })}
+                  className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-800 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60 cursor-pointer"
+                  title="Klik untuk menyembunyikan kembali part berkode belum standar"
+                >
+                  <span>Termasuk kode belum standar</span>
+                  <X className="h-3 w-3" />
+                </button>
+              </>
+            )}
             {collapsedGroups.size > 0 && groupingEnabled && (
               <>
                 <span aria-hidden="true">·</span>

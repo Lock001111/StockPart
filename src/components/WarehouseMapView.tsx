@@ -336,7 +336,6 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       return next;
     });
   };
-  const [refreshTick, setRefreshTick] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date>(() => new Date());
   const refreshInFlightRef = useRef(false);
@@ -350,7 +349,6 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
         if (onRefreshData) {
           await onRefreshData();
         }
-        setRefreshTick((t) => t + 1);
         setLastRefreshedAt(new Date());
       } finally {
         refreshInFlightRef.current = false;
@@ -606,7 +604,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       });
     }
     return out;
-  }, [allParts, customLocationRules, refreshTick]);
+  }, [allParts, customLocationRules]);
 
   // Group pre-parsed parts by rackArea so text-based fallback axes can be derived per area
   const areaAxesMap = useMemo(() => {

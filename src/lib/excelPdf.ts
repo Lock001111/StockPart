@@ -1034,7 +1034,7 @@ export async function parseImportFile(
           prefixLetter: isLetter ? code.match(/^[A-Z]+/)?.[0] : undefined,
           name: cName > 0 ? String(row.getCell(cName).text || '').trim() : `Mesin ${code}`,
           location: cLoc > 0 ? String(row.getCell(cLoc).text || '').trim() : '',
-          category: cCat > 0 ? String(row.getCell(cCat).text || '').trim() : 'Umum',
+          category: cCat > 0 ? String(row.getCell(cCat).text || '').trim() : 'SPAREPART',
           hashtags:
             cTag > 0
               ? String(row.getCell(cTag).text || '')
@@ -1557,7 +1557,7 @@ export async function parseImportFile(
           ? `Unit Subkode ${link.machineCode}`
           : `Mesin ${link.machineCode}`,
         location: '',
-        category: section === 'SUBKODE' ? 'Subkode' : 'Umum',
+        category: section === 'SUBKODE' ? 'SUBKODE' : 'SPAREPART',
         hashtags: [],
         notes: '',
         updatedAt: nowIso,

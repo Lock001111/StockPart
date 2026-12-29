@@ -42,6 +42,7 @@ import {
   type AutoDetectedStandard,
 } from '../lib/partIntelligence';
 import { extractDimensionTuples, filterAndSortParts } from '../lib/searchEngine';
+import { getSafeHttpUrl, isValidOptionalHttpUrl } from '../lib/urlSafety';
 import type {
   DimParamDef,
   DimParamInputType,
@@ -90,7 +91,7 @@ interface DimensionFinderViewProps {
   isOnline: boolean;
   persistedState?: DimensionViewState;
   onStateChange?: (next: DimensionViewState) => void;
-  onSaveRef: (ref: SavedDimensionRef) => void;
+  onSaveRef: (ref: SavedDimensionRef) => void | Promise<void>;
   onDeleteRef: (id: string) => void;
   onUpdateDimensionTypes: (next: PartDimensionType[]) => void;
   onSearchInStock: (
@@ -1017,8 +1018,14 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     };
   }, [archiveSearchResult.stockQueryCodes, searchPartLabel]);
 
-  const saveCurrentOffline = (source: 'manual' | 'online-auto') => {
+  const saveCurrentOffline = async (source: 'manual' | 'online-auto') => {
     if (!activeType) return;
+    const rawUrl = refUrl.trim();
+    if (!isValidOptionalHttpUrl(rawUrl)) {
+      flash('Tautan sumber harus diawali http:// atau https://');
+      return;
+    }
+    const safeUrl = getSafeHttpUrl(rawUrl);
     const numericVals: Record<string, number> = isElectricalOrGeneric ? {} : { ...computed.values };
     const specVals: Record<string, string> = {};
     for (const p of activeType.params) {
@@ -1044,8 +1051,10 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     const defaultTitle = isElectricalOrGeneric
       ? `${activeType.name} ${queryTuple}`.trim()
       : `${activeType.name} ${queryTuple.replace(/x/g, '×')} mm`;
+    const slug = (queryTuple || 'spec').toLowerCase().replace(/[^a-z0-9x.]+/g, '_');
+    const uniqueSuffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const ref: SavedDimensionRef = {
-      id: `ref_${activeType.id}_${(queryTuple || Date.now().toString()).toLowerCase().replace(/[^a-z0-9x.]+/g, '_')}`,
+      id: `ref_${activeType.id}_${slug}_${uniqueSuffix}`,
       partTypeId: activeType.id,
       partTypeName: activeType.name,
       queryKey: queryTuple,
@@ -1055,17 +1064,25 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       ...(parsedSearchCodes.length > 0 ? { searchCodes: parsedSearchCodes } : {}),
       source,
       referenceTitle: refTitle.trim() || defaultTitle,
-      referenceUrl: refUrl.trim() || undefined,
+      referenceUrl: safeUrl,
       notes: refNotes.trim(),
       savedAt: new Date().toISOString(),
     };
-    onSaveRef(ref);
-    if (parsedSearchCodes.length > 0) setRefSearchCodes('');
-    flash(
-      source === 'online-auto'
-        ? 'Referensi online berhasil disimpan offline!'
-        : 'Spesifikasi dimensi berhasil disimpan offline.',
-    );
+    try {
+      await onSaveRef(ref);
+      if (parsedSearchCodes.length > 0) setRefSearchCodes('');
+      flash(
+        source === 'online-auto'
+          ? 'Referensi online berhasil disimpan offline!'
+          : 'Spesifikasi dimensi berhasil disimpan offline.',
+      );
+    } catch (err) {
+      flash(
+        err instanceof Error
+          ? `Gagal menyimpan arsip: ${err.message}`
+          : 'Gagal menyimpan referensi ke penyimpanan lokal.',
+      );
+    }
   };
 
   const stripHtmlToText = (html: string): string => {
@@ -2937,17 +2954,21 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                     </div>
                     <div className="flex items-center justify-between text-[10px] text-slate-400">
                       <span>{r.source === 'online-auto' ? 'Dari referensi online' : 'Arsip offline'} · Klik untuk Fast Search</span>
-                      {r.referenceUrl && (
-                        <a
-                          href={r.referenceUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={(e) => e.stopPropagation()}
-                          className="inline-flex items-center gap-0.5 text-blue-600 hover:underline dark:text-blue-400"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
+                      {(() => {
+                        const safeHref = getSafeHttpUrl(r.referenceUrl);
+                        if (!safeHref) return null;
+                        return (
+                          <a
+                            href={safeHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-0.5 text-blue-600 hover:underline dark:text-blue-400"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        );
+                      })()}
                     </div>
                   </div>
                   );

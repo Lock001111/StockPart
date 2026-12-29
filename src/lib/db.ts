@@ -64,7 +64,22 @@ function openDb(): Promise<IDBDatabase> {
         s.createIndex('timestamp', 'timestamp', { unique: false });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onblocked = () => {
+      dbPromise = null;
+      reject(
+        new Error(
+          'Penyimpanan lokal sedang digunakan tab lain. Tutup tab GudangPart lain lalu muat ulang halaman.',
+        ),
+      );
+    };
     req.onerror = () => {
       dbPromise = null;
       reject(req.error || new Error('Gagal membuka IndexedDB'));
@@ -147,16 +162,78 @@ export async function loadAllBackups(): Promise<BackupSnapshot[]> {
   return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+function pruneByTimestampIndex(
+  store: IDBObjectStore,
+  maxKeep: number,
+): Promise<void> {
+  const limit = Math.max(1, maxKeep);
+  return new Promise((resolve, reject) => {
+    const countReq = store.count();
+    countReq.onerror = () => reject(countReq.error);
+    countReq.onsuccess = () => {
+      let toDelete = countReq.result - limit;
+      if (toDelete <= 0) {
+        resolve();
+        return;
+      }
+      const idx = store.index('timestamp');
+      const curReq = idx.openKeyCursor(null, 'next');
+      curReq.onerror = () => reject(curReq.error);
+      curReq.onsuccess = () => {
+        const cursor = curReq.result;
+        if (!cursor || toDelete <= 0) {
+          resolve();
+          return;
+        }
+        store.delete(cursor.primaryKey);
+        toDelete--;
+        cursor.continue();
+      };
+    };
+  });
+}
+
+function pruneBackupsByCreatedAt(
+  store: IDBObjectStore,
+  maxKeep: number,
+): Promise<void> {
+  const limit = Math.max(1, maxKeep);
+  return new Promise((resolve, reject) => {
+    const countReq = store.count();
+    countReq.onerror = () => reject(countReq.error);
+    countReq.onsuccess = () => {
+      if (countReq.result <= limit) {
+        resolve();
+        return;
+      }
+      // Stream one snapshot at a time to extract only lightweight metadata before deleting oldest
+      const headers: { id: string; createdAt: string }[] = [];
+      const curReq = store.openCursor();
+      curReq.onerror = () => reject(curReq.error);
+      curReq.onsuccess = () => {
+        const cursor = curReq.result;
+        if (cursor) {
+          const val = cursor.value as BackupSnapshot;
+          headers.push({ id: val.id, createdAt: val.createdAt || '' });
+          cursor.continue();
+          return;
+        }
+        headers.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        for (let i = limit; i < headers.length; i++) {
+          store.delete(headers[i].id);
+        }
+        resolve();
+      };
+    };
+  });
+}
+
 export async function saveBackupSnapshot(snapshot: BackupSnapshot, maxKeep = 5): Promise<void> {
   const db = await openDb();
   const tx = db.transaction(STORE_BACKUPS, 'readwrite');
   const store = tx.objectStore(STORE_BACKUPS);
   store.put(snapshot);
-  const all = (await reqToPromise(store.getAll())) as BackupSnapshot[];
-  all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  for (let i = Math.max(1, maxKeep); i < all.length; i++) {
-    store.delete(all[i].id);
-  }
+  await pruneBackupsByCreatedAt(store, maxKeep);
   await txDone(tx);
 }
 
@@ -293,13 +370,7 @@ export async function appendActivityLog(
   const tx = db.transaction(STORE_LOGS, 'readwrite');
   const store = tx.objectStore(STORE_LOGS);
   store.put(entry);
-  const all = (await reqToPromise(store.getAll())) as ActivityLogEntry[];
-  if (all.length > maxKeep) {
-    all.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-    for (let i = maxKeep; i < all.length; i++) {
-      store.delete(all[i].id);
-    }
-  }
+  await pruneByTimestampIndex(store, maxKeep);
   await txDone(tx);
 }
 
@@ -325,13 +396,7 @@ export async function appendImportLog(
   const tx = db.transaction(STORE_IMPORT_LOGS, 'readwrite');
   const store = tx.objectStore(STORE_IMPORT_LOGS);
   store.put(entry);
-  const all = (await reqToPromise(store.getAll())) as ImportLogEntry[];
-  if (all.length > maxKeep) {
-    all.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-    for (let i = maxKeep; i < all.length; i++) {
-      store.delete(all[i].id);
-    }
-  }
+  await pruneByTimestampIndex(store, maxKeep);
   await txDone(tx);
 }
 
@@ -364,13 +429,7 @@ export async function saveLocationSpaceUndoBatch(
   const tx = db.transaction(STORE_LOC_UNDO, 'readwrite');
   const store = tx.objectStore(STORE_LOC_UNDO);
   store.put(batch);
-  const all = (await reqToPromise(store.getAll())) as LocationSpaceUndoBatch[];
-  if (all.length > maxKeep) {
-    all.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-    for (let i = maxKeep; i < all.length; i++) {
-      store.delete(all[i].id);
-    }
-  }
+  await pruneByTimestampIndex(store, maxKeep);
   await txDone(tx);
 }
 

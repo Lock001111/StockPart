@@ -146,7 +146,7 @@ const KNOWN_BRANDS = [
   'AUTONICS', 'SICK', 'IFM', 'P&F', 'PEPPERL', 'BALLUFF', 'BANNER', 'HANYOUNG', 'MEANWELL',
   'EATON', 'DANFOSS', 'WEIDMULLER', 'PHOENIX', 'WAGO', 'YASKAWA', 'PANASONIC', 'TOSHIBA',
   'HITACHI', 'MAKITA', 'BOSCH', 'DEWALT', 'STANLEY', 'KRISBOW', 'TEKIRO', 'Mitutoyo',
-  'GRUNDFOS', 'EBARA', 'WIL0', 'WILO', 'KSB', 'EAGLEBURGMANN', 'JOHN CRANE', 'KITZ', 'SPIRAX',
+  'GRUNDFOS', 'EBARA', 'WILO', 'KSB', 'EAGLEBURGMANN', 'JOHN CRANE', 'KITZ', 'SPIRAX',
   'BANDO', 'MITSUBOSHI', 'GATES', 'OPTIBELT', 'CONTITECH', 'MEGAFLEX', 'TSUBAKI', 'DID',
   'WATERS', 'AGILENT', 'SHIMADZU', 'METTLER', 'SARTORIUS', '3M', 'LOCTITE', 'WD-40', 'SHELL', 'MOBIL',
   'TOYOTA', 'KOMATSU', 'TCM', 'NICHIYU',
@@ -158,6 +158,17 @@ const KNOWN_MATERIALS = [
   'KUNINGAN', 'BRASS', 'TEMBAGA', 'COPPER', 'ALUMINIUM', 'ALUMINUM', 'BESI', 'BAJA', 'STEEL',
   'GALVANIS', 'CHROME', 'NYLON', 'POM', 'DELRIN', 'PEEK', 'PVC', 'UPVC', 'HDPE', 'PP', 'KARET', 'RUBBER', 'CERAMIC', 'SIC', 'CARBON',
 ];
+
+const KNOWN_BRAND_MATCHERS = KNOWN_BRANDS.map((b) => {
+  const label = b.toUpperCase();
+  const esc = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return { label, rx: new RegExp(`(^|[^A-Z0-9])${esc}($|[^A-Z0-9])`) };
+});
+
+const KNOWN_MATERIAL_MATCHERS = KNOWN_MATERIALS.map((m) => {
+  const esc = m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return { label: m, rx: new RegExp(`(^|[^A-Z0-9])${esc}($|[^A-Z0-9])`) };
+});
 
 export interface ExtractedPartMeta {
   brands: string[];
@@ -171,18 +182,17 @@ export function extractPartMetadata(namaBarang: string): ExtractedPartMeta {
   const materials: string[] = [];
   const partNumbers: string[] = [];
 
-  for (const b of KNOWN_BRANDS) {
-    const bu = b.toUpperCase();
-    const esc = bu.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`(^|[^A-Z0-9])${esc}($|[^A-Z0-9])`).test(upper)) {
-      if (!brands.includes(bu)) brands.push(bu);
+  for (let i = 0; i < KNOWN_BRAND_MATCHERS.length; i++) {
+    const matcher = KNOWN_BRAND_MATCHERS[i];
+    if (matcher.rx.test(upper) && !brands.includes(matcher.label)) {
+      brands.push(matcher.label);
     }
   }
 
-  for (const m of KNOWN_MATERIALS) {
-    const esc = m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`(^|[^A-Z0-9])${esc}($|[^A-Z0-9])`).test(upper)) {
-      if (!materials.includes(m)) materials.push(m);
+  for (let i = 0; i < KNOWN_MATERIAL_MATCHERS.length; i++) {
+    const matcher = KNOWN_MATERIAL_MATCHERS[i];
+    if (matcher.rx.test(upper) && !materials.includes(matcher.label)) {
+      materials.push(matcher.label);
     }
   }
 

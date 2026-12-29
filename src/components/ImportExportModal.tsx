@@ -101,6 +101,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   // Import state
   const [importMode, setImportMode] = useState<'update' | 'replace'>('update');
   const [preserveNotes, setPreserveNotes] = useState(true);
+  const [removeMissingOnUpdate, setRemoveMissingOnUpdate] = useState(false);
   const [diffSummary, setDiffSummary] = useState<ImportDiffSummary | null>(null);
   const [parsedCache, setParsedCache] = useState<{
     sourceLabel: string;
@@ -197,6 +198,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     nextChoices: Record<string, boolean>,
     nextMode: 'update' | 'replace' = importMode,
     nextPreserve = preserveNotes,
+    nextRemoveMissing = removeMissingOnUpdate,
   ) => {
     const summary = computeImportDiff({
       mode: nextMode,
@@ -209,6 +211,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
       partOverrides,
       overrideChoices: nextChoices,
       preserveLocalAnnotationsOnUpdate: nextPreserve,
+      removeMissingPartsOnUpdate: nextRemoveMissing,
     });
     setDiffSummary(summary);
   };
@@ -580,7 +583,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                           Update (Default — Disarankan)
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Memperbarui stok, part baru, part dihapus, dan perubahan lokasi sambil mempertahankan catatan & hashtag lokal jika file baru kosong.
+                          Memperbarui stok, part baru, dan perubahan lokasi sambil mempertahankan part lama yang tidak tercantum serta catatan/hashtag lokal.
                         </div>
                       </div>
                     </label>
@@ -602,14 +605,36 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       </div>
                     </label>
                     {importMode === 'update' && (
-                      <label className="flex items-center gap-2 pt-1 text-[11px] text-slate-600 dark:text-slate-300">
-                        <input
-                          type="checkbox"
-                          checked={preserveNotes}
-                          onChange={(e) => setPreserveNotes(e.target.checked)}
-                        />
-                        <span>Pertahankan catatan & hashtag lokal saat kolom impor kosong</span>
-                      </label>
+                      <div className="space-y-1.5 pt-1">
+                        <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={preserveNotes}
+                            onChange={(e) => {
+                              const nextVal = e.target.checked;
+                              setPreserveNotes(nextVal);
+                              if (parsedCache) {
+                                recomputeDiff(parsedCache, overrideChoices, importMode, nextVal, removeMissingOnUpdate);
+                              }
+                            }}
+                          />
+                          <span>Pertahankan catatan & hashtag lokal saat kolom impor kosong</span>
+                        </label>
+                        <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={removeMissingOnUpdate}
+                            onChange={(e) => {
+                              const nextVal = e.target.checked;
+                              setRemoveMissingOnUpdate(nextVal);
+                              if (parsedCache) {
+                                recomputeDiff(parsedCache, overrideChoices, importMode, preserveNotes, nextVal);
+                              }
+                            }}
+                          />
+                          <span>Hapus part lama yang tidak ada di file baru</span>
+                        </label>
+                      </div>
                     )}
                   </div>
                 </div>

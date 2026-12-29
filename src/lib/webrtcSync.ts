@@ -2,6 +2,7 @@ import { deflate, inflate } from 'pako';
 import type { SyncBundle } from '../types';
 
 const CHUNK_SIZE = 16000;
+const MAX_CHUNKS = 8192;
 
 function uint8ToBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -36,8 +37,8 @@ export function decodeSignalToken(token: string): RTCSessionDescriptionInit {
   const bytes = base64UrlToUint8(cleaned.slice(4));
   const inflated = inflate(bytes);
   const parsed = JSON.parse(new TextDecoder().decode(inflated)) as RTCSessionDescriptionInit;
-  if (!parsed.type || !parsed.sdp) {
-    throw new Error('Data SDP di dalam kode pairing tidak lengkap.');
+  if ((parsed.type !== 'offer' && parsed.type !== 'answer') || typeof parsed.sdp !== 'string' || !parsed.sdp.trim()) {
+    throw new Error('Data SDP di dalam kode pairing tidak lengkap atau tidak valid.');
   }
   return parsed;
 }
@@ -84,7 +85,16 @@ export function createLocalWebRTCSession(callbacks: SessionCallbacks): LocalWebR
   const pc = new RTCPeerConnection({ iceServers: [] });
   let dc: RTCDataChannel | null = null;
   let rxChunks: string[] = [];
+  let rxSeen: boolean[] = [];
   let rxTotal = 0;
+  let rxReceived = 0;
+
+  const resetRx = () => {
+    rxChunks = [];
+    rxSeen = [];
+    rxTotal = 0;
+    rxReceived = 0;
+  };
 
   const attachChannel = (channel: RTCDataChannel) => {
     dc = channel;
@@ -94,41 +104,85 @@ export function createLocalWebRTCSession(callbacks: SessionCallbacks): LocalWebR
       callbacks.onChannelOpen();
     };
     channel.onclose = () => {
+      resetRx();
       callbacks.onStatus('Koneksi ditutup');
     };
     channel.onerror = () => {
+      resetRx();
       callbacks.onError('Terjadi kendala pada saluran data P2P lokal.');
     };
     channel.onmessage = (evt) => {
       try {
         const text = typeof evt.data === 'string' ? evt.data : new TextDecoder().decode(evt.data);
         if (text.startsWith('META:')) {
-          const meta = JSON.parse(text.slice(5)) as { totalChunks: number };
-          rxChunks = new Array(meta.totalChunks);
-          rxTotal = meta.totalChunks;
+          const meta = JSON.parse(text.slice(5)) as { totalChunks?: unknown };
+          const total = typeof meta?.totalChunks === 'number' ? meta.totalChunks : NaN;
+          if (!Number.isInteger(total) || total < 1 || total > MAX_CHUNKS) {
+            resetRx();
+            throw new Error('Metadata jumlah paket sinkronisasi tidak valid.');
+          }
+          rxChunks = new Array(total);
+          rxSeen = new Array(total).fill(false);
+          rxTotal = total;
+          rxReceived = 0;
           callbacks.onReceiveProgress(1);
           return;
         }
         if (text.startsWith('CHK:')) {
-          const sep = text.indexOf('|');
-          const idx = Number.parseInt(text.slice(4, sep), 10);
-          rxChunks[idx] = text.slice(sep + 1);
-          const got = rxChunks.filter(Boolean).length;
-          if (rxTotal > 0) {
-            callbacks.onReceiveProgress(Math.min(99, Math.round((got / rxTotal) * 100)));
+          if (rxTotal <= 0) {
+            throw new Error('Menerima potongan data sebelum metadata sinkronisasi.');
           }
-          if (got === rxTotal && rxTotal > 0) {
+          const sep = text.indexOf('|');
+          if (sep <= 4) {
+            throw new Error('Format potongan data sinkronisasi tidak valid.');
+          }
+          const idxStr = text.slice(4, sep);
+          if (!/^\d+$/.test(idxStr)) {
+            throw new Error('Indeks potongan data sinkronisasi tidak valid.');
+          }
+          const idx = Number.parseInt(idxStr, 10);
+          if (idx < 0 || idx >= rxTotal) {
+            throw new Error('Indeks potongan data berada di luar rentang.');
+          }
+          if (!rxSeen[idx]) {
+            rxChunks[idx] = text.slice(sep + 1);
+            rxSeen[idx] = true;
+            rxReceived++;
+          }
+          callbacks.onReceiveProgress(Math.min(99, Math.round((rxReceived / rxTotal) * 100)));
+          if (rxReceived === rxTotal) {
             const combinedB64 = rxChunks.join('');
+            resetRx();
             const deflated = base64UrlToUint8(combinedB64);
             const jsonStr = new TextDecoder().decode(inflate(deflated));
-            const bundle = JSON.parse(jsonStr) as SyncBundle;
-            rxChunks = [];
-            rxTotal = 0;
+            const bundle = JSON.parse(jsonStr) as Partial<SyncBundle>;
+            if (
+              !bundle ||
+              typeof bundle !== 'object' ||
+              !Array.isArray(bundle.parts) ||
+              !Array.isArray(bundle.machines)
+            ) {
+              throw new Error('Struktur paket sinkronisasi yang diterima tidak valid.');
+            }
+            const normalized: SyncBundle = {
+              version: typeof bundle.version === 'number' ? bundle.version : 2,
+              exportedAt:
+                typeof bundle.exportedAt === 'string' ? bundle.exportedAt : new Date().toISOString(),
+              sourceLabel:
+                typeof bundle.sourceLabel === 'string' ? bundle.sourceLabel : 'Sinkronisasi P2P',
+              parts: bundle.parts,
+              machines: bundle.machines,
+              dimensionRefs: Array.isArray(bundle.dimensionRefs) ? bundle.dimensionRefs : [],
+              partOverrides: Array.isArray(bundle.partOverrides) ? bundle.partOverrides : [],
+              settings: bundle.settings,
+              meta: bundle.meta,
+            };
             callbacks.onReceiveProgress(100);
-            callbacks.onReceiveBundle(bundle);
+            callbacks.onReceiveBundle(normalized);
           }
         }
       } catch (e) {
+        resetRx();
         callbacks.onError(e instanceof Error ? e.message : 'Gagal membaca paket sinkronisasi.');
       }
     };
@@ -188,6 +242,9 @@ export function createLocalWebRTCSession(callbacks: SessionCallbacks): LocalWebR
       const compressed = deflate(rawBytes, { level: 6 });
       const b64 = uint8ToBase64Url(compressed);
       const totalChunks = Math.ceil(b64.length / CHUNK_SIZE);
+      if (totalChunks > MAX_CHUNKS) {
+        throw new Error('Ukuran data terlalu besar untuk dikirim melalui saluran P2P.');
+      }
       dc.send(`META:${JSON.stringify({ totalChunks, bytes: b64.length })}`);
       for (let i = 0; i < totalChunks; i++) {
         // Basic backpressure handling for large 20k-row payloads
@@ -208,6 +265,7 @@ export function createLocalWebRTCSession(callbacks: SessionCallbacks): LocalWebR
       }
     },
     close() {
+      resetRx();
       try {
         dc?.close();
         pc.close();

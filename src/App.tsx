@@ -153,6 +153,141 @@ function readLegacyLocationSpaceUndo(): LocationSpaceUndoBatch[] {
   }
 }
 
+function normalizeAndMigrateSettings(
+  parsed: Partial<AppSettings>,
+  savedVer: number,
+): AppSettings {
+  // Migrate v1 dimension types to include autoCalcMode & autoParamKey (Lip Seal/Oil Seal/Bearing -> 'none')
+  let migratedDimTypes =
+    Array.isArray(parsed.dimensionTypes) && parsed.dimensionTypes.length > 0
+      ? parsed.dimensionTypes.map((dt) => {
+          const isOring = dt.id === 'oring' || dt.template === 'torus';
+          const category =
+            dt.category ||
+            (dt.template === 'electrical' || dt.template === 'generic'
+              ? 'electrical'
+              : 'mechanical');
+          if (dt.autoCalcMode !== undefined) return { ...dt, category };
+          return {
+            ...dt,
+            category,
+            autoCalcMode: (isOring ? 'torus' : 'none') as 'none' | 'torus',
+            autoParamKey: isOring ? 'OD' : null,
+          };
+        })
+      : DEFAULT_SETTINGS.dimensionTypes;
+
+  // One-time v3 seed of starter electrical component types without overwriting user customizations
+  if (savedVer < 3) {
+    const existingIds = new Set(migratedDimTypes.map((d) => d.id));
+    const starterElec = DEFAULT_DIMENSION_TYPES.filter(
+      (d) => d.category === 'electrical' && !existingIds.has(d.id),
+    );
+    if (starterElec.length > 0) {
+      migratedDimTypes = [...migratedDimTypes, ...starterElec];
+    }
+  }
+
+  // One-time v5 enrichment of bearing keywords (needle bearing, thrust bearing, etc.)
+  if (savedVer < 5) {
+    const extraBearingKws = ['needle bearing', 'thrust bearing', 'roller bearing', 'tapered bearing'];
+    migratedDimTypes = migratedDimTypes.map((dt) => {
+      if (dt.id !== 'bearing') return dt;
+      const existing = new Set(dt.keywords.map((k) => k.trim().toLowerCase()));
+      const additions = extraBearingKws.filter((k) => !existing.has(k));
+      return additions.length > 0 ? { ...dt, keywords: [...dt.keywords, ...additions] } : dt;
+    });
+  }
+
+  // One-time v6 enrichment: merge newly added default dimension types without overwriting user customizations
+  if (savedVer < 6) {
+    const existingIds = new Set(migratedDimTypes.map((d) => d.id));
+    const additions = DEFAULT_DIMENSION_TYPES.filter((d) => !existingIds.has(d.id));
+    if (additions.length > 0) {
+      migratedDimTypes = [...migratedDimTypes, ...additions];
+    }
+  }
+
+  let resolvedSynonyms = Array.isArray(parsed.searchSynonyms)
+    ? parsed.searchSynonyms
+    : DEFAULT_SEARCH_SYNONYMS;
+
+  // One-time v6 tightening: split legacy mixed default synonym groups into strict single-part-type groups
+  if (savedVer < 6 && Array.isArray(parsed.searchSynonyms)) {
+    const strictById = new Map(DEFAULT_SEARCH_SYNONYMS.map((s) => [s.id, s]));
+    const broadChecks: Record<string, string[]> = {
+      syn_lipseal: ['oil seal', 'oilseal', 'rotary seal', 'shaft seal', 'mechanical seal'],
+      syn_oilseal: ['lip seal', 'lipseal', 'rotary seal', 'mechanical seal'],
+      syn_bearing: ['ball bearing', 'needle bearing', 'thrust bearing', 'roller bearing', 'tapered bearing'],
+      syn_vbelt: ['timing belt', 'tooth belt', 'toothed belt', 'fan belt', 'fanbelt', 'poly belt'],
+    };
+    resolvedSynonyms = resolvedSynonyms.map((syn) => {
+      const markers = broadChecks[syn.id];
+      const strictDefault = strictById.get(syn.id);
+      if (!markers || !strictDefault) return syn;
+      const hasMixed = syn.terms.some((t) => markers.includes(t.trim().toLowerCase()));
+      return hasMixed ? { ...strictDefault, enabled: syn.enabled } : syn;
+    });
+    const existingSynIds = new Set(resolvedSynonyms.map((s) => s.id));
+    const missingSyns = DEFAULT_SEARCH_SYNONYMS.filter((s) => !existingSynIds.has(s.id));
+    if (missingSyns.length > 0) {
+      resolvedSynonyms = [...resolvedSynonyms, ...missingSyns];
+    }
+  }
+
+  // One-time v7 migration: updated snap_ring, fastener, pin_key, hose_tubing, and syn_selang
+  if (savedVer < 7) {
+    const v7DimIds = new Set(['snap_ring', 'fastener', 'pin_key', 'hose_tubing']);
+    const v7Defaults = new Map(DEFAULT_DIMENSION_TYPES.filter((d) => v7DimIds.has(d.id)).map((d) => [d.id, d]));
+    migratedDimTypes = migratedDimTypes.map((dt) => (v7Defaults.has(dt.id) ? v7Defaults.get(dt.id)! : dt));
+    resolvedSynonyms = resolvedSynonyms.map((syn) => {
+      if (syn.id !== 'syn_selang') return syn;
+      const existing = new Set(syn.terms.map((t) => t.trim().toLowerCase()));
+      ['tubing', 'tube', 'hose'].forEach((t) => existing.add(t));
+      return { ...syn, label: syn.label === 'Selang' ? 'Selang / Tubing' : syn.label, terms: Array.from(existing) };
+    });
+  }
+
+  const baseWarehouseLayout =
+    parsed.warehouseLayout?.zones?.length &&
+    !(
+      parsed.warehouseLayout.zones.some(
+        (z) => z.id === 'rack-A' || z.id === 'rack-B' || z.id === 'rack-C' || z.id === 'rack-E',
+      ) &&
+      !parsed.warehouseLayout.zones.some((z) => (z.rackArea || '').includes('.'))
+    )
+      ? parsed.warehouseLayout
+      : DEFAULT_SETTINGS.warehouseLayout;
+
+  // Strip legacy A.1 descriptive note while keeping user positions & custom notes intact
+  const cleanedWarehouseLayout = {
+    ...baseWarehouseLayout,
+    zones: baseWarehouseLayout.zones.map((z) =>
+      (z.note || '').trim() === LEGACY_A1_NOTE ? { ...z, note: '' } : z,
+    ),
+  };
+
+  return {
+    ...DEFAULT_SETTINGS,
+    ...parsed,
+    // Migrate color rules to v4 while preserving user edits
+    colorRules:
+      Array.isArray(parsed.colorRules) && parsed.colorRules.length > 0
+        ? migrateColorRules(parsed.colorRules)
+        : DEFAULT_SETTINGS.colorRules,
+    warehouseLayout: cleanedWarehouseLayout,
+    dimensionTypes: syncDimensionKeywordsWithSynonyms(migratedDimTypes, resolvedSynonyms),
+    searchSynonyms: resolvedSynonyms,
+    customLocationRules: Array.isArray(parsed.customLocationRules)
+      ? parsed.customLocationRules
+      : [],
+    autoBackup: {
+      ...DEFAULT_AUTO_BACKUP,
+      ...(parsed.autoBackup || {}),
+    },
+  };
+}
+
 function loadSavedSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -160,136 +295,7 @@ function loadSavedSettings(): AppSettings {
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
     const needsV2Migration = savedVer < SETTINGS_VERSION;
-
-    // Migrate v1 dimension types to include autoCalcMode & autoParamKey (Lip Seal/Oil Seal/Bearing -> 'none')
-    let migratedDimTypes =
-      Array.isArray(parsed.dimensionTypes) && parsed.dimensionTypes.length > 0
-        ? parsed.dimensionTypes.map((dt) => {
-            const isOring = dt.id === 'oring' || dt.template === 'torus';
-            const category =
-              dt.category ||
-              (dt.template === 'electrical' || dt.template === 'generic'
-                ? 'electrical'
-                : 'mechanical');
-            if (dt.autoCalcMode !== undefined) return { ...dt, category };
-            return {
-              ...dt,
-              category,
-              autoCalcMode: (isOring ? 'torus' : 'none') as 'none' | 'torus',
-              autoParamKey: isOring ? 'OD' : null,
-            };
-          })
-        : DEFAULT_SETTINGS.dimensionTypes;
-
-    // One-time v3 seed of starter electrical component types without overwriting user customizations
-    if (savedVer < 3) {
-      const existingIds = new Set(migratedDimTypes.map((d) => d.id));
-      const starterElec = DEFAULT_DIMENSION_TYPES.filter(
-        (d) => d.category === 'electrical' && !existingIds.has(d.id),
-      );
-      if (starterElec.length > 0) {
-        migratedDimTypes = [...migratedDimTypes, ...starterElec];
-      }
-    }
-
-    // One-time v5 enrichment of bearing keywords (needle bearing, thrust bearing, etc.)
-    if (savedVer < 5) {
-      const extraBearingKws = ['needle bearing', 'thrust bearing', 'roller bearing', 'tapered bearing'];
-      migratedDimTypes = migratedDimTypes.map((dt) => {
-        if (dt.id !== 'bearing') return dt;
-        const existing = new Set(dt.keywords.map((k) => k.trim().toLowerCase()));
-        const additions = extraBearingKws.filter((k) => !existing.has(k));
-        return additions.length > 0 ? { ...dt, keywords: [...dt.keywords, ...additions] } : dt;
-      });
-    }
-
-    // One-time v6 enrichment: merge newly added default dimension types without overwriting user customizations
-    if (savedVer < 6) {
-      const existingIds = new Set(migratedDimTypes.map((d) => d.id));
-      const additions = DEFAULT_DIMENSION_TYPES.filter((d) => !existingIds.has(d.id));
-      if (additions.length > 0) {
-        migratedDimTypes = [...migratedDimTypes, ...additions];
-      }
-    }
-
-    let resolvedSynonyms = Array.isArray(parsed.searchSynonyms)
-      ? parsed.searchSynonyms
-      : DEFAULT_SEARCH_SYNONYMS;
-
-    // One-time v6 tightening: split legacy mixed default synonym groups into strict single-part-type groups
-    if (savedVer < 6 && Array.isArray(parsed.searchSynonyms)) {
-      const strictById = new Map(DEFAULT_SEARCH_SYNONYMS.map((s) => [s.id, s]));
-      const broadChecks: Record<string, string[]> = {
-        syn_lipseal: ['oil seal', 'oilseal', 'rotary seal', 'shaft seal', 'mechanical seal'],
-        syn_oilseal: ['lip seal', 'lipseal', 'rotary seal', 'mechanical seal'],
-        syn_bearing: ['ball bearing', 'needle bearing', 'thrust bearing', 'roller bearing', 'tapered bearing'],
-        syn_vbelt: ['timing belt', 'tooth belt', 'toothed belt', 'fan belt', 'fanbelt', 'poly belt'],
-      };
-      resolvedSynonyms = resolvedSynonyms.map((syn) => {
-        const markers = broadChecks[syn.id];
-        const strictDefault = strictById.get(syn.id);
-        if (!markers || !strictDefault) return syn;
-        const hasMixed = syn.terms.some((t) => markers.includes(t.trim().toLowerCase()));
-        return hasMixed ? { ...strictDefault, enabled: syn.enabled } : syn;
-      });
-      const existingSynIds = new Set(resolvedSynonyms.map((s) => s.id));
-      const missingSyns = DEFAULT_SEARCH_SYNONYMS.filter((s) => !existingSynIds.has(s.id));
-      if (missingSyns.length > 0) {
-        resolvedSynonyms = [...resolvedSynonyms, ...missingSyns];
-      }
-    }
-
-    // One-time v7 migration: updated snap_ring, fastener (head type + interlock, no head dia), pin_key (pin template), hose_tubing (OD only required), and syn_selang (tubing/tube/hose)
-    if (savedVer < 7) {
-      const v7DimIds = new Set(['snap_ring', 'fastener', 'pin_key', 'hose_tubing']);
-      const v7Defaults = new Map(DEFAULT_DIMENSION_TYPES.filter((d) => v7DimIds.has(d.id)).map((d) => [d.id, d]));
-      migratedDimTypes = migratedDimTypes.map((dt) => (v7Defaults.has(dt.id) ? v7Defaults.get(dt.id)! : dt));
-      resolvedSynonyms = resolvedSynonyms.map((syn) => {
-        if (syn.id !== 'syn_selang') return syn;
-        const existing = new Set(syn.terms.map((t) => t.trim().toLowerCase()));
-        ['tubing', 'tube', 'hose'].forEach((t) => existing.add(t));
-        return { ...syn, label: syn.label === 'Selang' ? 'Selang / Tubing' : syn.label, terms: Array.from(existing) };
-      });
-    }
-
-    const baseWarehouseLayout =
-      parsed.warehouseLayout?.zones?.length &&
-      !(
-        parsed.warehouseLayout.zones.some(
-          (z) => z.id === 'rack-A' || z.id === 'rack-B' || z.id === 'rack-C' || z.id === 'rack-E',
-        ) &&
-        !parsed.warehouseLayout.zones.some((z) => (z.rackArea || '').includes('.'))
-      )
-        ? parsed.warehouseLayout
-        : DEFAULT_SETTINGS.warehouseLayout;
-
-    // Strip legacy A.1 descriptive note while keeping user positions & custom notes intact
-    const cleanedWarehouseLayout = {
-      ...baseWarehouseLayout,
-      zones: baseWarehouseLayout.zones.map((z) =>
-        (z.note || '').trim() === LEGACY_A1_NOTE ? { ...z, note: '' } : z,
-      ),
-    };
-
-    const nextSettings: AppSettings = {
-      ...DEFAULT_SETTINGS,
-      ...parsed,
-      // Migrate color rules to v4 (splits Biru -> Biru Muda/Biru Tua, adds Putih) while preserving user edits
-      colorRules:
-        Array.isArray(parsed.colorRules) && parsed.colorRules.length > 0
-          ? migrateColorRules(parsed.colorRules)
-          : DEFAULT_SETTINGS.colorRules,
-      warehouseLayout: cleanedWarehouseLayout,
-      dimensionTypes: syncDimensionKeywordsWithSynonyms(migratedDimTypes, resolvedSynonyms),
-      searchSynonyms: resolvedSynonyms,
-      customLocationRules: Array.isArray(parsed.customLocationRules)
-        ? parsed.customLocationRules
-        : [],
-      autoBackup: {
-        ...DEFAULT_AUTO_BACKUP,
-        ...(parsed.autoBackup || {}),
-      },
-    };
+    const nextSettings = normalizeAndMigrateSettings(parsed, savedVer);
     if (needsV2Migration) {
       localStorage.setItem(SETTINGS_VERSION_KEY, String(SETTINGS_VERSION));
     }
@@ -404,23 +410,37 @@ export default function App() {
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [toast, setToast] = useState('');
 
-  // LIFO overlay stack for desktop ESC + mobile Back button (#13)
+  // LIFO overlay stack with single balanced sentinel history entry for ESC + mobile Back (#13)
   const overlayStackRef = useRef<{ id: string; close: () => void }[]>([]);
+  const sentinelPushedRef = useRef(false);
   const ignoringPopRef = useRef(false);
 
   const registerOverlay = useCallback((id: string, closer: (() => void) | null) => {
     const stack = overlayStackRef.current;
+    const prevLen = stack.length;
     const idx = stack.findIndex((item) => item.id === id);
     if (closer) {
       if (idx >= 0) stack.splice(idx, 1);
       stack.push({ id, close: closer });
-      try {
-        window.history.pushState({ gpOverlay: id }, '');
-      } catch {
-        // ignore history error in sandbox
+      if (prevLen === 0 && !sentinelPushedRef.current) {
+        try {
+          window.history.pushState({ gpOverlaySentinel: true }, '');
+          sentinelPushedRef.current = true;
+        } catch {
+          // ignore history error in sandbox
+        }
       }
     } else if (idx >= 0) {
       stack.splice(idx, 1);
+      if (stack.length === 0 && sentinelPushedRef.current) {
+        sentinelPushedRef.current = false;
+        ignoringPopRef.current = true;
+        try {
+          window.history.back();
+        } catch {
+          ignoringPopRef.current = false;
+        }
+      }
     }
   }, []);
 
@@ -480,7 +500,19 @@ export default function App() {
       const stack = overlayStackRef.current;
       if (stack.length > 0) {
         const top = stack.pop();
+        if (stack.length > 0) {
+          try {
+            window.history.pushState({ gpOverlaySentinel: true }, '');
+            sentinelPushedRef.current = true;
+          } catch {
+            sentinelPushedRef.current = false;
+          }
+        } else {
+          sentinelPushedRef.current = false;
+        }
         top?.close();
+      } else {
+        sentinelPushedRef.current = false;
       }
     };
 
@@ -493,11 +525,14 @@ export default function App() {
   }, []);
 
   const pwa = usePWAInstall();
+  const toastTimerRef = useRef<number>(0);
 
   const notify = useCallback((msg: string) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setToast(msg);
-    window.setTimeout(() => {
-      setToast((cur) => (cur === msg ? '' : cur));
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast('');
+      toastTimerRef.current = 0;
     }, 2800);
   }, []);
 
@@ -950,7 +985,7 @@ export default function App() {
   const filteredParts = useMemo(
     () =>
       filterAndSortParts(
-        validParts,
+        deferredSearchOptions.includeInvalidCodes ? parts : validParts,
         machineMap,
         deferredSearchOptions,
         sortField,
@@ -960,6 +995,7 @@ export default function App() {
         settings.customLocationRules,
       ),
     [
+      parts,
       validParts,
       machineMap,
       deferredSearchOptions,
@@ -1030,9 +1066,9 @@ export default function App() {
         meta,
       });
       const snap = createBackupSnapshot(bundle, reason, label);
-      await saveBackupSnapshot(snap);
-      const allSnaps = await loadAllBackups();
       const maxKeep = Math.max(1, settings.autoBackup.maxSnapshots || 5);
+      await saveBackupSnapshot(snap, maxKeep);
+      const allSnaps = await loadAllBackups();
       if (allSnaps.length > maxKeep) {
         for (const extra of allSnaps.slice(maxKeep)) {
           await deleteBackupSnapshot(extra.id);
@@ -1268,6 +1304,28 @@ export default function App() {
             prevOv?.prevLokasi !== undefined
               ? prevOv.prevLokasi
               : existingPartBefore?.lokasi ?? part.lokasi,
+          prevMachineCode:
+            prevOv?.prevMachineCode !== undefined
+              ? prevOv.prevMachineCode
+              : existingPartBefore?.machineCode,
+          prevNamaBarang:
+            prevOv?.prevNamaBarang !== undefined
+              ? prevOv.prevNamaBarang
+              : isLocOnly
+                ? undefined
+                : existingPartBefore?.namaBarang,
+          prevSatuan:
+            prevOv?.prevSatuan !== undefined
+              ? prevOv.prevSatuan
+              : isLocOnly
+                ? undefined
+                : existingPartBefore?.satuan,
+          prevColorKey:
+            prevOv?.prevColorKey !== undefined
+              ? prevOv.prevColorKey
+              : isLocOnly
+                ? undefined
+                : existingPartBefore?.colorKey,
           adjustedKode: part.kode,
           adjustedMachineCode: part.machineCode,
           adjustedNamaBarang: isLocOnly ? prevOv?.adjustedNamaBarang || '' : part.namaBarang,
@@ -1601,9 +1659,16 @@ export default function App() {
           ...targetPart,
           kode: restoredKode,
           machineCode:
-            link.machineCode !== 'UMUM' ? link.machineCode : targetPart.machineCode,
+            ov.prevMachineCode !== undefined
+              ? ov.prevMachineCode
+              : link.machineCode !== 'UMUM'
+                ? link.machineCode
+                : targetPart.machineCode,
           isLetterPrefixed: link.isLetterPrefixed,
+          namaBarang: ov.prevNamaBarang !== undefined ? ov.prevNamaBarang : targetPart.namaBarang,
+          satuan: ov.prevSatuan !== undefined ? ov.prevSatuan : targetPart.satuan,
           lokasi: ov.prevLokasi !== undefined ? ov.prevLokasi : targetPart.lokasi,
+          colorKey: ov.prevColorKey !== undefined ? ov.prevColorKey : targetPart.colorKey,
           updatedAt: nowIso,
         };
         await upsertPart(restoredPart);
@@ -1629,7 +1694,11 @@ export default function App() {
         ...part,
         notes: [
           ...part.notes,
-          { id: `n_${Date.now()}`, text: noteText, createdAt: new Date().toISOString() },
+          {
+            id: `n_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            text: noteText,
+            createdAt: new Date().toISOString(),
+          },
         ],
         updatedAt: new Date().toISOString(),
       };
@@ -1685,7 +1754,7 @@ export default function App() {
   };
 
   // Confirmed deletion
-  const executeDelete = async () => {
+  const executeDelete = async (reassignOrphanToUmum = false) => {
     if (!confirmDelete) return;
     try {
       if (confirmDelete.kind === 'part') {
@@ -1715,10 +1784,52 @@ export default function App() {
           `${victim.kode} — ${victim.namaBarang || '-'}`,
         );
       } else {
-        await deleteMachineByCode(confirmDelete.code);
-        setMachines((prev) => prev.filter((m) => m.code !== confirmDelete.code));
-        notify(`Mesin ${confirmDelete.code} dihapus.`);
-        logActivity('crud', 'Hapus Mesin', `Kode mesin ${confirmDelete.code} dihapus`);
+        const victimCode = confirmDelete.code;
+        if (reassignOrphanToUmum && victimCode !== 'UMUM') {
+          const nowIso = new Date().toISOString();
+          const linked = parts.filter((p) => p.machineCode === victimCode);
+          if (linked.length > 0) {
+            const updatedLinked = linked.map((p) => ({
+              ...p,
+              machineCode: 'UMUM',
+              isLetterPrefixed: false,
+              updatedAt: nowIso,
+            }));
+            await bulkUpsertPartsAndOverrides(updatedLinked, []);
+            const updMap = new Map(updatedLinked.map((p) => [p.id, p]));
+            setParts((prev) => prev.map((p) => updMap.get(p.id) || p));
+            if (!machines.some((m) => m.code === 'UMUM')) {
+              const umumMachine: Machine = {
+                code: 'UMUM',
+                isLetterPrefixed: false,
+                name: 'Umum / Tanpa Kode Mesin',
+                location: '',
+                category: 'SPAREPART',
+                hashtags: [],
+                notes: '',
+                updatedAt: nowIso,
+              };
+              await upsertMachine(umumMachine);
+              setMachines((prev) =>
+                [...prev.filter((m) => m.code !== victimCode), umumMachine].sort((a, b) =>
+                  a.code.localeCompare(b.code, 'id', { numeric: true }),
+                ),
+              );
+            }
+          }
+        }
+        await deleteMachineByCode(victimCode);
+        setMachines((prev) => prev.filter((m) => m.code !== victimCode));
+        notify(
+          reassignOrphanToUmum
+            ? `Mesin ${victimCode} dihapus & part terkait dipindahkan ke UMUM.`
+            : `Mesin ${victimCode} dihapus.`,
+        );
+        logActivity(
+          'crud',
+          'Hapus Mesin',
+          `Kode mesin ${victimCode} dihapus${reassignOrphanToUmum ? ' (part terkait dipindah ke UMUM)' : ''}`,
+        );
       }
       setConfirmDelete(null);
     } catch (err) {
@@ -1728,81 +1839,122 @@ export default function App() {
 
   // Dimension Reference Archive (auto-saved offline)
   const handleSaveDimRef = async (ref: SavedDimensionRef) => {
-    await upsertDimensionRef(ref);
-    setDimensionRefs((prev) => {
-      const idx = prev.findIndex((r) => r.id === ref.id);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = ref;
-        return next;
-      }
-      return [ref, ...prev];
-    });
-    logActivity(
-      'crud',
-      'Simpan Referensi Dimensi',
-      ref.referenceTitle,
-      `${ref.partTypeName} · ${ref.queryKey} (${ref.source})`,
-    );
+    try {
+      await upsertDimensionRef(ref);
+      setDimensionRefs((prev) => {
+        const idx = prev.findIndex((r) => r.id === ref.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = ref;
+          return next;
+        }
+        return [ref, ...prev];
+      });
+      logActivity(
+        'crud',
+        'Simpan Referensi Dimensi',
+        ref.referenceTitle,
+        `${ref.partTypeName} · ${ref.queryKey} (${ref.source})`,
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? `Gagal menyimpan arsip dimensi: ${err.message}`
+          : 'Gagal menyimpan arsip dimensi ke penyimpanan lokal.';
+      notify(msg);
+      throw err;
+    }
   };
 
   const handleDeleteDimRef = async (id: string) => {
-    await deleteDimensionRef(id);
-    setDimensionRefs((prev) => prev.filter((r) => r.id !== id));
-    notify('Arsip dimensi dihapus.');
-    logActivity('crud', 'Hapus Referensi Dimensi', `Arsip ID: ${id}`);
+    try {
+      await deleteDimensionRef(id);
+      setDimensionRefs((prev) => prev.filter((r) => r.id !== id));
+      notify('Arsip dimensi dihapus.');
+      logActivity('crud', 'Hapus Referensi Dimensi', `Arsip ID: ${id}`);
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? `Gagal menghapus arsip dimensi: ${err.message}`
+          : 'Gagal menghapus arsip dimensi.',
+      );
+    }
   };
 
   const handleClearDimRefs = async () => {
-    await clearDimensionRefs();
-    setDimensionRefs([]);
-    notify('Semua arsip dimensi dihapus.');
-    logActivity('crud', 'Hapus Semua Arsip Dimensi', 'Seluruh referensi dimensi dibersihkan');
+    try {
+      await clearDimensionRefs();
+      setDimensionRefs([]);
+      notify('Semua arsip dimensi dihapus.');
+      logActivity('crud', 'Hapus Semua Arsip Dimensi', 'Seluruh referensi dimensi dibersihkan');
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? `Gagal membersihkan arsip dimensi: ${err.message}`
+          : 'Gagal membersihkan arsip dimensi.',
+      );
+    }
   };
 
   const handleLoadBearingCatalog = async () => {
-    const existingIds = new Set(dimensionRefs.map((r) => r.id));
-    const missing = STANDARD_BEARING_REFS.filter((r) => !existingIds.has(r.id));
-    if (missing.length === 0) {
-      notify('Seluruh katalog standar bearing sudah tersimpan di arsip.');
-      return;
-    }
-    await upsertDimensionRefs(missing);
-    setDimensionRefs((prev) => [...prev, ...missing]);
     try {
-      localStorage.setItem(BEARING_CATALOG_SEEDED_KEY, '1');
-    } catch {
-      // ignore
+      const existingIds = new Set(dimensionRefs.map((r) => r.id));
+      const missing = STANDARD_BEARING_REFS.filter((r) => !existingIds.has(r.id));
+      if (missing.length === 0) {
+        notify('Seluruh katalog standar bearing sudah tersimpan di arsip.');
+        return;
+      }
+      await upsertDimensionRefs(missing);
+      setDimensionRefs((prev) => [...prev, ...missing]);
+      try {
+        localStorage.setItem(BEARING_CATALOG_SEEDED_KEY, '1');
+      } catch {
+        // ignore
+      }
+      notify(`${missing.length} arsip dimensi bearing standar ditambahkan.`);
+      logActivity(
+        'crud',
+        'Muat Katalog Bearing',
+        `Menambahkan ${missing.length} referensi dimensi bearing standar (Ball, Needle, Thrust, Tapered, Roller)`,
+      );
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? `Gagal memuat katalog bearing: ${err.message}`
+          : 'Gagal memuat katalog bearing standar.',
+      );
     }
-    notify(`${missing.length} arsip dimensi bearing standar ditambahkan.`);
-    logActivity(
-      'crud',
-      'Muat Katalog Bearing',
-      `Menambahkan ${missing.length} referensi dimensi bearing standar (Ball, Needle, Thrust, Tapered, Roller)`,
-    );
   };
 
   const handleLoadAllStandardCatalogs = async () => {
-    const existingIds = new Set(dimensionRefs.map((r) => r.id));
-    const missing = ALL_STANDARD_REFS.filter((r) => !existingIds.has(r.id));
-    if (missing.length === 0) {
-      notify('Seluruh katalog standar dimensi sudah tersimpan di arsip.');
-      return;
-    }
-    await upsertDimensionRefs(missing);
-    setDimensionRefs((prev) => [...prev, ...missing]);
     try {
-      localStorage.setItem(BEARING_CATALOG_SEEDED_KEY, '1');
-      localStorage.setItem(REF_CATALOGS_SEEDED_KEY, '1');
-    } catch {
-      // ignore
+      const existingIds = new Set(dimensionRefs.map((r) => r.id));
+      const missing = ALL_STANDARD_REFS.filter((r) => !existingIds.has(r.id));
+      if (missing.length === 0) {
+        notify('Seluruh katalog standar dimensi sudah tersimpan di arsip.');
+        return;
+      }
+      await upsertDimensionRefs(missing);
+      setDimensionRefs((prev) => [...prev, ...missing]);
+      try {
+        localStorage.setItem(BEARING_CATALOG_SEEDED_KEY, '1');
+        localStorage.setItem(REF_CATALOGS_SEEDED_KEY, '1');
+      } catch {
+        // ignore
+      }
+      notify(`${missing.length} arsip referensi standar ditambahkan.`);
+      logActivity(
+        'crud',
+        'Muat Semua Katalog Standar',
+        `Menambahkan ${missing.length} referensi standar offline (Bearing, O-Ring, Belt, Seal, Snap Ring, Rantai, Baut, Flange, Pneumatik, Bushing, Kabel, Baterai)`,
+      );
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? `Gagal memuat katalog standar: ${err.message}`
+          : 'Gagal memuat katalog referensi standar.',
+      );
     }
-    notify(`${missing.length} arsip referensi standar ditambahkan.`);
-    logActivity(
-      'crud',
-      'Muat Semua Katalog Standar',
-      `Menambahkan ${missing.length} referensi standar offline (Bearing, O-Ring, Belt, Seal, Snap Ring, Rantai, Baut, Flange, Pneumatik, Bushing, Kabel, Baterai)`,
-    );
   };
 
   // Import & Sync commits (with auto-backup before import if enabled, #5)
@@ -1849,13 +2001,22 @@ export default function App() {
       partsModified: summary.partsModified.map(toLogItem),
       partsRemoved: summary.partsRemoved.map(toLogItem),
     };
-    await replaceFullDataset(
-      summary.mergedParts,
-      summary.mergedMachines,
-      summary.mergedDimensionRefs,
-      nextMeta,
-      partOverrides,
-    );
+    try {
+      await replaceFullDataset(
+        summary.mergedParts,
+        summary.mergedMachines,
+        summary.mergedDimensionRefs,
+        nextMeta,
+        partOverrides,
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? `Gagal menyimpan hasil impor: ${err.message}`
+          : 'Gagal menyimpan hasil impor ke penyimpanan lokal.';
+      notify(msg);
+      throw err;
+    }
     try {
       await appendImportLog(logEntry);
       setImportLogs(await loadAllImportLogs());
@@ -1886,27 +2047,29 @@ export default function App() {
       totalRowsAtLastUpdate: bundle.meta?.totalRowsAtLastUpdate ?? bundle.parts.length,
     };
     const nextOverrides = bundle.partOverrides || partOverrides;
-    await replaceFullDataset(
-      bundle.parts,
-      bundle.machines,
-      bundle.dimensionRefs || [],
-      nextMeta,
-      nextOverrides,
-    );
+    try {
+      await replaceFullDataset(
+        bundle.parts,
+        bundle.machines,
+        bundle.dimensionRefs || [],
+        nextMeta,
+        nextOverrides,
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? `Gagal memulihkan backup: ${err.message}`
+          : 'Gagal memulihkan backup ke penyimpanan lokal.';
+      notify(msg);
+      throw err;
+    }
     setParts(bundle.parts);
     setMachines(bundle.machines);
     setDimensionRefs(bundle.dimensionRefs || []);
     setPartOverrides(nextOverrides);
     setMeta(nextMeta);
     if (bundle.settings) {
-      setSettings((prev) => ({
-        ...prev,
-        ...bundle.settings,
-        autoBackup: {
-          ...DEFAULT_AUTO_BACKUP,
-          ...(bundle.settings?.autoBackup || prev.autoBackup),
-        },
-      }));
+      setSettings((prev) => normalizeAndMigrateSettings({ ...prev, ...bundle.settings }, 1));
     }
     notify('Data berhasil dipulihkan dari backup.');
     logActivity(
@@ -1949,7 +2112,7 @@ export default function App() {
       setPartOverrides(nextOverrides);
       setMeta(nextMeta);
       if (incomingSettings) {
-        handleUpdateSettings(incomingSettings);
+        setSettings((prev) => normalizeAndMigrateSettings({ ...prev, ...incomingSettings }, 1));
       }
       notify('Sinkronisasi lokal berhasil diterapkan.');
       logActivity(
@@ -2191,11 +2354,15 @@ export default function App() {
             onSaveMachine={handleSaveMachine}
             onDeleteMachine={(code) => setConfirmDelete({ kind: 'machine', code })}
             onViewMachineParts={(code) => {
+              const hasInvalidForMachine = invalidParts.some(
+                (ip) => ip.part.machineCode === code,
+              );
               pushNavSnapshot('stock');
               setSearchOptions((prev) => ({
                 ...prev,
                 query: '',
                 archiveFilter: null,
+                includeInvalidCodes: hasInvalidForMachine,
                 columnFilters: { ...EMPTY_COLUMN_FILTERS, machineCode: code },
               }));
               setPage(1);
@@ -2246,11 +2413,31 @@ export default function App() {
             onBack={currentBackEntry ? popNavSnapshot : undefined}
             backLabel={currentBackLabel}
             onSelectRackCell={(cellCode) => {
+              const hasInvalidMatch = invalidParts.length > 0 &&
+                filterAndSortParts(
+                  invalidParts.map((ip) => ip.part),
+                  machineMap,
+                  {
+                    query: '',
+                    engineMode: 'smart',
+                    matchMode: 'and',
+                    includeHashtags: false,
+                    includeNotes: false,
+                    activePartTypeId: searchOptions.activePartTypeId,
+                    columnFilters: { ...EMPTY_COLUMN_FILTERS, lokasi: cellCode },
+                  },
+                  'kode',
+                  'asc',
+                  settings.dimensionTypes,
+                  settings.searchSynonyms,
+                  settings.customLocationRules,
+                ).length > 0;
               pushNavSnapshot('stock');
               setSearchOptions((prev) => ({
                 ...prev,
                 query: '',
                 archiveFilter: null,
+                includeInvalidCodes: hasInvalidMatch,
                 columnFilters: { ...EMPTY_COLUMN_FILTERS, lokasi: cellCode },
               }));
               setPage(1);
@@ -2557,36 +2744,57 @@ export default function App() {
       />
 
       {/* In-app Delete Confirmation Modal */}
-      {confirmDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-              Konfirmasi Hapus
-            </h3>
-            <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
-              {confirmDelete.kind === 'part'
-                ? `Hapus sparepart ${confirmDelete.item.kode} (${confirmDelete.item.namaBarang || 'tanpa nama'})?`
-                : `Hapus kode mesin ${confirmDelete.code}?`}
-            </p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(null)}
-                className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                onClick={executeDelete}
-                className="rounded bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 cursor-pointer"
-              >
-                Hapus
-              </button>
+      {confirmDelete && (() => {
+        const linkedPartsCount =
+          confirmDelete.kind === 'machine'
+            ? parts.filter((p) => p.machineCode === confirmDelete.code).length
+            : 0;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+            <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+              <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                Konfirmasi Hapus
+              </h3>
+              <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
+                {confirmDelete.kind === 'part'
+                  ? `Hapus sparepart ${confirmDelete.item.kode} (${confirmDelete.item.namaBarang || 'tanpa nama'})?`
+                  : `Hapus kode mesin ${confirmDelete.code}?`}
+              </p>
+              {confirmDelete.kind === 'machine' && linkedPartsCount > 0 && (
+                <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-relaxed text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-200">
+                  Masih ada <strong>{linkedPartsCount.toLocaleString('id-ID')} sparepart</strong> yang merujuk ke mesin ini. Anda dapat memindahkannya ke <strong>UMUM</strong> agar tidak kehilangan relasi mesin.
+                </p>
+              )}
+              <div className="mt-4 flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(null)}
+                  className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
+                >
+                  Batal
+                </button>
+                {confirmDelete.kind === 'machine' && linkedPartsCount > 0 && confirmDelete.code !== 'UMUM' ? (
+                  <button
+                    type="button"
+                    onClick={() => executeDelete(true)}
+                    className="rounded bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700 cursor-pointer"
+                  >
+                    Hapus &amp; Pindah ke UMUM
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => executeDelete(false)}
+                    className="rounded bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 cursor-pointer"
+                  >
+                    Hapus
+                  </button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* iOS Safari Install Guide */}
       {showIOSGuide && (

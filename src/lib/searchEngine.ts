@@ -248,15 +248,20 @@ function parseColumnFilterExact(raw: string): { isExact: boolean; value: string 
   return { isExact: false, value: trimmed.toLowerCase() };
 }
 
-function matchesExactWordOrPhrase(haystack: string, exactTermLower: string): boolean {
-  const normHay = normalizeDashes(haystack).toLowerCase();
+const DIM_STRIP_RX = /(\d+(?:[.,]\d+)?)(?:\s*(?:x|×|\*|-)\s*(\d+(?:[.,]\d+)?)){1,3}/g;
+const PURE_NUMBER_RX = /^\d+(?:[.,]\d+)?$/;
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildExactWordOrPhraseRegex(exactTermLower: string): RegExp | null {
   const normTerm = normalizeDashes(exactTermLower).toLowerCase();
-  if (!normTerm) return true;
-  const esc = normTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!normTerm) return null;
+  const esc = escapeRegExp(normTerm);
   const startBoundary = /^[a-z0-9]/.test(normTerm) ? '(?:^|[^a-z0-9])' : '';
   const endBoundary = /[a-z0-9]$/.test(normTerm) ? '(?=$|[^a-z0-9])' : '';
-  const re = new RegExp(`${startBoundary}${esc}${endBoundary}`, 'i');
-  return re.test(normHay);
+  return new RegExp(`${startBoundary}${esc}${endBoundary}`, 'i');
 }
 
 function normalizeSuffixForCompare(s: string): string {
@@ -344,19 +349,40 @@ export function filterAndSortParts(
   const qNorm = normalizeDashes(trimmedQ).toLowerCase();
   const qCanonical = canonicalizeDimensions(trimmedQ);
   const qDimTuples = extractDimensionTuples(trimmedQ);
+  const hasLetters = hasGlobalQ ? /[a-zA-Z]/.test(trimmedQ) : false;
+  const includeCodeAndMachine = hasGlobalQ ? hasLetters || /\d/.test(trimmedQ) : false;
   // Remaining non-dimension text tokens for Defined Search
   const qTextWithoutDims =
     engineMode === 'defined'
       ? qNorm
-          .replace(/(\d+(?:[.,]\d+)?)(?:\s*(?:x|×|\*|-)\s*(\d+(?:[.,]\d+)?)){1,3}/g, ' ')
+          .replace(DIM_STRIP_RX, ' ')
           .split(/\s+/)
+          .map((w) => w.replace(/^#/, ''))
           .filter(Boolean)
       : [];
-  const aliasLookup = buildAliasGroupLookup(dimensionTypes, searchSynonyms);
+  const aliasLookup =
+    engineMode === 'smart' && hasGlobalQ
+      ? buildAliasGroupLookup(dimensionTypes, searchSynonyms)
+      : { byCompact: new Map(), phrases: [] };
   const smartTokenGroups =
     engineMode === 'smart' && hasGlobalQ
-      ? tokenizeSmartQueryWithAliases(qNorm, qCanonical, matchMode, aliasLookup)
+      ? tokenizeSmartQueryWithAliases(qNorm, qCanonical, matchMode, aliasLookup).map((g) => ({
+          matchers: g.variants.map((v) =>
+            PURE_NUMBER_RX.test(v)
+              ? { rx: new RegExp(`(^|[^0-9.,])${escapeRegExp(v)}(?![0-9.,])`, 'i'), text: v }
+              : { rx: null as RegExp | null, text: v },
+          ),
+        }))
       : [];
+
+  // Precompute column-filter normalized terms and regexes outside the part loop
+  const cfKodeNorm = cfKode.value ? normalizeDashes(cfKode.value).trim() : '';
+  const cfNamaCan = cfNama.value && !cfNama.isExact ? canonicalizeDimensions(cfNama.value) : '';
+  const cfNamaExactRx =
+    cfNama.value && cfNama.isExact ? buildExactWordOrPhraseRegex(cfNama.value) : null;
+  const cfLokasiNorm = cfLokasi.value ? normalizeDashes(cfLokasi.value) : '';
+  const qLocExactNorm =
+    cfLokasi.value && cfLokasi.isExact ? cfLokasiNorm.replace(/\s+/g, ' ').trim() : '';
 
   const archiveIdSet = options.archiveFilter ? new Set(options.archiveFilter.partIds) : null;
 
@@ -382,7 +408,6 @@ export function filterAndSortParts(
       if (cfKode.value) {
         const displayKode = extractDisplayPartCode(part.kode).toLowerCase();
         const fullKodeNorm = normalizeDashes(part.kode).trim().toLowerCase();
-        const cfKodeNorm = normalizeDashes(cfKode.value).trim();
         if (cfKode.isExact) {
           if (fullKodeNorm !== cfKodeNorm && displayKode !== cfKodeNorm) continue;
         } else if (!fullKodeNorm.includes(cfKodeNorm) && !displayKode.includes(cfKodeNorm)) {
@@ -399,10 +424,9 @@ export function filterAndSortParts(
       }
       if (cfNama.value) {
         if (cfNama.isExact) {
-          if (!matchesExactWordOrPhrase(part.namaBarang, cfNama.value)) continue;
+          if (cfNamaExactRx && !cfNamaExactRx.test(normalizeDashes(part.namaBarang).toLowerCase())) continue;
         } else {
           const namaBlob = canonicalizeDimensions(part.namaBarang);
-          const cfNamaCan = canonicalizeDimensions(cfNama.value);
           if (!part.namaBarang.toLowerCase().includes(cfNama.value) && !namaBlob.includes(cfNamaCan)) continue;
         }
       }
@@ -437,8 +461,7 @@ export function filterAndSortParts(
       if (cfLokasi.value) {
         if (cfLokasi.isExact) {
           const partLocNorm = normalizeDashes(part.lokasi).replace(/\s+/g, ' ').trim().toLowerCase();
-          const qLocNorm = normalizeDashes(cfLokasi.value).replace(/\s+/g, ' ').trim().toLowerCase();
-          if (partLocNorm !== qLocNorm) {
+          if (partLocNorm !== qLocExactNorm) {
             if (cfLokasiTemplateHit) {
               const partTplHit = matchCustomLocationRule(
                 part.lokasi,
@@ -479,7 +502,7 @@ export function filterAndSortParts(
             const suffixMatch = suffixTokensMatch(cfLokasiParsed.suffix, partParsed.suffix);
             if (!(areaMatch && boxMatch && tierMatch && suffixMatch)) {
               const locCompact = locNorm.replace(/[\s._-]+/g, '');
-              if (!locNorm.includes(normalizeDashes(cfLokasi.value)) && !locCompact.includes(cfLokasiCompact)) {
+              if (!locNorm.includes(cfLokasiNorm) && !locCompact.includes(cfLokasiCompact)) {
                 continue;
               }
             }
@@ -495,13 +518,13 @@ export function filterAndSortParts(
             const suffixMatch = suffixTokensMatch(cfLokasiParsed.suffix, partParsed.suffix);
             if ((pArea !== qArea && pGroup !== qArea) || !suffixMatch) {
               const locCompact = locNorm.replace(/[\s._-]+/g, '');
-              if (!locNorm.includes(normalizeDashes(cfLokasi.value)) && !locCompact.includes(cfLokasiCompact)) {
+              if (!locNorm.includes(cfLokasiNorm) && !locCompact.includes(cfLokasiCompact)) {
                 continue;
               }
             }
           } else {
             const locCompact = locNorm.replace(/[\s._-]+/g, '');
-            if (!locNorm.includes(normalizeDashes(cfLokasi.value)) && !locCompact.includes(cfLokasiCompact)) {
+            if (!locNorm.includes(cfLokasiNorm) && !locCompact.includes(cfLokasiCompact)) {
               continue;
             }
           }
@@ -524,10 +547,8 @@ export function filterAndSortParts(
       }
     }
 
-    // 2. Global search query (kode & machineCode only included when query has NO letters and contains digits)
+    // 2. Global search query (include kode & machineCode for alphanumeric codes as well as numeric queries)
     if (hasGlobalQ) {
-      const hasLetters = /[a-zA-Z]/.test(trimmedQ);
-      const includeCodeAndMachine = !hasLetters && /\d/.test(trimmedQ);
       const rawBlob = buildPartSearchBlob(
         part,
         machine,
@@ -556,10 +577,9 @@ export function filterAndSortParts(
         }
         // Any remaining words must also match strictly
         if (qTextWithoutDims.length > 0) {
-          const allWordsMatch = qTextWithoutDims.every((w) => {
-            const cleaned = w.replace(/^#/, '');
-            return rawBlob.includes(cleaned) || canBlob.includes(cleaned);
-          });
+          const allWordsMatch = qTextWithoutDims.every(
+            (cleaned) => rawBlob.includes(cleaned) || canBlob.includes(cleaned),
+          );
           if (!allWordsMatch) continue;
         }
         if (qDimTuples.length === 0 && qTextWithoutDims.length === 0) {
@@ -572,17 +592,22 @@ export function filterAndSortParts(
           if (!exactHit) continue;
         } else {
           let hitCount = 0;
-          const matchesVariant = (v: string): boolean => {
-            if (/^\d+(?:[.,]\d+)?$/.test(v)) {
-              const esc = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-              const rx = new RegExp(`(^|[^0-9.,])${esc}(?![0-9.,])`, 'i');
-              return rx.test(canBlob) || rx.test(rawBlob);
-            }
-            return canBlob.includes(v) || rawBlob.includes(v);
-          };
           for (let t = 0; t < smartTokenGroups.length; t++) {
-            const group = smartTokenGroups[t];
-            if (group.variants.some(matchesVariant)) {
+            const matchers = smartTokenGroups[t].matchers;
+            let matchedGroup = false;
+            for (let m = 0; m < matchers.length; m++) {
+              const { rx, text } = matchers[m];
+              if (rx) {
+                if (rx.test(canBlob) || rx.test(rawBlob)) {
+                  matchedGroup = true;
+                  break;
+                }
+              } else if (canBlob.includes(text) || rawBlob.includes(text)) {
+                matchedGroup = true;
+                break;
+              }
+            }
+            if (matchedGroup) {
               hitCount++;
             }
           }
@@ -604,9 +629,10 @@ export function filterAndSortParts(
   matched.sort((a, b) => {
     switch (sortField) {
       case 'saldo': {
-        const av = a.saldo ?? -1;
-        const bv = b.saldo ?? -1;
-        return (av - bv) * mult;
+        if (a.saldo === null && b.saldo === null) return 0;
+        if (a.saldo === null) return 1;
+        if (b.saldo === null) return -1;
+        return (a.saldo - b.saldo) * mult;
       }
       case 'machineLocation': {
         const al = machineMap.get(a.machineCode)?.location || '';

@@ -147,16 +147,26 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<number>(0);
+  const isOpenRef = useRef<boolean>(open);
+  const cameraReqIdRef = useRef<number>(0);
 
   const sessionRef = useRef<LocalWebRTCSession | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const stopCamera = () => {
+    cameraReqIdRef.current += 1;
     window.clearInterval(scanTimerRef.current);
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
     setScanningTarget(null);
   };
+
+  useEffect(() => {
+    isOpenRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -334,13 +344,20 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   const startCameraScan = async (target: 'qr1way' | 'webrtc') => {
     setError('');
     setAutoFlippedNote(false);
+    const reqId = ++cameraReqIdRef.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: target === 'qr1way' ? 'environment' : 'environment' },
+        video: { facingMode: 'environment' },
       });
+      // If modal closed or scan cancelled while awaiting permission, immediately stop camera tracks
+      if (!isOpenRef.current || reqId !== cameraReqIdRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
       setScanningTarget(target);
       setTimeout(() => {
+        if (!isOpenRef.current || reqId !== cameraReqIdRef.current || !streamRef.current) return;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           videoRef.current.play().catch(() => {});

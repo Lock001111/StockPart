@@ -72,6 +72,7 @@ import {
   findStoreNotesInNames,
 } from '../lib/partIntelligence';
 import { getArchiveCountByType } from '../lib/archiveSearch';
+import { getSafeHttpUrl } from '../lib/urlSafety';
 import type {
   ActivityLogCategory,
   ActivityLogEntry,
@@ -3158,7 +3159,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             ...(parsedCodes.length > 0 ? { searchCodes: parsedCodes } : {}),
                             source: 'manual',
                             referenceTitle: newRefDraft.referenceTitle.trim(),
-                            referenceUrl: newRefDraft.referenceUrl.trim() || undefined,
+                            referenceUrl: getSafeHttpUrl(newRefDraft.referenceUrl),
                             notes: newRefDraft.notes.trim(),
                             savedAt: now,
                           });
@@ -3371,7 +3372,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       await onSaveRef({
                                         ...ref,
                                         referenceTitle: editRefDraft.referenceTitle.trim(),
-                                        referenceUrl: editRefDraft.referenceUrl.trim() || undefined,
+                                        referenceUrl: getSafeHttpUrl(editRefDraft.referenceUrl),
                                         notes: editRefDraft.notes.trim(),
                                         values: parseValuesDraft(editRefDraft.valuesText),
                                         specValues: Object.keys(nextSpecs).length > 0 ? nextSpecs : undefined,
@@ -3438,17 +3439,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   </div>
                                 </div>
                                 <div className="flex shrink-0 items-center gap-1">
-                                  {ref.referenceUrl && (
-                                    <a
-                                      href={ref.referenceUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      title="Buka URL sumber"
-                                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                                    >
-                                      <ExternalLink className="h-3.5 w-3.5" />
-                                    </a>
-                                  )}
+                                  {(() => {
+                                    const safeHref = getSafeHttpUrl(ref.referenceUrl);
+                                    if (!safeHref) return null;
+                                    return (
+                                      <a
+                                        href={safeHref}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        title="Buka URL sumber"
+                                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                                      >
+                                        <ExternalLink className="h-3.5 w-3.5" />
+                                      </a>
+                                    );
+                                  })()}
                                   <button
                                     type="button"
                                     title="Edit referensi"
