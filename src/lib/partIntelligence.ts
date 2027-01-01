@@ -529,16 +529,35 @@ export function autoDetectStandardCode(
     }
   }
 
-  // 8) Exact catalog match on bearing UCP/UCF/UCFL/CF or snap ring
-  const brgMatch = upper.match(/^(UCP|UCF|UCFL|CF)(\d{1,3})/);
+  // 8) Exact catalog match on all bearing families (511/512 thrust, AXK, HK/NK, 302/320/322 tapered, NU, 222, 12/22, 72/73, UC/UCP/UCF/UCFL, CF/KR, 6xxx/608/625)
+  const brgMatch = upper.match(
+    /^(?:(?:BEARING|LAHER|BERING)\s+)?(UCFL|UCF|UCP|UC|AXK|HK|NK|NU|CF|KR|51[1234]\d{2}|52[23]\d{2}|302\d{2}|32[02]\d{2}|22[23]\d{2}|7[23]\d{2}|1[23]\d{2}|2[23]\d{2}|6[02389]\d{2}|6(?:08|25|26|27|29))(\d{1,4}(?:\/\d{2})?)?/,
+  );
   if (brgMatch && hasType('bearing')) {
-    const key = `${brgMatch[1]}${brgMatch[2]}`;
-    const found = allRefs.find((r) => r.partTypeId === 'bearing' && (r.referenceTitle || '').toUpperCase().startsWith(key));
+    const key = `${brgMatch[1]}${brgMatch[2] || ''}`.replace(/\s+/g, '');
+    // Match exact code token first (searchCodes or title prefix before " —")
+    const found =
+      allRefs.find(
+        (r) =>
+          r.partTypeId === 'bearing' &&
+          (r.searchCodes || []).some((c) => c.toUpperCase().replace(/\s+/g, '') === key),
+      ) ||
+      allRefs.find(
+        (r) =>
+          r.partTypeId === 'bearing' &&
+          (r.referenceTitle || '').toUpperCase().split(/[—/]/)[0].trim().replace(/\s+/g, '') === key,
+      ) ||
+      allRefs.find(
+        (r) =>
+          r.partTypeId === 'bearing' &&
+          key.length >= 4 &&
+          (r.referenceTitle || '').toUpperCase().startsWith(key),
+      );
     if (found) {
       return {
         partTypeId: 'bearing',
         label: found.referenceTitle || key,
-        detail: found.notes || `ID=${found.values.ID} × OD=${found.values.OD} × B=${found.values.W} mm`,
+        detail: found.notes || `d=${found.values.ID} × D=${found.values.OD} × B/T=${found.values.W} mm`,
         numericValues: {
           ID: String(found.values.ID ?? ''),
           OD: String(found.values.OD ?? ''),

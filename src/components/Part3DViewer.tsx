@@ -3,9 +3,11 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { DimTemplate } from '../types';
+import type { BearingVariant } from '../constants/bearingVariants';
 
 interface Part3DViewerProps {
   template: DimTemplate;
+  bearingVariant?: BearingVariant;
   idMm: number;
   odMm: number;
   widthMm: number;
@@ -35,6 +37,7 @@ function buildPartGroup(
   odMm: number,
   widthMm: number,
   scaleValue?: number | null,
+  bearingVariant: BearingVariant = 'deep_groove',
 ): THREE.Group {
   const group = new THREE.Group();
   const safeOd = Math.max(odMm, idMm + 2, 6);
@@ -159,62 +162,324 @@ function buildPartGroup(
   } else if (template === 'bearing') {
     const radialW = Math.max(0.15, rOut - rIn);
     const pitchR = (rIn + rOut) / 2;
-    const raceThick = radialW * 0.26;
-    const ballR = Math.min(radialW * 0.26, h * 0.34);
+    const housingMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.72,
+      metalness: 0.55,
+    });
+    const addRing = (innerR: number, outerR: number, height: number, yBase: number, mat: THREE.Material) => {
+      const pts = [
+        new THREE.Vector2(outerR, 0),
+        new THREE.Vector2(outerR, height),
+        new THREE.Vector2(innerR, height),
+        new THREE.Vector2(innerR, 0),
+        new THREE.Vector2(outerR, 0),
+      ];
+      const m = new THREE.Mesh(new THREE.LatheGeometry(pts, 56), mat);
+      m.position.y = yBase;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      group.add(m);
+      return m;
+    };
 
-    // Outer race
-    const outerPts = [
-      new THREE.Vector2(rOut, 0),
-      new THREE.Vector2(rOut, h),
-      new THREE.Vector2(rOut - raceThick, h),
-      new THREE.Vector2(rOut - raceThick, h * 0.65),
-      new THREE.Vector2(rOut - raceThick * 0.65, h * 0.5),
-      new THREE.Vector2(rOut - raceThick, h * 0.35),
-      new THREE.Vector2(rOut - raceThick, 0),
-      new THREE.Vector2(rOut, 0),
-    ];
-    const outerRace = new THREE.Mesh(new THREE.LatheGeometry(outerPts, 64), steelMat);
-    outerRace.castShadow = true;
-    outerRace.receiveShadow = true;
-    group.add(outerRace);
+    if (bearingVariant === 'thrust_ball') {
+      // Horizontal stacked shaft washer + balls + housing washer
+      const plateH = h * 0.3;
+      const ballR = Math.min(radialW * 0.34, h * 0.25);
+      addRing(rIn + radialW * 0.06, rOut, plateH, 0, steelMat); // housing washer
+      addRing(rIn, rOut - radialW * 0.06, plateH, h - plateH, accentMat); // shaft washer
+      const ballCount = Math.max(7, Math.min(18, Math.floor((2 * Math.PI * pitchR) / (ballR * 2.45))));
+      const balls = new THREE.InstancedMesh(new THREE.SphereGeometry(ballR, 18, 14), chromeMat, ballCount);
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < ballCount; i++) {
+        const a = (i / ballCount) * Math.PI * 2;
+        dummy.position.set(Math.cos(a) * pitchR, h / 2, Math.sin(a) * pitchR);
+        dummy.updateMatrix();
+        balls.setMatrixAt(i, dummy.matrix);
+      }
+      balls.instanceMatrix.needsUpdate = true;
+      group.add(balls);
+      const cage = new THREE.Mesh(new THREE.TorusGeometry(pitchR, Math.max(0.015, ballR * 0.18), 8, 56).rotateX(Math.PI / 2), brassMat);
+      cage.position.y = h / 2;
+      group.add(cage);
+    } else if (bearingVariant === 'thrust_needle') {
+      // Flat radial needle cage (AXK) without washers
+      const cageH = Math.max(0.08, Math.min(0.24, h * 1.4));
+      addRing(rOut - radialW * 0.12, rOut, cageH, 0, brassMat);
+      addRing(rIn, rIn + radialW * 0.12, cageH, 0, brassMat);
+      const nCount = 20;
+      const needleLen = radialW * 0.7;
+      const needleR = Math.max(0.025, cageH * 0.36);
+      const geo = new THREE.CylinderGeometry(needleR, needleR, needleLen, 10);
+      geo.rotateZ(Math.PI / 2);
+      const needles = new THREE.InstancedMesh(geo, chromeMat, nCount);
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < nCount; i++) {
+        const a = (i / nCount) * Math.PI * 2;
+        dummy.position.set(Math.cos(a) * pitchR, cageH / 2, Math.sin(a) * pitchR);
+        dummy.rotation.set(0, -a, 0);
+        dummy.updateMatrix();
+        needles.setMatrixAt(i, dummy.matrix);
+      }
+      needles.instanceMatrix.needsUpdate = true;
+      group.add(needles);
+    } else if (bearingVariant === 'needle_radial') {
+      // Thin drawn cup outer shell (no inner ring!) + long slim vertical needles
+      const shellT = Math.max(0.05, radialW * 0.24);
+      addRing(rOut - shellT, rOut, h, 0, steelMat);
+      const needleR = Math.max(0.025, (radialW - shellT) * 0.42);
+      const needleRingR = rOut - shellT - needleR * 1.05;
+      const nCount = Math.max(14, Math.min(30, Math.floor((2 * Math.PI * needleRingR) / (needleR * 2.35))));
+      const needles = new THREE.InstancedMesh(new THREE.CylinderGeometry(needleR, needleR, h * 0.84, 10), chromeMat, nCount);
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < nCount; i++) {
+        const a = (i / nCount) * Math.PI * 2;
+        dummy.position.set(Math.cos(a) * needleRingR, h / 2, Math.sin(a) * needleRingR);
+        dummy.updateMatrix();
+        needles.setMatrixAt(i, dummy.matrix);
+      }
+      needles.instanceMatrix.needsUpdate = true;
+      group.add(needles);
+    } else if (bearingVariant === 'tapered_roller') {
+      const raceT = radialW * 0.24;
+      addRing(rOut - raceT, rOut, h * 0.82, h * 0.09, steelMat);
+      addRing(rIn, rIn + raceT, h * 0.9, 0, steelMat);
+      const rTop = Math.max(0.03, radialW * 0.14);
+      const rBot = Math.max(0.045, radialW * 0.22);
+      const nCount = Math.max(10, Math.min(20, Math.floor((2 * Math.PI * pitchR) / (rBot * 2.4))));
+      const rollers = new THREE.InstancedMesh(new THREE.CylinderGeometry(rTop, rBot, h * 0.72, 12), chromeMat, nCount);
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < nCount; i++) {
+        const a = (i / nCount) * Math.PI * 2;
+        dummy.position.set(Math.cos(a) * pitchR, h * 0.48, Math.sin(a) * pitchR);
+        dummy.rotation.set(0, -a, 0.24);
+        dummy.updateMatrix();
+        rollers.setMatrixAt(i, dummy.matrix);
+      }
+      rollers.instanceMatrix.needsUpdate = true;
+      group.add(rollers);
+    } else if (bearingVariant === 'cylindrical_roller') {
+      const raceT = radialW * 0.25;
+      addRing(rOut - raceT, rOut, h, 0, steelMat);
+      addRing(rIn, rIn + raceT, h, 0, steelMat);
+      const rollerR = Math.max(0.04, (radialW - 2 * raceT) * 0.46);
+      const nCount = Math.max(9, Math.min(18, Math.floor((2 * Math.PI * pitchR) / (rollerR * 2.5))));
+      const rollers = new THREE.InstancedMesh(new THREE.CylinderGeometry(rollerR, rollerR, h * 0.74, 14), chromeMat, nCount);
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < nCount; i++) {
+        const a = (i / nCount) * Math.PI * 2;
+        dummy.position.set(Math.cos(a) * pitchR, h / 2, Math.sin(a) * pitchR);
+        dummy.updateMatrix();
+        rollers.setMatrixAt(i, dummy.matrix);
+      }
+      rollers.instanceMatrix.needsUpdate = true;
+      group.add(rollers);
+    } else if (bearingVariant === 'spherical_roller' || bearingVariant === 'self_aligning_ball') {
+      const raceT = radialW * 0.24;
+      addRing(rOut - raceT, rOut, h, 0, steelMat);
+      addRing(rIn, rIn + raceT, h, 0, steelMat);
+      const elemR = Math.min(radialW * 0.22, h * 0.21);
+      const nCount = Math.max(9, Math.min(18, Math.floor((2 * Math.PI * pitchR) / (elemR * 2.6))));
+      const geo =
+        bearingVariant === 'spherical_roller'
+          ? new THREE.CylinderGeometry(elemR * 0.85, elemR * 0.85, h * 0.34, 12)
+          : new THREE.SphereGeometry(elemR, 16, 12);
+      const mesh = new THREE.InstancedMesh(geo, chromeMat, nCount * 2);
+      const dummy = new THREE.Object3D();
+      [0.29, 0.71].forEach((yf, rowIdx) => {
+        for (let i = 0; i < nCount; i++) {
+          const a = (i / nCount) * Math.PI * 2;
+          dummy.position.set(Math.cos(a) * pitchR, h * yf, Math.sin(a) * pitchR);
+          dummy.rotation.set(0, -a, bearingVariant === 'spherical_roller' ? (rowIdx === 0 ? 0.22 : -0.22) : 0);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(rowIdx * nCount + i, dummy.matrix);
+        }
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      group.add(mesh);
+    } else if (bearingVariant === 'angular_contact') {
+      const raceT = radialW * 0.26;
+      addRing(rOut - raceT, rOut, h, 0, accentMat);
+      addRing(rIn, rIn + raceT, h, 0, steelMat);
+      const ballR = Math.min(radialW * 0.26, h * 0.33);
+      const nCount = Math.max(8, Math.min(18, Math.floor((2 * Math.PI * pitchR) / (ballR * 2.45))));
+      const balls = new THREE.InstancedMesh(new THREE.SphereGeometry(ballR, 18, 14), chromeMat, nCount);
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < nCount; i++) {
+        const a = (i / nCount) * Math.PI * 2;
+        dummy.position.set(Math.cos(a) * pitchR, h * 0.56, Math.sin(a) * pitchR);
+        dummy.updateMatrix();
+        balls.setMatrixAt(i, dummy.matrix);
+      }
+      balls.instanceMatrix.needsUpdate = true;
+      group.add(balls);
+      const ringLine = new THREE.Mesh(new THREE.TorusGeometry(pitchR, Math.max(0.014, ballR * 0.16), 8, 56).rotateX(Math.PI / 2), brassMat);
+      ringLine.position.y = h * 0.56;
+      group.add(ringLine);
+    } else if (bearingVariant === 'mounted_ucp' || bearingVariant === 'mounted_ucf' || bearingVariant === 'mounted_ucfl') {
+      const insertR = Math.min(1.05, rOut * 0.9);
+      const boreR = Math.max(0.28, insertR * 0.54);
+      const ringDepth = Math.max(0.45, Math.min(1.0, h * 0.72));
+      const baseDepth = ringDepth * 0.72;
+      // Insert bearing upright along Z axis
+      const insertGroup = new THREE.Group();
+      insertGroup.rotation.x = Math.PI / 2;
+      const ir = new THREE.Mesh(new THREE.CylinderGeometry(boreR * 1.18, boreR * 1.18, ringDepth * 1.25, 32), steelMat);
+      insertGroup.add(ir);
+      const hole = new THREE.Mesh(new THREE.CylinderGeometry(boreR * 0.98, boreR * 0.98, ringDepth * 1.28, 32), rubberMat);
+      insertGroup.add(hole);
+      const outerB = new THREE.Mesh(new THREE.CylinderGeometry(insertR, insertR, ringDepth * 0.85, 36), chromeMat);
+      insertGroup.add(outerB);
 
-    // Inner race
-    const innerPts = [
-      new THREE.Vector2(rIn, 0),
-      new THREE.Vector2(rIn, h),
-      new THREE.Vector2(rIn + raceThick, h),
-      new THREE.Vector2(rIn + raceThick, h * 0.65),
-      new THREE.Vector2(rIn + raceThick * 0.65, h * 0.5),
-      new THREE.Vector2(rIn + raceThick, h * 0.35),
-      new THREE.Vector2(rIn + raceThick, 0),
-      new THREE.Vector2(rIn, 0),
-    ];
-    const innerRace = new THREE.Mesh(new THREE.LatheGeometry(innerPts, 64), steelMat);
-    innerRace.castShadow = true;
-    innerRace.receiveShadow = true;
-    group.add(innerRace);
+      const housingShape = new THREE.Shape();
+      if (bearingVariant === 'mounted_ucp') {
+        const bw = insertR * 2.55;
+        const bh = insertR * 0.42;
+        housingShape.moveTo(-bw, -insertR * 1.15);
+        housingShape.lineTo(bw, -insertR * 1.15);
+        housingShape.lineTo(bw, -insertR * 1.15 + bh);
+        housingShape.lineTo(insertR * 1.32, -insertR * 1.15 + bh);
+        housingShape.absarc(0, 0, insertR * 1.32, -0.35, Math.PI + 0.35, false);
+        housingShape.lineTo(-bw, -insertR * 1.15 + bh);
+        housingShape.closePath();
+      } else if (bearingVariant === 'mounted_ucf') {
+        const s = insertR * 1.65;
+        housingShape.moveTo(-s + 0.25, -s);
+        housingShape.lineTo(s - 0.25, -s);
+        housingShape.quadraticCurveTo(s, -s, s, -s + 0.25);
+        housingShape.lineTo(s, s - 0.25);
+        housingShape.quadraticCurveTo(s, s, s - 0.25, s);
+        housingShape.lineTo(-s + 0.25, s);
+        housingShape.quadraticCurveTo(-s, s, -s, s - 0.25);
+        housingShape.lineTo(-s, -s + 0.25);
+        housingShape.quadraticCurveTo(-s, -s, -s + 0.25, -s);
+        [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([sx, sy]) => {
+          const hp = new THREE.Path();
+          hp.absarc(sx * s * 0.72, sy * s * 0.72, insertR * 0.19, 0, Math.PI * 2, true);
+          housingShape.holes.push(hp);
+        });
+      } else {
+        housingShape.absellipse(0, 0, insertR * 1.25, insertR * 2.05, 0, Math.PI * 2, false, 0);
+        [-1, 1].forEach((sy) => {
+          const hp = new THREE.Path();
+          hp.absarc(0, sy * insertR * 1.52, insertR * 0.2, 0, Math.PI * 2, true);
+          housingShape.holes.push(hp);
+        });
+      }
+      const centerHole = new THREE.Path();
+      centerHole.absarc(0, 0, insertR * 0.98, 0, Math.PI * 2, true);
+      housingShape.holes.push(centerHole);
+      const hExt = new THREE.ExtrudeGeometry(housingShape, { depth: baseDepth, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 2 });
+      hExt.translate(0, 0, -baseDepth / 2);
+      const housingMesh = new THREE.Mesh(hExt, housingMat);
+      housingMesh.castShadow = true;
+      housingMesh.receiveShadow = true;
+      // Add housing vertically in Y-up space
+      const mountedRoot = new THREE.Group();
+      mountedRoot.add(housingMesh);
+      insertGroup.position.set(0, 0, 0);
+      mountedRoot.add(insertGroup);
+      mountedRoot.position.y = bearingVariant === 'mounted_ucp' ? insertR * 1.18 : bearingVariant === 'mounted_ucf' ? insertR * 1.68 : insertR * 2.08;
+      group.add(mountedRoot);
+    } else if (bearingVariant === 'insert_uc') {
+      const raceT = radialW * 0.25;
+      addRing(rOut - raceT, rOut, h * 0.65, h * 0.175, accentMat);
+      addRing(rIn, rIn + raceT, h * 1.25, 0, steelMat);
+      const ballR = Math.min(radialW * 0.24, h * 0.26);
+      const nCount = Math.max(8, Math.min(16, Math.floor((2 * Math.PI * pitchR) / (ballR * 2.55))));
+      const balls = new THREE.InstancedMesh(new THREE.SphereGeometry(ballR, 16, 12), chromeMat, nCount);
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < nCount; i++) {
+        const a = (i / nCount) * Math.PI * 2;
+        dummy.position.set(Math.cos(a) * pitchR, h / 2, Math.sin(a) * pitchR);
+        dummy.updateMatrix();
+        balls.setMatrixAt(i, dummy.matrix);
+      }
+      balls.instanceMatrix.needsUpdate = true;
+      group.add(balls);
+      // Set screw pins on extended collar
+      [0, Math.PI * 0.5].forEach((a) => {
+        const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.26, 10), rubberMat);
+        pin.position.set(Math.cos(a) * (rIn + raceT * 0.9), h * 1.08, Math.sin(a) * (rIn + raceT * 0.9));
+        pin.rotation.z = Math.PI / 2;
+        pin.rotation.y = -a;
+        group.add(pin);
+      });
+    } else if (bearingVariant === 'cam_follower') {
+      // Thick-walled roller on horizontal threaded stud
+      const rollerR = Math.max(0.55, Math.min(1.05, rOut));
+      const rollerW = Math.max(0.55, Math.min(1.15, h));
+      const studR = Math.max(0.22, rollerR * 0.42);
+      const studL = rollerW * 1.9;
+      const axisY = rollerR + 0.05;
+      const roller = new THREE.Mesh(new THREE.CylinderGeometry(rollerR, rollerR, rollerW, 40), chromeMat);
+      roller.rotation.z = Math.PI / 2;
+      roller.position.set(-studL * 0.35, axisY, 0);
+      roller.castShadow = true;
+      group.add(roller);
+      const stud = new THREE.Mesh(new THREE.CylinderGeometry(studR, studR, studL, 28), steelMat);
+      stud.rotation.z = Math.PI / 2;
+      stud.position.set(rollerW * 0.55 - studL * 0.1, axisY, 0);
+      stud.castShadow = true;
+      group.add(stud);
+      for (let i = 0; i < 6; i++) {
+        const thr = new THREE.Mesh(new THREE.TorusGeometry(studR * 1.03, studR * 0.06, 8, 20).rotateY(Math.PI / 2), housingMat);
+        thr.position.set(rollerW * 0.25 + i * (studL * 0.11), axisY, 0);
+        group.add(thr);
+      }
+    } else {
+      // Default: Deep Groove Ball Bearing
+      const raceThick = radialW * 0.26;
+      const ballR = Math.min(radialW * 0.26, h * 0.34);
 
-    // Balls using InstancedMesh per Three.js skill directives
-    const ballCount = Math.max(7, Math.min(18, Math.floor((2 * Math.PI * pitchR) / (ballR * 2.55))));
-    const ballGeo = new THREE.SphereGeometry(ballR, 20, 16);
-    const balls = new THREE.InstancedMesh(ballGeo, chromeMat, ballCount);
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < ballCount; i++) {
-      const ang = (i / ballCount) * Math.PI * 2;
-      dummy.position.set(Math.cos(ang) * pitchR, h / 2, Math.sin(ang) * pitchR);
-      dummy.updateMatrix();
-      balls.setMatrixAt(i, dummy.matrix);
+      const outerPts = [
+        new THREE.Vector2(rOut, 0),
+        new THREE.Vector2(rOut, h),
+        new THREE.Vector2(rOut - raceThick, h),
+        new THREE.Vector2(rOut - raceThick, h * 0.65),
+        new THREE.Vector2(rOut - raceThick * 0.65, h * 0.5),
+        new THREE.Vector2(rOut - raceThick, h * 0.35),
+        new THREE.Vector2(rOut - raceThick, 0),
+        new THREE.Vector2(rOut, 0),
+      ];
+      const outerRace = new THREE.Mesh(new THREE.LatheGeometry(outerPts, 64), steelMat);
+      outerRace.castShadow = true;
+      outerRace.receiveShadow = true;
+      group.add(outerRace);
+
+      const innerPts = [
+        new THREE.Vector2(rIn, 0),
+        new THREE.Vector2(rIn, h),
+        new THREE.Vector2(rIn + raceThick, h),
+        new THREE.Vector2(rIn + raceThick, h * 0.65),
+        new THREE.Vector2(rIn + raceThick * 0.65, h * 0.5),
+        new THREE.Vector2(rIn + raceThick, h * 0.35),
+        new THREE.Vector2(rIn + raceThick, 0),
+        new THREE.Vector2(rIn, 0),
+      ];
+      const innerRace = new THREE.Mesh(new THREE.LatheGeometry(innerPts, 64), steelMat);
+      innerRace.castShadow = true;
+      innerRace.receiveShadow = true;
+      group.add(innerRace);
+
+      const ballCount = Math.max(7, Math.min(18, Math.floor((2 * Math.PI * pitchR) / (ballR * 2.55))));
+      const balls = new THREE.InstancedMesh(new THREE.SphereGeometry(ballR, 20, 16), chromeMat, ballCount);
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < ballCount; i++) {
+        const ang = (i / ballCount) * Math.PI * 2;
+        dummy.position.set(Math.cos(ang) * pitchR, h / 2, Math.sin(ang) * pitchR);
+        dummy.updateMatrix();
+        balls.setMatrixAt(i, dummy.matrix);
+      }
+      balls.instanceMatrix.needsUpdate = true;
+      balls.computeBoundingSphere();
+      group.add(balls);
+
+      const cage = new THREE.Mesh(new THREE.TorusGeometry(pitchR, Math.max(0.015, ballR * 0.18), 8, 64).rotateX(Math.PI / 2), brassMat);
+      cage.position.y = h / 2;
+      group.add(cage);
     }
-    balls.instanceMatrix.needsUpdate = true;
-    balls.computeBoundingSphere();
-    group.add(balls);
-
-    // Brass cage ring
-    const cageGeo = new THREE.TorusGeometry(pitchR, Math.max(0.015, ballR * 0.18), 8, 64);
-    cageGeo.rotateX(Math.PI / 2);
-    const cage = new THREE.Mesh(cageGeo, brassMat);
-    cage.position.y = h / 2;
-    group.add(cage);
   } else if (template === 'rod_seal') {
     // Hydraulic U-cup / wiper seal with dual sealing lips
     const radialW = Math.max(0.1, rOut - rIn);
@@ -517,6 +782,7 @@ function buildPartGroup(
 
 export const Part3DViewer: React.FC<Part3DViewerProps> = ({
   template,
+  bearingVariant = 'deep_groove',
   idMm,
   odMm,
   widthMm,
@@ -681,7 +947,7 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({
 
     controls.addEventListener('change', requestRender);
 
-    const initialGroup = buildPartGroup(template, idMm, odMm, widthMm, scaleValue);
+    const initialGroup = buildPartGroup(template, idMm, odMm, widthMm, scaleValue, bearingVariant);
     scene.add(initialGroup);
 
     stateRef.current = { scene, camera, controls, partGroup: initialGroup, requestRender };
@@ -743,7 +1009,7 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({
         }
       });
     }
-    const nextGroup = buildPartGroup(template, idMm, odMm, widthMm, scaleValue);
+    const nextGroup = buildPartGroup(template, idMm, odMm, widthMm, scaleValue, bearingVariant);
     scene.add(nextGroup);
     stateRef.current.partGroup = nextGroup;
     // Reset camera framing when user picks Auto Fit so it cleanly fills the viewport
@@ -753,7 +1019,7 @@ export const Part3DViewer: React.FC<Part3DViewerProps> = ({
       controls.update();
     }
     requestRender();
-  }, [template, idMm, odMm, widthMm, scaleValue]);
+  }, [template, bearingVariant, idMm, odMm, widthMm, scaleValue]);
 
   return (
     <div className="relative h-64 w-full overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 sm:h-72">

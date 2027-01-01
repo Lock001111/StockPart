@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatTimestampId } from '../constants/defaults';
+import { extractDisplayPartCode } from '../lib/codeParser';
 import type { ImportLogEntry, ImportLogPartItem } from '../types';
 import { IconBtn } from './IconBtn';
 
@@ -112,7 +113,12 @@ export const ImportLogModal: React.FC<ImportLogModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Log Perubahan Impor Data"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3"
+    >
       <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800 sm:px-5 sm:py-3">
@@ -408,8 +414,8 @@ export const ImportLogModal: React.FC<ImportLogModalProps> = ({
                                   {statusLabel}
                                 </span>
                               </td>
-                              <td className="px-2.5 py-2 font-mono font-medium text-slate-900 dark:text-slate-100">
-                                {item.kode}
+                              <td className="px-2.5 py-2 font-mono font-medium text-slate-900 dark:text-slate-100" title={item.kode}>
+                                {extractDisplayPartCode(item.kode)}
                                 {item.machineCode && (
                                   <div className="text-[10px] font-normal text-slate-500">
                                     Mesin {item.machineCode}

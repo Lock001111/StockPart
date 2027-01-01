@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
@@ -87,6 +87,15 @@ export const ColorInspectorPanel: React.FC<ColorInspectorPanelProps> = ({
   const [onlyMultiColor, setOnlyMultiColor] = useState(false);
   const [page, setPage] = useState(1);
   const [savedNotice, setSavedNotice] = useState('');
+  const noticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
 
   const ruleMap = useMemo(() => new Map(colorRules.map((r) => [r.key, r])), [colorRules]);
 
@@ -196,7 +205,13 @@ export const ColorInspectorPanel: React.FC<ColorInspectorPanelProps> = ({
     if (!onSaveMappingsToSettings || overrideCount === 0) return;
     onSaveMappingsToSettings(hexOverrides);
     setSavedNotice('Pemetaan hex disimpan ke Setting → Warna Font.');
-    setTimeout(() => setSavedNotice(''), 3500);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setSavedNotice('');
+      noticeTimerRef.current = null;
+    }, 3500);
   };
 
   return (

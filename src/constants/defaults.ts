@@ -8,7 +8,20 @@ import type {
 } from '../types';
 
 export const SEED_VERSION = 1;
-export const SETTINGS_VERSION = 7;
+export const SETTINGS_VERSION = 8;
+export const DEFAULT_UMUM_MACHINE_NAME = 'Umum / Tanpa Kode Mesin';
+
+export function normalizePartCategory(
+  raw: string | undefined,
+  fallback: 'SPAREPART' | 'SUBKODE',
+): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return fallback;
+  const upper = trimmed.toUpperCase();
+  if (upper === 'SPAREPART' || upper === 'UMUM') return 'SPAREPART';
+  if (upper === 'SUBKODE') return 'SUBKODE';
+  return trimmed;
+}
 
 export const DEFAULT_COLOR_RULES: ColorRule[] = [
   {
@@ -399,7 +412,7 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
   },
   {
     id: 'bearing',
-    name: 'Bearing (Bola Radial)',
+    name: 'Bearing (Semua Jenis)',
     category: 'mechanical',
     template: 'bearing',
     keywords: [
@@ -408,19 +421,33 @@ export const DEFAULT_DIMENSION_TYPES: PartDimensionType[] = [
       'ball bearing',
       'needle bearing',
       'thrust bearing',
+      'thrust ball',
+      'thrust needle',
       'roller bearing',
       'tapered bearing',
+      'cylindrical bearing',
+      'spherical bearing',
+      'self aligning',
+      'angular contact',
+      'pillow block',
+      'flange bearing',
+      'insert bearing',
+      'cam follower',
+      'ucp',
+      'ucf',
+      'ucfl',
+      'axk',
     ],
     params: [
-      { key: 'ID', label: 'Bore / Diameter Dalam (d)', shortLabel: 'ID', unit: 'mm', role: 'id', inputType: 'number', required: true },
-      { key: 'OD', label: 'Diameter Luar (D)', shortLabel: 'OD', unit: 'mm', role: 'od', inputType: 'number', required: true },
-      { key: 'W', label: 'Lebar (B)', shortLabel: 'B', unit: 'mm', role: 'width', inputType: 'number', required: true },
+      { key: 'ID', label: 'Bore / Diameter Dalam (d)', shortLabel: 'd', unit: 'mm', role: 'id', inputType: 'number', required: true },
+      { key: 'OD', label: 'Diameter Luar (D)', shortLabel: 'D', unit: 'mm', role: 'od', inputType: 'number', required: true },
+      { key: 'W', label: 'Lebar / Tinggi (B / T)', shortLabel: 'B/T', unit: 'mm', role: 'width', inputType: 'number', required: true },
     ],
     dimensionOrder: ['ID', 'OD', 'W'],
     autoCalcMode: 'none',
     autoParamKey: null,
     sampleValues: { ID: 20, OD: 47, W: 14 },
-    notes: 'Contoh seri 6204: d=20 mm, D=47 mm, B=14 mm.',
+    notes: 'Pilih jenis bearing spesifik (Ball, Thrust, Needle, Tapered, Cylindrical, Spherical, UCP/UCF/UCFL, Insert UC, Cam Follower) agar skema 2D & 3D akurat.',
   },
   {
     id: 'inverter',

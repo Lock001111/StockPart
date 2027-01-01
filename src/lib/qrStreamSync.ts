@@ -1,4 +1,5 @@
-import { deflate, inflate } from 'pako';
+import { deflate } from 'pako';
+import { inflateWithLimit, isPlainObject, MAX_SYNC_BUNDLE_BYTES, safeJsonParse } from './safeData';
 import type { SyncBundle } from '../types';
 
 export const QR_FRAME_PREFIX = 'GPQ1:';
@@ -39,14 +40,15 @@ function compressBundleToBase64(bundle: SyncBundle): string {
 
 function decompressBase64ToBundle(b64: string): SyncBundle {
   const bytes = base64ToUint8(b64);
-  const inflated = inflate(bytes);
+  const inflated = inflateWithLimit(bytes, MAX_SYNC_BUNDLE_BYTES);
   const decoder = new TextDecoder();
-  const parsed = JSON.parse(decoder.decode(inflated)) as Partial<SyncBundle> | null;
+  const parsed = safeJsonParse<Partial<SyncBundle> | null>(decoder.decode(inflated));
   if (
-    !parsed ||
-    typeof parsed !== 'object' ||
+    !isPlainObject(parsed) ||
     !Array.isArray(parsed.parts) ||
-    !Array.isArray(parsed.machines)
+    !Array.isArray(parsed.machines) ||
+    !parsed.parts.every(isPlainObject) ||
+    !parsed.machines.every(isPlainObject)
   ) {
     throw new Error('Struktur paket sinkronisasi tidak valid.');
   }
@@ -231,8 +233,9 @@ export class QrFrameAssembler {
         bundle,
       };
     } catch (e) {
+      this.reset();
       return {
-        ...base,
+        ...this.getStatus(),
         accepted: false,
         isNew,
         sessionChanged,

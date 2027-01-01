@@ -1321,7 +1321,7 @@ export const StockView: React.FC<StockViewProps> = ({
       <div
         ref={mobileScrollRef}
         onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
-        className="min-h-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden pb-16 md:hidden"
+        className="min-h-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden pb-2 md:hidden"
       >
         {!pinSearchToolbar && <div className="mb-2">{toolbarNode}</div>}
         {visibleEntries.length === 0 ? (
@@ -1527,9 +1527,9 @@ export const StockView: React.FC<StockViewProps> = ({
       </div>
 
       {/* Dynamic Pagination Bar (adjusts automatically when groups collapse, #1) */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
-        <div className="flex items-center gap-2">
-          <span>Baris:</span>
+      <div className="flex shrink-0 flex-nowrap items-center justify-between gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 sm:gap-2 sm:px-3 sm:py-1.5">
+        <div className="flex min-w-0 shrink items-center gap-1.5 sm:gap-2">
+          <span className="hidden sm:inline">Baris:</span>
           <select
             value={effectivePageSize}
             onChange={(e) => {
@@ -1537,7 +1537,8 @@ export const StockView: React.FC<StockViewProps> = ({
               onChangePage(1);
             }}
             aria-label="Jumlah baris per halaman"
-            className="h-7 rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            title="Jumlah baris per halaman"
+            className="h-7 max-w-[92px] rounded border border-slate-300 bg-white px-1.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:max-w-none sm:px-2 sm:text-xs"
           >
             {pageSizeOptions.map((opt) => (
               <option key={opt} value={opt}>
@@ -1545,20 +1546,32 @@ export const StockView: React.FC<StockViewProps> = ({
               </option>
             ))}
           </select>
-          <span className="hidden font-mono tabular-nums sm:inline">
+          <span className="hidden whitespace-nowrap font-mono tabular-nums sm:inline">
             {totalVisual === 0 ? '0' : `${startIdx + 1}–${Math.min(startIdx + effectivePageSize, totalVisual)}`} / {totalVisual.toLocaleString('id-ID')}
             {collapsedGroups.size > 0 && groupingEnabled ? ` (${totalFiltered.toLocaleString('id-ID')} part)` : ''}
           </span>
         </div>
 
-        <div className="flex items-center gap-1">
-          <IconBtn size="sm" tooltip="Halaman pertama" disabled={safePage <= 1} onClick={() => onChangePage(1)}>
+        <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+          <IconBtn
+            size="sm"
+            tooltip="Halaman pertama"
+            disabled={safePage <= 1}
+            onClick={() => onChangePage(1)}
+            className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
+          >
             <ChevronsLeft className="h-4 w-4" />
           </IconBtn>
-          <IconBtn size="sm" tooltip="Sebelumnya" disabled={safePage <= 1} onClick={() => onChangePage(safePage - 1)}>
+          <IconBtn
+            size="sm"
+            tooltip="Sebelumnya"
+            disabled={safePage <= 1}
+            onClick={() => onChangePage(safePage - 1)}
+            className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
+          >
             <ChevronLeft className="h-4 w-4" />
           </IconBtn>
-          <div className="flex items-center gap-1 px-1 font-mono tabular-nums">
+          <div className="flex items-center gap-1 px-0.5 font-mono text-[11px] tabular-nums sm:px-1 sm:text-xs">
             <input
               type="number"
               min={1}
@@ -1569,15 +1582,16 @@ export const StockView: React.FC<StockViewProps> = ({
                 if (Number.isFinite(n)) onChangePage(Math.min(Math.max(1, n), totalPages));
               }}
               aria-label="Nomor halaman"
-              className="h-7 w-14 rounded border border-slate-300 bg-white px-1.5 text-center text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="h-7 w-11 rounded border border-slate-300 bg-white px-1 text-center text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:w-14 sm:px-1.5 sm:text-xs"
             />
-            <span>/ {totalPages.toLocaleString('id-ID')}</span>
+            <span className="whitespace-nowrap">/ {totalPages.toLocaleString('id-ID')}</span>
           </div>
           <IconBtn
             size="sm"
             tooltip="Berikutnya"
             disabled={safePage >= totalPages}
             onClick={() => onChangePage(safePage + 1)}
+            className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
           >
             <ChevronRight className="h-4 w-4" />
           </IconBtn>
@@ -1586,6 +1600,7 @@ export const StockView: React.FC<StockViewProps> = ({
             tooltip="Halaman terakhir"
             disabled={safePage >= totalPages}
             onClick={() => onChangePage(totalPages)}
+            className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
           >
             <ChevronsRight className="h-4 w-4" />
           </IconBtn>

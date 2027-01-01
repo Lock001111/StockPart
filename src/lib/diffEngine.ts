@@ -52,11 +52,21 @@ function comparePartFields(a: SparePart, b: SparePart): PartFieldChange[] {
   if (tagsA !== tagsB) {
     changes.push({ field: 'Hashtag', before: tagsA || '-', after: tagsB || '-' });
   }
-  if (a.notes.length !== b.notes.length) {
+  const notesA = a.notes.map((n) => n.text.trim());
+  const notesB = b.notes.map((n) => n.text.trim());
+  const notesChanged =
+    notesA.length !== notesB.length || notesA.some((txt, idx) => txt !== notesB[idx]);
+  if (notesChanged) {
     changes.push({
       field: 'Catatan',
-      before: `${a.notes.length} catatan`,
-      after: `${b.notes.length} catatan`,
+      before:
+        notesA.length !== notesB.length
+          ? `${notesA.length} catatan`
+          : `${notesA.length} catatan (lama)`,
+      after:
+        notesA.length !== notesB.length
+          ? `${notesB.length} catatan`
+          : `${notesB.length} catatan (diubah)`,
     });
   }
   return changes;

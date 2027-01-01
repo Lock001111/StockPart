@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   deriveAreaMapAxes,
+  extractDisplayPartCode,
   formatCustomRuleLocationText,
   getCustomRuleForArea,
   parseRackLocation,
@@ -1938,6 +1939,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
           <button
             type="button"
             onClick={() => setZoneError('')}
+            aria-label="Tutup pesan error zona"
             className="text-red-600 hover:text-red-900 dark:text-red-300 cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
@@ -1952,7 +1954,7 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
             <MapPin className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
             <span>
               Lokasi <strong className="font-mono">{targetPart.lokasi || 'Tanpa lokasi'}</strong> ·{' '}
-              <strong className="font-mono">{targetPart.kode}</strong> — {targetPart.namaBarang || 'Tanpa nama'}
+              <strong className="font-mono" title={targetPart.kode}>{extractDisplayPartCode(targetPart.kode)}</strong> — {targetPart.namaBarang || 'Tanpa nama'}
             </span>
             {parsedTarget?.area && (
               <span className="font-mono text-[11px] font-semibold text-blue-700 dark:text-blue-300">
@@ -3103,7 +3105,12 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
 
       {/* Add/Edit Zone Form Modal */}
       {showAddZone && editMode && onUpdateLayout && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={selectedZoneId ? 'Edit Zona Gudang' : 'Tambah Zona Gudang'}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs"
+        >
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
               <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -3398,7 +3405,12 @@ export const WarehouseMapView: React.FC<WarehouseMapViewProps> = ({
       )}
       {/* Generator Peta Confirmation Modal */}
       {showGenerateConfirm && editMode && onUpdateLayout && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Konfirmasi Generator Peta"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs"
+        >
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
               <div className="flex items-center gap-2">

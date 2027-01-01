@@ -9,6 +9,8 @@ import {
   Copy,
   FileJson,
   FlipHorizontal2,
+  ImageUp,
+  Maximize2,
   Pause,
   Play,
   QrCode,
@@ -16,7 +18,9 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { buildBackupBundle } from '../lib/backup';
 import { computeImportDiff } from '../lib/diffEngine';
+import { isPlainObject, MAX_SYNC_BUNDLE_BYTES, safeJsonParse } from '../lib/safeData';
 import {
   decodeTextCodeToBundle,
   encodeBundleToQrFrames,
@@ -96,6 +100,36 @@ function scanVideoForQr(
   return null;
 }
 
+async function decodeQrFromImageFile(file: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('File gambar tidak dapat dibaca.'));
+      el.src = objectUrl;
+    });
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('Gagal memproses gambar QR.');
+    ctx.drawImage(img, 0, 0, w, h);
+    const data = ctx.getImageData(0, 0, w, h);
+    const code = jsQR(data.data, data.width, data.height);
+    if (!code?.data) {
+      throw new Error('Kode QR tidak ditemukan pada gambar tersebut. Coba gambar yang lebih jelas/terang.');
+    }
+    return code.data;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export const SyncModal: React.FC<SyncModalProps> = ({
   open,
   parts,
@@ -135,6 +169,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   const [txProgress, setTxProgress] = useState(0);
   const [rxProgress, setRxProgress] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [qrZoom, setQrZoom] = useState<{ url: string; title: string; subtitle?: string } | null>(null);
 
   // Incoming diff review
   const [incomingBundle, setIncomingBundle] = useState<SyncBundle | null>(null);
@@ -152,6 +187,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
 
   const sessionRef = useRef<LocalWebRTCSession | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const qrImageInputRef = useRef<HTMLInputElement | null>(null);
+  const qrImageTargetRef = useRef<'qr1way' | 'webrtc'>('webrtc');
 
   const stopCamera = () => {
     cameraReqIdRef.current += 1;
@@ -228,7 +265,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     const safeIdx = Math.min(qrFrameIdx, qrEncoded.frames.length - 1);
     const frameStr = qrEncoded.frames[safeIdx];
     let cancelled = false;
-    QRCode.toDataURL(frameStr, { width: 280, margin: 1, errorCorrectionLevel: 'L' })
+    QRCode.toDataURL(frameStr, { width: 340, margin: 4, errorCorrectionLevel: 'L' })
       .then((url) => {
         if (!cancelled) setQrStreamImg(url);
       })
@@ -240,19 +277,24 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     };
   }, [qrEncoded, qrFrameIdx]);
 
-  // Render QR code offline for WebRTC SDP token
+  // Render QR code offline for WebRTC SDP token (large sharp image + spec-compliant margin 4)
   useEffect(() => {
-    if (!myToken) {
+    if (!myToken || myToken.length > 2600) {
       setQrDataUrl('');
       return;
     }
-    if (myToken.length > 2600) {
-      setQrDataUrl('');
-      return;
-    }
-    QRCode.toDataURL(myToken, { width: 220, margin: 1, errorCorrectionLevel: 'L' })
-      .then((url) => setQrDataUrl(url))
-      .catch(() => setQrDataUrl(''));
+    let cancelled = false;
+    const ecLevel = myToken.length <= 260 ? 'M' : 'L';
+    QRCode.toDataURL(myToken, { width: 340, margin: 4, errorCorrectionLevel: ecLevel })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [myToken]);
 
   // Recompute diff when mode or incoming bundle changes
@@ -278,23 +320,22 @@ export const SyncModal: React.FC<SyncModalProps> = ({
 
   if (!open) return null;
 
-  const buildBundle = (): SyncBundle => ({
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    sourceLabel: `GudangPart (${navigator.platform || 'Perangkat'})`,
-    parts,
-    machines,
-    dimensionRefs,
-    partOverrides,
-    settings: {
-      colorRules: settings.colorRules,
-      warehouseLayout: settings.warehouseLayout,
-      dimensionTypes: settings.dimensionTypes,
-      searchSynonyms: settings.searchSynonyms,
-      customLocationRules: settings.customLocationRules,
-    },
-    meta,
-  });
+  const buildBundle = (): SyncBundle =>
+    buildBackupBundle({
+      sourceLabel: `GudangPart (${navigator.platform || 'Perangkat'})`,
+      parts,
+      machines,
+      dimensionRefs,
+      partOverrides,
+      settings: {
+        colorRules: settings.colorRules,
+        warehouseLayout: settings.warehouseLayout,
+        dimensionTypes: settings.dimensionTypes,
+        searchSynonyms: settings.searchSynonyms,
+        customLocationRules: settings.customLocationRules,
+      },
+      meta,
+    });
 
   const handleGenerateQrStream = (chunkSizeOverride?: number) => {
     setError('');
@@ -375,9 +416,10 @@ export const SyncModal: React.FC<SyncModalProps> = ({
           }
 
           if (target === 'webrtc') {
-            if (result.data.startsWith('GP1:')) {
+            if (result.data.startsWith('GP2:') || result.data.startsWith('GP1:')) {
               setPeerToken(result.data);
               stopCamera();
+              setStatus('Kode QR berhasil dipindai.');
             }
             return;
           }
@@ -409,7 +451,48 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         }, 160);
       }, 150);
     } catch {
-      setError('Tidak dapat mengakses kamera (pastikan izin kamera & HTTPS aktif). Gunakan salin-tempel kode.');
+      setError('Tidak dapat mengakses kamera (pastikan izin kamera & HTTPS aktif). Gunakan upload gambar QR atau salin-tempel kode.');
+    }
+  };
+
+  const handleUploadQrImage = async (file: File | null) => {
+    if (!file) return;
+    setError('');
+    try {
+      const data = await decodeQrFromImageFile(file);
+      const target = qrImageTargetRef.current;
+      if (target === 'webrtc') {
+        if (data.startsWith('GP2:') || data.startsWith('GP1:')) {
+          setPeerToken(data);
+          stopCamera();
+          setStatus('Kode pairing berhasil dibaca dari gambar QR.');
+        } else {
+          setError('QR pada gambar bukan kode pairing P2P (harus diawali GP2: atau GP1:).');
+        }
+        return;
+      }
+      if (data.startsWith('GPQ1:')) {
+        const st = assemblerRef.current.addFrame(data);
+        setQrRxStatus(st);
+        if (st.error) {
+          setError(st.error);
+          return;
+        }
+        if (st.complete && st.bundle) {
+          setIncomingBundle(st.bundle);
+          stopCamera();
+          setStatus('Seluruh frame QR berhasil diterima! Tinjau perbedaan sebelum menerapkan.');
+        }
+      } else if (data.startsWith('GPB1:')) {
+        const bundle = decodeTextCodeToBundle(data);
+        setIncomingBundle(bundle);
+        stopCamera();
+        setStatus('Kode paket QR berhasil dibaca dari gambar! Tinjau perbedaan sebelum menerapkan.');
+      } else {
+        setError('QR pada gambar bukan kode sinkronisasi GudangPart (GPQ1:/GPB1:).');
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Gagal membaca gambar QR.');
     }
   };
 
@@ -488,21 +571,29 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     const a = document.createElement('a');
     a.href = url;
     a.download = `GudangPart_Sync_${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
     a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 500);
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 500);
   };
 
   const handleImportJson = async (file: File | null) => {
     if (!file) return;
     setError('');
     try {
+      if (file.size > MAX_SYNC_BUNDLE_BYTES) {
+        throw new Error('Ukuran file sync melebihi batas aman (maks. 50 MB).');
+      }
       const txt = await file.text();
-      const parsed = JSON.parse(txt) as Partial<SyncBundle> | null;
+      const parsed = safeJsonParse<Partial<SyncBundle> | null>(txt);
       if (
-        !parsed ||
-        typeof parsed !== 'object' ||
+        !isPlainObject(parsed) ||
         !Array.isArray(parsed.parts) ||
-        !Array.isArray(parsed.machines)
+        !Array.isArray(parsed.machines) ||
+        !parsed.parts.every(isPlainObject) ||
+        !parsed.machines.every(isPlainObject)
       ) {
         throw new Error('Format file sync JSON tidak valid.');
       }
@@ -543,7 +634,12 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Sinkronisasi Offline HP dan PC"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3"
+    >
       <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800 sm:px-5 sm:py-3">
           <div className="flex min-w-0 items-center gap-3">
@@ -785,14 +881,27 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                       <span className="font-semibold text-slate-800 dark:text-slate-200">
                         Scan QR Berurutan / Acak
                       </span>
-                      <button
-                        type="button"
-                        onClick={scanningTarget === 'qr1way' ? stopCamera : () => startCameraScan('qr1way')}
-                        className="inline-flex h-7 items-center gap-1 rounded bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 cursor-pointer"
-                      >
-                        <Camera className="h-3 w-3" />
-                        {scanningTarget === 'qr1way' ? 'Tutup Kamera' : 'Buka Kamera'}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            qrImageTargetRef.current = 'qr1way';
+                            qrImageInputRef.current?.click();
+                          }}
+                          className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
+                        >
+                          <ImageUp className="h-3 w-3" />
+                          Gambar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={scanningTarget === 'qr1way' ? stopCamera : () => startCameraScan('qr1way')}
+                          className="inline-flex h-7 items-center gap-1 rounded bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 cursor-pointer"
+                        >
+                          <Camera className="h-3 w-3" />
+                          {scanningTarget === 'qr1way' ? 'Tutup' : 'Kamera'}
+                        </button>
+                      </div>
                     </div>
 
                     <label className="mb-2 inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
@@ -948,8 +1057,44 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                       )}
                     </div>
                     {qrDataUrl && (
-                      <div className="mb-2 flex justify-center rounded bg-white p-2">
-                        <img src={qrDataUrl} alt="QR Code Pairing Lokal" className="h-44 w-44" />
+                      <div className="mb-2 flex flex-col items-center gap-1.5 rounded bg-white p-3">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQrZoom({
+                              url: qrDataUrl,
+                              title: role === 'host' ? 'QR Offer Pairing Lokal' : 'QR Answer Balasan',
+                              subtitle: `${myToken.startsWith('GP2:') ? 'Format ringkas' : 'Format lama'} · ${myToken.length} karakter`,
+                            })
+                          }
+                          title="Klik untuk memperbesar QR layar penuh"
+                          className="group relative cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                        >
+                          <img
+                            src={qrDataUrl}
+                            alt="QR Code Pairing Lokal"
+                            className="h-56 w-56 max-w-full [image-rendering:pixelated]"
+                          />
+                        </button>
+                        <div className="flex w-full items-center justify-between gap-2 text-[10px] text-slate-600">
+                          <span className="font-mono tabular-nums">
+                            {myToken.startsWith('GP2:') ? 'Ringkas' : 'Format lama'} · {myToken.length} karakter
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQrZoom({
+                                url: qrDataUrl,
+                                title: role === 'host' ? 'QR Offer Pairing Lokal' : 'QR Answer Balasan',
+                                subtitle: `${myToken.startsWith('GP2:') ? 'Format ringkas' : 'Format lama'} · ${myToken.length} karakter`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            <Maximize2 className="h-3 w-3" />
+                            Perbesar
+                          </button>
+                        </div>
                       </div>
                     )}
                     <textarea
@@ -961,18 +1106,31 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                     />
                   </div>
 
-                  {/* Peer input + offline QR camera */}
+                  {/* Peer input + offline QR camera + image upload */}
                   <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-                    <div className="mb-2 flex items-center justify-between font-semibold text-slate-800 dark:text-slate-200">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
                       <span>{role === 'host' ? 'Tempel / Scan Answer' : 'Tempel / Scan Offer'}</span>
-                      <button
-                        type="button"
-                        onClick={scanningTarget === 'webrtc' ? stopCamera : () => startCameraScan('webrtc')}
-                        className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-1 text-[11px] text-white cursor-pointer"
-                      >
-                        <Camera className="h-3 w-3" />
-                        {scanningTarget === 'webrtc' ? 'Tutup Kamera' : 'Scan QR'}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            qrImageTargetRef.current = 'webrtc';
+                            qrImageInputRef.current?.click();
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
+                        >
+                          <ImageUp className="h-3 w-3" />
+                          Gambar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={scanningTarget === 'webrtc' ? stopCamera : () => startCameraScan('webrtc')}
+                          className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-1 text-[11px] text-white cursor-pointer"
+                        >
+                          <Camera className="h-3 w-3" />
+                          {scanningTarget === 'webrtc' ? 'Tutup' : 'Scan QR'}
+                        </button>
+                      </div>
                     </div>
                     <label className="mb-2 inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
                       <input
@@ -998,7 +1156,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                       rows={4}
                       value={peerToken}
                       onChange={(e) => setPeerToken(e.target.value)}
-                      placeholder="Tempel kode GP1:... dari perangkat pasangan"
+                      placeholder="Tempel kode GP2:... / GP1:... dari perangkat pasangan"
                       className="w-full rounded border border-slate-300 bg-white p-2 font-mono text-[10px] dark:border-slate-700 dark:bg-slate-950"
                     />
                     <button
@@ -1143,6 +1301,60 @@ export const SyncModal: React.FC<SyncModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* Hidden QR image file input (used by both WebRTC & 1-way QR receive) */}
+      <input
+        ref={qrImageInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const picked = e.target.files?.[0] || null;
+          void handleUploadQrImage(picked);
+          e.currentTarget.value = '';
+        }}
+      />
+
+      {/* Fullscreen zoomed QR modal for effortless scanning */}
+      {qrZoom && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={qrZoom.title}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          onClick={() => setQrZoom(null)}
+        >
+          <div
+            className="flex w-full max-w-md flex-col items-center gap-3 rounded-2xl bg-white p-5 text-slate-900 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex w-full items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="truncate font-display text-sm font-semibold">{qrZoom.title}</div>
+                {qrZoom.subtitle && (
+                  <div className="font-mono text-[11px] text-slate-500">{qrZoom.subtitle}</div>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup perbesaran QR"
+                onClick={() => setQrZoom(null)}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <img
+              src={qrZoom.url}
+              alt={qrZoom.title}
+              className="aspect-square w-full max-w-[360px] rounded bg-white [image-rendering:pixelated]"
+            />
+            <p className="text-center text-[11px] text-slate-500">
+              Arahkan kamera perangkat pasangan ke QR ini (naikkan kecerahan layar jika perlu).
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

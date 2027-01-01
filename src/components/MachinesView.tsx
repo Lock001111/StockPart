@@ -6,6 +6,7 @@ import { IconBtn } from './IconBtn';
 interface MachinesViewProps {
   machines: Machine[];
   parts: SparePart[];
+  invalidPartsCount?: number;
   editMode: boolean;
   initialSearch?: string;
   onSaveMachine: (machine: Machine) => void;
@@ -22,6 +23,7 @@ interface MachinesViewProps {
 export const MachinesView: React.FC<MachinesViewProps> = ({
   machines,
   parts,
+  invalidPartsCount = 0,
   editMode,
   initialSearch = '',
   onSaveMachine,
@@ -210,8 +212,20 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             ))}
           </select>
 
-          <span className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+          <span
+            className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap"
+            title={
+              invalidPartsCount > 0
+                ? `Hitungan part mencakup ${invalidPartsCount} part berkode non-standar`
+                : undefined
+            }
+          >
             <span className="font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">{filtered.length}</span>/{machines.length} mesin
+            {invalidPartsCount > 0 && (
+              <span className="ml-1 hidden text-[10px] text-amber-700 sm:inline dark:text-amber-400">
+                · tmsk. {invalidPartsCount} non-standar
+              </span>
+            )}
           </span>
 
           {editMode && (
@@ -319,7 +333,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       <div
         ref={mobileScrollRef}
         onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
-        className="flex-1 space-y-1.5 overflow-y-auto overflow-x-hidden pb-20 md:hidden"
+        className="flex-1 space-y-1.5 overflow-y-auto overflow-x-hidden pb-2 md:hidden"
       >
         {filtered.map((m) => {
           const cnt = partCounts.get(m.code) || 0;
@@ -359,7 +373,12 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
       {/* Edit/Add Modal */}
       {(editing || isAdding) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={isAdding ? 'Tambah Kode Mesin' : 'Edit Mesin'}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3"
+        >
           <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800 sm:px-5 sm:py-3.5">
               <h3 className="min-w-0 truncate font-display text-base font-semibold text-slate-900 dark:text-slate-100">

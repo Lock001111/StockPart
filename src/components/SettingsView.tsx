@@ -40,6 +40,7 @@ import {
   X,
 } from 'lucide-react';
 import { STANDARD_BEARING_REFS } from '../constants/bearingCatalog';
+import { resolveBearingDisplayTypeName } from '../constants/bearingVariants';
 import { ALL_STANDARD_REFS, STANDARD_CATALOG_SUMMARY } from '../constants/referenceCatalogs';
 import {
   buildKeywordsWithPartName,
@@ -72,7 +73,8 @@ import {
   findStoreNotesInNames,
 } from '../lib/partIntelligence';
 import { getArchiveCountByType } from '../lib/archiveSearch';
-import { getSafeHttpUrl } from '../lib/urlSafety';
+import { sanitizeCsvCell } from '../lib/safeData';
+import { getSafeHttpUrl, isValidOptionalHttpUrl } from '../lib/urlSafety';
 import type {
   ActivityLogCategory,
   ActivityLogEntry,
@@ -535,6 +537,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [refSearch, setRefSearch] = useState('');
   const [confirmClearRefs, setConfirmClearRefs] = useState(false);
   const [editingRefId, setEditingRefId] = useState<string | null>(null);
+  const [newRefUrlErr, setNewRefUrlErr] = useState('');
+  const [editRefUrlErr, setEditRefUrlErr] = useState('');
   const [editRefDraft, setEditRefDraft] = useState<{
     referenceTitle: string;
     referenceUrl: string;
@@ -1253,10 +1257,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const exportLogsCsv = () => {
     const header = ['Waktu', 'Kategori', 'Aksi', 'Ringkasan', 'Detail'];
-    const esc = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
     const rows = filteredLogs.map((l) =>
       [l.timestamp, LOG_CATEGORY_LABELS[l.category], l.action, l.summary, l.details || '']
-        .map(esc)
+        .map(sanitizeCsvCell)
         .join(','),
     );
     const blob = new Blob([[header.join(','), ...rows].join('\n')], {
@@ -1266,8 +1269,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const a = document.createElement('a');
     a.href = url;
     a.download = `log-aktivitas-gudangpart-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 400);
   };
 
   const exportLogsJson = () => {
@@ -1278,8 +1285,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const a = document.createElement('a');
     a.href = url;
     a.download = `log-aktivitas-gudangpart-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 400);
   };
 
   const [newColorName, setNewColorName] = useState('');
@@ -1766,7 +1777,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div
         ref={mainScrollRef}
         onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
-        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-20 md:pb-4"
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-3 md:pb-4"
       >
         <div className="space-y-4">
           {/* TAB 1: TAMPILAN & PWA */}
@@ -2159,6 +2170,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setSynSearch('')}
+                                aria-label="Hapus pencarian sinonim"
                                 className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
                               >
                                 <X className="h-3.5 w-3.5" />
@@ -2761,6 +2773,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <button
                               type="button"
                               onClick={() => setDimSearch('')}
+                              aria-label="Hapus pencarian tipe dimensi"
                               className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
                             >
                               <X className="h-3.5 w-3.5" />
@@ -2932,7 +2945,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       .map(([k, v]) => `${k} ${v}`)
                       .join(' ');
                     const codes = (r.searchCodes || []).join(' ');
-                    return `${r.referenceTitle} ${r.partTypeName} ${r.queryKey} ${r.notes || ''} ${r.source} ${vals} ${specs} ${codes}`
+                    const displayTypeName = resolveBearingDisplayTypeName(r);
+                    return `${r.referenceTitle} ${r.partTypeName} ${displayTypeName} ${r.queryKey} ${r.notes || ''} ${r.source} ${vals} ${specs} ${codes}`
                       .toLowerCase()
                       .includes(q);
                   })
@@ -3132,7 +3146,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <input
                         type="url"
                         value={newRefDraft.referenceUrl}
-                        onChange={(e) => setNewRefDraft((prev) => ({ ...prev, referenceUrl: e.target.value }))}
+                        onChange={(e) => {
+                          setNewRefUrlErr('');
+                          setNewRefDraft((prev) => ({ ...prev, referenceUrl: e.target.value }));
+                        }}
                         placeholder="URL sumber (opsional)"
                         className="h-8 rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-900"
                       />
@@ -3140,6 +3157,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         type="button"
                         disabled={!newRefDraft.referenceTitle.trim() || !newRefDraft.queryKey.trim()}
                         onClick={async () => {
+                          const rawUrl = newRefDraft.referenceUrl.trim();
+                          if (!isValidOptionalHttpUrl(rawUrl)) {
+                            setNewRefUrlErr('Tautan sumber harus diawali http:// atau https://');
+                            return;
+                          }
+                          setNewRefUrlErr('');
                           const targetType =
                             settings.dimensionTypes.find((d) => d.id === newRefDraft.partTypeId) ||
                             settings.dimensionTypes[0];
@@ -3211,6 +3234,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       placeholder="Catatan singkat / spesifikasi tambahan (opsional)"
                       className="mt-2 h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-900"
                     />
+                    {newRefUrlErr && (
+                      <p className="mt-1.5 text-[11px] font-medium text-red-600 dark:text-red-400">
+                        {newRefUrlErr}
+                      </p>
+                    )}
                   </div>
 
                   {/* Filter by Tipe Part + Sort + Search bar */}
@@ -3250,6 +3278,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         type="text"
                         value={refSearch}
                         onChange={(e) => setRefSearch(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape' && refSearch) {
+                            e.stopPropagation();
+                            setRefSearch('');
+                          }
+                        }}
                         placeholder="Cari arsip berdasarkan judul, kode, ukuran, atau catatan..."
                         className="h-8 w-full rounded-md border border-slate-300 bg-white pl-8 pr-8 text-xs dark:border-slate-700 dark:bg-slate-950"
                       />
@@ -3355,10 +3389,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   placeholder="Catatan / ringkasan spesifikasi"
                                   className="w-full rounded border border-slate-300 bg-white p-2 text-xs dark:border-slate-700 dark:bg-slate-950"
                                 />
+                                {editRefUrlErr && (
+                                  <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                                    {editRefUrlErr}
+                                  </p>
+                                )}
                                 <div className="flex justify-end gap-2">
                                   <button
                                     type="button"
-                                    onClick={() => setEditingRefId(null)}
+                                    onClick={() => {
+                                      setEditRefUrlErr('');
+                                      setEditingRefId(null);
+                                    }}
                                     className="h-7 rounded border border-slate-300 px-2.5 text-[11px] text-slate-700 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
                                   >
                                     Batal
@@ -3367,12 +3409,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     type="button"
                                     disabled={!editRefDraft.referenceTitle.trim()}
                                     onClick={async () => {
+                                      const rawUrl = editRefDraft.referenceUrl.trim();
+                                      if (!isValidOptionalHttpUrl(rawUrl)) {
+                                        setEditRefUrlErr('Tautan sumber harus diawali http:// atau https://');
+                                        return;
+                                      }
+                                      setEditRefUrlErr('');
                                       const nextSpecs = parseSpecValuesDraft(editRefDraft.specValuesText);
                                       const nextCodes = parseSearchCodesDraft(editRefDraft.searchCodesText);
                                       await onSaveRef({
                                         ...ref,
                                         referenceTitle: editRefDraft.referenceTitle.trim(),
-                                        referenceUrl: getSafeHttpUrl(editRefDraft.referenceUrl),
+                                        referenceUrl: getSafeHttpUrl(rawUrl),
                                         notes: editRefDraft.notes.trim(),
                                         values: parseValuesDraft(editRefDraft.valuesText),
                                         specValues: Object.keys(nextSpecs).length > 0 ? nextSpecs : undefined,
@@ -3394,7 +3442,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       {ref.referenceTitle}
                                     </span>
                                     <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                      {ref.partTypeName}
+                                      {resolveBearingDisplayTypeName(ref)}
                                     </span>
                                     <span className="font-mono text-[10px] text-blue-700 tabular-nums dark:text-blue-300">
                                       {ref.queryKey}
@@ -3938,9 +3986,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
 
                   {/* Pagination bar matching Stock menu */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
-                    <div className="flex items-center gap-2">
-                      <span>Baris:</span>
+                  <div className="flex flex-nowrap items-center justify-between gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 sm:gap-2 sm:px-3 sm:py-1.5">
+                    <div className="flex min-w-0 shrink items-center gap-1.5 sm:gap-2">
+                      <span className="hidden sm:inline">Baris:</span>
                       <select
                         value={effectiveLogPageSize}
                         onChange={(e) => {
@@ -3948,7 +3996,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           setLogPage(1);
                         }}
                         aria-label="Jumlah baris log per halaman"
-                        className="h-7 rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        title="Jumlah baris log per halaman"
+                        className="h-7 max-w-[92px] rounded border border-slate-300 bg-white px-1.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:max-w-none sm:px-2 sm:text-xs"
                       >
                         {logPageSizeOptions.map((opt) => (
                           <option key={opt} value={opt}>
@@ -3958,7 +4007,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           </option>
                         ))}
                       </select>
-                      <span className="font-mono tabular-nums">
+                      <span className="hidden whitespace-nowrap font-mono tabular-nums sm:inline">
                         {logTotal === 0
                           ? '0'
                           : `${logStartIdx + 1}–${Math.min(logStartIdx + effectiveLogPageSize, logTotal)}`}{' '}
@@ -3966,12 +4015,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
                       <IconBtn
                         size="sm"
                         tooltip="Halaman pertama"
                         disabled={safeLogPage <= 1}
                         onClick={() => setLogPage(1)}
+                        className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
                       >
                         <ChevronsLeft className="h-4 w-4" />
                       </IconBtn>
@@ -3980,10 +4030,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         tooltip="Sebelumnya"
                         disabled={safeLogPage <= 1}
                         onClick={() => setLogPage(safeLogPage - 1)}
+                        className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
                       >
                         <ChevronLeft className="h-4 w-4" />
                       </IconBtn>
-                      <div className="flex items-center gap-1 px-1 font-mono tabular-nums">
+                      <div className="flex items-center gap-1 px-0.5 font-mono text-[11px] tabular-nums sm:px-1 sm:text-xs">
                         <input
                           type="number"
                           min={1}
@@ -3994,15 +4045,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             if (Number.isFinite(n)) setLogPage(Math.min(Math.max(1, n), logTotalPages));
                           }}
                           aria-label="Nomor halaman log"
-                          className="h-7 w-14 rounded border border-slate-300 bg-white px-1.5 text-center text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          className="h-7 w-11 rounded border border-slate-300 bg-white px-1 text-center text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:w-14 sm:px-1.5 sm:text-xs"
                         />
-                        <span>/ {logTotalPages.toLocaleString('id-ID')}</span>
+                        <span className="whitespace-nowrap">/ {logTotalPages.toLocaleString('id-ID')}</span>
                       </div>
                       <IconBtn
                         size="sm"
                         tooltip="Berikutnya"
                         disabled={safeLogPage >= logTotalPages}
                         onClick={() => setLogPage(safeLogPage + 1)}
+                        className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
                       >
                         <ChevronRight className="h-4 w-4" />
                       </IconBtn>
@@ -4011,6 +4063,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         tooltip="Halaman terakhir"
                         disabled={safeLogPage >= logTotalPages}
                         onClick={() => setLogPage(logTotalPages)}
+                        className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
                       >
                         <ChevronsRight className="h-4 w-4" />
                       </IconBtn>
@@ -5895,9 +5948,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 {/* Pagination bar matching Stock menu */}
                 {(formatSubTab === 'code' || (formatSubTab === 'location' && locationViewMode === 'list')) && totalItems > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
-                    <div className="flex items-center gap-2">
-                      <span>Baris:</span>
+                  <div className="flex flex-nowrap items-center justify-between gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 sm:gap-2 sm:px-3 sm:py-1.5">
+                    <div className="flex min-w-0 shrink items-center gap-1.5 sm:gap-2">
+                      <span className="hidden sm:inline">Baris:</span>
                       <select
                         value={effSize}
                         onChange={(e) => {
@@ -5905,7 +5958,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           setFormatPage(1);
                         }}
                         aria-label="Jumlah baris format per halaman"
-                        className="h-7 rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        title="Jumlah baris format per halaman"
+                        className="h-7 max-w-[92px] rounded border border-slate-300 bg-white px-1.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:max-w-none sm:px-2 sm:text-xs"
                       >
                         {fmtSizeOpts.map((opt) => (
                           <option key={opt} value={opt}>
@@ -5915,18 +5969,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           </option>
                         ))}
                       </select>
-                      <span className="font-mono tabular-nums">
+                      <span className="hidden whitespace-nowrap font-mono tabular-nums sm:inline">
                         {`${fmtStartIdx + 1}–${Math.min(fmtStartIdx + effSize, totalItems)}`} /{' '}
                         {totalItems.toLocaleString('id-ID')}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
                       <IconBtn
                         size="sm"
                         tooltip="Halaman pertama"
                         disabled={safeFmtPage <= 1}
                         onClick={() => setFormatPage(1)}
+                        className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
                       >
                         <ChevronsLeft className="h-4 w-4" />
                       </IconBtn>
@@ -5935,10 +5990,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         tooltip="Sebelumnya"
                         disabled={safeFmtPage <= 1}
                         onClick={() => setFormatPage(safeFmtPage - 1)}
+                        className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
                       >
                         <ChevronLeft className="h-4 w-4" />
                       </IconBtn>
-                      <div className="flex items-center gap-1 px-1 font-mono tabular-nums">
+                      <div className="flex items-center gap-1 px-0.5 font-mono text-[11px] tabular-nums sm:px-1 sm:text-xs">
                         <input
                           type="number"
                           min={1}
@@ -5949,15 +6005,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             if (Number.isFinite(n)) setFormatPage(Math.min(Math.max(1, n), fmtTotalPages));
                           }}
                           aria-label="Nomor halaman format"
-                          className="h-7 w-14 rounded border border-slate-300 bg-white px-1.5 text-center text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          className="h-7 w-11 rounded border border-slate-300 bg-white px-1 text-center text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:w-14 sm:px-1.5 sm:text-xs"
                         />
-                        <span>/ {fmtTotalPages.toLocaleString('id-ID')}</span>
+                        <span className="whitespace-nowrap">/ {fmtTotalPages.toLocaleString('id-ID')}</span>
                       </div>
                       <IconBtn
                         size="sm"
                         tooltip="Berikutnya"
                         disabled={safeFmtPage >= fmtTotalPages}
                         onClick={() => setFormatPage(safeFmtPage + 1)}
+                        className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
                       >
                         <ChevronRight className="h-4 w-4" />
                       </IconBtn>
@@ -5966,6 +6023,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         tooltip="Halaman terakhir"
                         disabled={safeFmtPage >= fmtTotalPages}
                         onClick={() => setFormatPage(fmtTotalPages)}
+                        className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
                       >
                         <ChevronsRight className="h-4 w-4" />
                       </IconBtn>
@@ -6300,9 +6358,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
 
                     {/* Pagination bar matching Stock / Format / Logs */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
-                      <div className="flex items-center gap-2">
-                        <span>Baris:</span>
+                    <div className="flex flex-nowrap items-center justify-between gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 sm:gap-2 sm:px-3 sm:py-1.5">
+                      <div className="flex min-w-0 shrink items-center gap-1.5 sm:gap-2">
+                        <span className="hidden sm:inline">Baris:</span>
                         <select
                           value={effChgSize}
                           onChange={(e) => {
@@ -6310,7 +6368,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             setChangesPage(1);
                           }}
                           aria-label="Jumlah baris catatan penyesuaian per halaman"
-                          className="h-7 rounded border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          title="Jumlah baris catatan penyesuaian per halaman"
+                          className="h-7 max-w-[92px] rounded border border-slate-300 bg-white px-1.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:max-w-none sm:px-2 sm:text-xs"
                         >
                           {chgSizeOpts.map((opt) => (
                             <option key={opt} value={opt}>
@@ -6320,18 +6379,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             </option>
                           ))}
                         </select>
-                        <span className="font-mono tabular-nums">
+                        <span className="hidden whitespace-nowrap font-mono tabular-nums sm:inline">
                           {`${chgStartIdx + 1}–${Math.min(chgStartIdx + effChgSize, chgTotal)}`} /{' '}
                           {chgTotal.toLocaleString('id-ID')}
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
                         <IconBtn
                           size="sm"
                           tooltip="Halaman pertama"
                           disabled={safeChgPage <= 1}
                           onClick={() => setChangesPage(1)}
+                          className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
                         >
                           <ChevronsLeft className="h-4 w-4" />
                         </IconBtn>
@@ -6340,10 +6400,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           tooltip="Sebelumnya"
                           disabled={safeChgPage <= 1}
                           onClick={() => setChangesPage(safeChgPage - 1)}
+                          className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
                         >
                           <ChevronLeft className="h-4 w-4" />
                         </IconBtn>
-                        <div className="flex items-center gap-1 px-1 font-mono tabular-nums">
+                        <div className="flex items-center gap-1 px-0.5 font-mono text-[11px] tabular-nums sm:px-1 sm:text-xs">
                           <input
                             type="number"
                             min={1}
@@ -6354,15 +6415,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               if (Number.isFinite(n)) setChangesPage(Math.min(Math.max(1, n), chgTotalPages));
                             }}
                             aria-label="Nomor halaman catatan penyesuaian"
-                            className="h-7 w-14 rounded border border-slate-300 bg-white px-1.5 text-center text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            className="h-7 w-11 rounded border border-slate-300 bg-white px-1 text-center text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:w-14 sm:px-1.5 sm:text-xs"
                           />
-                          <span>/ {chgTotalPages.toLocaleString('id-ID')}</span>
+                          <span className="whitespace-nowrap">/ {chgTotalPages.toLocaleString('id-ID')}</span>
                         </div>
                         <IconBtn
                           size="sm"
                           tooltip="Berikutnya"
                           disabled={safeChgPage >= chgTotalPages}
                           onClick={() => setChangesPage(safeChgPage + 1)}
+                          className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
                         >
                           <ChevronRight className="h-4 w-4" />
                         </IconBtn>
@@ -6371,6 +6433,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           tooltip="Halaman terakhir"
                           disabled={safeChgPage >= chgTotalPages}
                           onClick={() => setChangesPage(chgTotalPages)}
+                          className="max-sm:h-7 max-sm:w-7 max-sm:min-h-[28px] max-sm:min-w-[28px]"
                         >
                           <ChevronsRight className="h-4 w-4" />
                         </IconBtn>
@@ -6491,7 +6554,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Info Notification Modal for CSV Font Color Limitation (#2) */}
       {showColorNotice && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pemberitahuan Warna Font Sumber"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+        >
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2">
@@ -6544,7 +6612,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
         const rows = Array.from(refCountsMap.values());
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Informasi Jumlah Arsip Dimensi"
+            className="flex fixed inset-0 z-50 items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          >
             <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
               <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
                 <div className="flex items-center gap-2">
@@ -6629,7 +6702,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Info Modal: Standar Format Kode & Lokasi Rak (#5) */}
       {showFormatInfo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Panduan Standar Kode dan Lokasi Rak"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+        >
           <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2">
@@ -6698,6 +6776,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Popup Modal: Daftar Lokasi Terdaftar pada Format Lokasi Rak */}
       {viewingFormatLocs && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Daftar Lokasi Terdaftar"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs sm:p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setViewingFormatLocs(null);

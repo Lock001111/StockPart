@@ -21,8 +21,10 @@ import {
   DEFAULT_DIMENSION_TYPES,
   DEFAULT_SEARCH_SYNONYMS,
   DEFAULT_SETTINGS,
+  DEFAULT_UMUM_MACHINE_NAME,
   EMPTY_COLUMN_FILTERS,
   migrateColorRules,
+  normalizePartCategory,
   SEED_VERSION,
   SETTINGS_VERSION,
   syncDimensionKeywordsWithSynonyms,
@@ -246,6 +248,38 @@ function normalizeAndMigrateSettings(
       ['tubing', 'tube', 'hose'].forEach((t) => existing.add(t));
       return { ...syn, label: syn.label === 'Selang' ? 'Selang / Tubing' : syn.label, terms: Array.from(existing) };
     });
+  }
+
+  // One-time v8 migration: rename generic 'Bearing (Bola Radial)' to 'Bearing (Semua Jenis)' & add subtype keywords
+  if (savedVer < 8) {
+    const defaultBearing = DEFAULT_DIMENSION_TYPES.find((d) => d.id === 'bearing');
+    if (defaultBearing) {
+      migratedDimTypes = migratedDimTypes.map((dt) => {
+        if (dt.id !== 'bearing') return dt;
+        const nextName =
+          dt.name.trim().toLowerCase() === 'bearing (bola radial)'
+            ? defaultBearing.name
+            : dt.name;
+        const existingKw = new Set(dt.keywords.map((k) => k.trim().toLowerCase()));
+        const additions = defaultBearing.keywords.filter((k) => !existingKw.has(k.trim().toLowerCase()));
+        const nextParams = dt.params.map((p) => {
+          if (p.key === 'W' && p.label === 'Lebar (B)') {
+            return { ...p, label: 'Lebar / Tinggi (B / T)', shortLabel: 'B/T' };
+          }
+          return p;
+        });
+        return {
+          ...dt,
+          name: nextName,
+          keywords: additions.length > 0 ? [...dt.keywords, ...additions] : dt.keywords,
+          params: nextParams,
+          notes:
+            dt.notes === 'Contoh seri 6204: d=20 mm, D=47 mm, B=14 mm.'
+              ? defaultBearing.notes
+              : dt.notes,
+        };
+      });
+    }
   }
 
   const baseWarehouseLayout =
@@ -684,12 +718,9 @@ export default function App() {
           let needsMigration = false;
           const migratedParts = storedParts.map((p) => {
             const link = extractMachineCode(p.kode, p.section);
-            const nextCat =
-              p.kategori === 'Umum' || p.kategori === 'Sparepart'
-                ? 'SPAREPART'
-                : p.kategori === 'Subkode'
-                  ? 'SUBKODE'
-                  : p.kategori;
+            const nextCat = p.kategori
+              ? normalizePartCategory(p.kategori, p.section)
+              : p.kategori;
             const nextColorKey = p.colorKey === 'available' ? 'biru-muda' : p.colorKey;
             if (link.isLetterPrefixed && p.machineCode !== link.machineCode) {
               needsMigration = true;
@@ -710,12 +741,9 @@ export default function App() {
 
           const machMap = new Map<string, Machine>();
           for (const m of storedMachines) {
-            const nextCat =
-              m.category === 'Umum'
-                ? 'SPAREPART'
-                : m.category === 'Subkode'
-                  ? 'SUBKODE'
-                  : m.category;
+            const nextCat = m.category
+              ? normalizePartCategory(m.category, 'SPAREPART')
+              : m.category;
             let key = m.code;
             let isLetter = m.isLetterPrefixed;
             let letter = m.prefixLetter;
@@ -744,7 +772,7 @@ export default function App() {
                 ...existing,
                 location: existing.location || m.location,
                 notes: existing.notes || m.notes,
-                hashtags: Array.from(new Set([...existing.hashtags, ...m.hashtags])),
+                hashtags: Array.from(new Set([...(existing.hashtags || []), ...(m.hashtags || [])])),
               });
             }
           }
@@ -1090,9 +1118,10 @@ export default function App() {
     if (loading || parts.length === 0 || !settings.autoBackup.enabled) return;
     const checkDue = () => {
       const intervalMs = Math.max(1, settings.autoBackup.intervalHours || 24) * 3600 * 1000;
-      const lastMs = settings.autoBackup.lastBackupAt
+      const parsedLastMs = settings.autoBackup.lastBackupAt
         ? new Date(settings.autoBackup.lastBackupAt).getTime()
         : 0;
+      const lastMs = Number.isFinite(parsedLastMs) ? parsedLastMs : 0;
       if (Date.now() - lastMs >= intervalMs) {
         saveSnapshotWithLimit(
           'auto-interval',
@@ -1809,10 +1838,12 @@ export default function App() {
         );
       } else {
         const victimCode = confirmDelete.code;
+        let movedCount = 0;
         if (reassignOrphanToUmum && victimCode !== 'UMUM') {
           const nowIso = new Date().toISOString();
           const linked = parts.filter((p) => p.machineCode === victimCode);
           if (linked.length > 0) {
+            movedCount = linked.length;
             const updatedLinked = linked.map((p) => ({
               ...p,
               machineCode: 'UMUM',
@@ -1826,7 +1857,7 @@ export default function App() {
               const umumMachine: Machine = {
                 code: 'UMUM',
                 isLetterPrefixed: false,
-                name: 'Umum / Tanpa Kode Mesin',
+                name: DEFAULT_UMUM_MACHINE_NAME,
                 location: '',
                 category: 'SPAREPART',
                 hashtags: [],
@@ -1845,14 +1876,14 @@ export default function App() {
         await deleteMachineByCode(victimCode);
         setMachines((prev) => prev.filter((m) => m.code !== victimCode));
         notify(
-          reassignOrphanToUmum
-            ? `Mesin ${victimCode} dihapus & part terkait dipindahkan ke UMUM.`
+          movedCount > 0
+            ? `Mesin ${victimCode} dihapus & ${movedCount} part terkait dipindahkan ke UMUM.`
             : `Mesin ${victimCode} dihapus.`,
         );
         logActivity(
           'crud',
           'Hapus Mesin',
-          `Kode mesin ${victimCode} dihapus${reassignOrphanToUmum ? ' (part terkait dipindah ke UMUM)' : ''}`,
+          `Kode mesin ${victimCode} dihapus${movedCount > 0 ? ` (${movedCount} part terkait dipindah ke UMUM)` : ''}`,
         );
       }
       setConfirmDelete(null);
@@ -2378,6 +2409,7 @@ export default function App() {
           <MachinesView
             machines={machines}
             parts={parts}
+            invalidPartsCount={invalidParts.length}
             editMode={editMode}
             initialSearch={machineInitialSearch}
             initialScrollTop={restoredScrolls.machines}
@@ -2491,6 +2523,7 @@ export default function App() {
             searchSynonyms={settings.searchSynonyms}
             savedRefs={dimensionRefs}
             parts={validParts}
+            excludedInvalidCount={invalidParts.length}
             machineMap={machineMap}
             isDark={isDark}
             isOnline={pwa.isOnline}
@@ -2690,7 +2723,7 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar (Thumb Zone) */}
       <nav
         aria-label="Navigasi utama"
-        className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-5 border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95 md:hidden"
+        className="relative z-30 grid shrink-0 grid-cols-5 border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95 md:hidden"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -2783,7 +2816,12 @@ export default function App() {
             ? parts.filter((p) => p.machineCode === confirmDelete.code).length
             : 0;
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Konfirmasi Hapus"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          >
             <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
               <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                 Konfirmasi Hapus
@@ -2831,7 +2869,12 @@ export default function App() {
 
       {/* iOS Safari Install Guide */}
       {showIOSGuide && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Install di iPhone / iPad"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+        >
           <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
               Install di iPhone / iPad

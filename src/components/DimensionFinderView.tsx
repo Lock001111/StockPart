@@ -54,6 +54,16 @@ import type {
   SmartMatchMode,
   SparePart,
 } from '../types';
+import {
+  BEARING_VARIANTS,
+  detectBearingVariantFromText,
+  getBearingVariantMeta,
+  isBearingVariant,
+  resolveBearingDisplayTypeName,
+  resolveBearingVariantFromRef,
+  type BearingVariant,
+} from '../constants/bearingVariants';
+import { BearingSchematicSvg } from './BearingSchematicSvg';
 import { IconBtn } from './IconBtn';
 import { Part3DViewer } from './Part3DViewer';
 
@@ -86,6 +96,7 @@ interface DimensionFinderViewProps {
   searchSynonyms?: SearchSynonymGroup[];
   savedRefs: SavedDimensionRef[];
   parts: SparePart[];
+  excludedInvalidCount?: number;
   machineMap: Map<string, Machine>;
   isDark: boolean;
   isOnline: boolean;
@@ -117,6 +128,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   searchSynonyms,
   savedRefs,
   parts,
+  excludedInvalidCount = 0,
   machineMap,
   isDark,
   isOnline,
@@ -220,6 +232,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
   const [refArchiveFilter, setRefArchiveFilter] = useState('');
   const [toastMsg, setToastMsg] = useState('');
   const [detectedStd, setDetectedStd] = useState<AutoDetectedStandard | null>(null);
+  const [selectedBearingVariant, setSelectedBearingVariant] = useState<BearingVariant | null>(null);
   const [showConverter, setShowConverter] = useState(false);
   const [convInput, setConvInput] = useState('');
   const convResult = useMemo(() => convertInchMm(convInput), [convInput]);
@@ -288,6 +301,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     setMatchedTypeId(null);
     setInputs({});
     setDetectedStd(null);
+    setSelectedBearingVariant(null);
   };
 
   const getTypeSearchTerms = (dt: PartDimensionType): string[] => {
@@ -368,6 +382,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       setMatchedTypeId(null);
       setInputs({});
       setDetectedStd(null);
+      setSelectedBearingVariant(null);
       return;
     }
 
@@ -376,6 +391,12 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       setDetectedStd(std);
       setMatchedTypeId(std.partTypeId);
       setInputs({ ...std.numericValues, ...std.specValues });
+      if (std.partTypeId === 'bearing') {
+        const v = detectBearingVariantFromText(`${std.label} ${trimmed}`);
+        setSelectedBearingVariant(v);
+      } else {
+        setSelectedBearingVariant(null);
+      }
       return;
     }
     setDetectedStd(null);
@@ -390,6 +411,12 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         matchedType.template === 'electrical' ||
         matchedType.template === 'generic';
       setMatchedTypeId(matchedType.id);
+      if (matchedType.id === 'bearing' || matchedType.template === 'bearing') {
+        const v = detectBearingVariantFromText(trimmed);
+        setSelectedBearingVariant(v);
+      } else {
+        setSelectedBearingVariant(null);
+      }
       if (!matchedIsElec && tuples.length > 0) {
         const nums = tuples[0].split('x');
         const nextInputs: Record<string, string> = {};
@@ -406,6 +433,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       }
     } else {
       setMatchedTypeId(null);
+      setSelectedBearingVariant(null);
       setInputs({});
     }
   };
@@ -415,9 +443,25 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       resetSearchAndParams();
       return;
     }
+    if (typeId.startsWith('bearing::')) {
+      const rawVariant = typeId.slice(9);
+      const bearingType =
+        dimensionTypes.find((dt) => dt.id === 'bearing') ||
+        dimensionTypes.find((dt) => dt.template === 'bearing');
+      if (!bearingType || !isBearingVariant(rawVariant)) return;
+      const meta = getBearingVariantMeta(rawVariant);
+      setMatchedTypeId(bearingType.id);
+      setSelectedBearingVariant(rawVariant);
+      setDetectedStd(null);
+      setQuickQuery(meta.defaultQuery);
+      setInputs({});
+      return;
+    }
     const target = dimensionTypes.find((dt) => dt.id === typeId);
     if (!target) return;
     setMatchedTypeId(target.id);
+    setSelectedBearingVariant(null);
+    setDetectedStd(null);
     setQuickQuery(target.name);
     setInputs({});
   };
@@ -498,6 +542,12 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
     const autoKey = activeType.autoCalcMode === 'torus' ? activeType.autoParamKey : null;
 
+    const isBearingTarget = !!activeType && (activeType.id === 'bearing' || activeType.template === 'bearing');
+    const effSample: Record<string, number> =
+      isBearingTarget && selectedBearingVariant
+        ? getBearingVariantMeta(selectedBearingVariant).sampleValues
+        : activeType.sampleValues;
+
     if (autoKey && pCs && pId && pOd) {
       // Auto-calculate ONLY the user-selected parameter
       if (autoKey === pOd && idVal !== null && csVal !== null) {
@@ -509,8 +559,8 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
         csVal = Number(((odVal - idVal) / 2).toFixed(3));
         if (csVal <= 0) error = 'OD harus lebih besar dari ID.';
       }
-      idVal = idVal ?? activeType.sampleValues[pId] ?? 15;
-      csVal = csVal ?? activeType.sampleValues[pCs] ?? 2;
+      idVal = idVal ?? effSample[pId] ?? 15;
+      csVal = csVal ?? effSample[pCs] ?? 2;
       odVal = odVal ?? Number((idVal + 2 * csVal).toFixed(3));
       wVal = wVal ?? csVal;
     } else {
@@ -518,11 +568,11 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       if (isConcentricTemplate && pIdDef && pOdDef && rawId !== null && rawOd !== null && rawOd <= rawId) {
         error = 'Diameter Luar (OD) harus lebih besar dari Diameter Dalam (ID).';
       }
-      idVal = idVal ?? (pId ? activeType.sampleValues[pId] : undefined) ?? 15;
-      odVal = odVal ?? (pOd ? activeType.sampleValues[pOd] : undefined) ?? 30;
-      wVal = wVal ?? (pW ? activeType.sampleValues[pW] ?? 25 : 10);
+      idVal = idVal ?? (pId ? effSample[pId] : undefined) ?? 15;
+      odVal = odVal ?? (pOd ? effSample[pOd] : undefined) ?? 30;
+      wVal = wVal ?? (pW ? effSample[pW] ?? 25 : 10);
       if (pCs) {
-        csVal = csVal ?? activeType.sampleValues[pCs] ?? Math.max(0.5, Number(((odVal - idVal) / 2).toFixed(3)));
+        csVal = csVal ?? effSample[pCs] ?? Math.max(0.5, Number(((odVal - idVal) / 2).toFixed(3)));
       }
     }
 
@@ -542,7 +592,20 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       values: vals,
       error,
     };
-  }, [activeType, inputs]);
+  }, [activeType, inputs, selectedBearingVariant]);
+
+  const isBearingType = !!activeType && (activeType.id === 'bearing' || activeType.template === 'bearing');
+
+  // Count saved archive refs per bearing subtype for accurate dropdown counts
+  const bearingVariantCountMap = useMemo(() => {
+    const map = new Map<BearingVariant, number>();
+    for (const r of savedRefs) {
+      if (r.partTypeId !== 'bearing') continue;
+      const v = resolveBearingVariantFromRef(r);
+      map.set(v, (map.get(v) || 0) + 1);
+    }
+    return map;
+  }, [savedRefs]);
 
   // Fallback generic params when user hasn't typed a registered part name yet (#10)
   const genericParams: DimParamDef[] = useMemo(
@@ -554,7 +617,52 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     [],
   );
 
-  const displayedParams = activeType ? activeType.params : genericParams;
+  // When searching by dimensions alone inside Bearing (e.g. 20x35x10 -> 51104), auto-infer bearing variant if archive matches unanimously
+  const inferredBearingVariantFromRefs = useMemo<BearingVariant | null>(() => {
+    if (!isBearingType || selectedBearingVariant) return null;
+    const fromStd = detectedStd ? detectBearingVariantFromText(detectedStd.label) : null;
+    if (fromStd) return fromStd;
+    const fromQ = detectBearingVariantFromText(quickQuery);
+    if (fromQ) return fromQ;
+    const rawId = Number.parseFloat((inputs.ID || '').trim().replace(',', '.'));
+    const rawOd = Number.parseFloat((inputs.OD || '').trim().replace(',', '.'));
+    const rawW = Number.parseFloat((inputs.W || '').trim().replace(',', '.'));
+    if (!Number.isFinite(rawId) || !Number.isFinite(rawOd) || !Number.isFinite(rawW)) return null;
+    const matches = savedRefs.filter(
+      (r) =>
+        r.partTypeId === 'bearing' &&
+        Math.abs((r.values?.ID ?? -1) - rawId) < 0.05 &&
+        Math.abs((r.values?.OD ?? -1) - rawOd) < 0.05 &&
+        Math.abs((r.values?.W ?? -1) - rawW) < 0.05,
+    );
+    if (matches.length === 0) return null;
+    const variants = Array.from(new Set(matches.map((r) => resolveBearingVariantFromRef(r))));
+    return variants.length === 1 ? variants[0] : null;
+  }, [isBearingType, selectedBearingVariant, detectedStd, quickQuery, inputs.ID, inputs.OD, inputs.W, savedRefs]);
+
+  const activeBearingVariant: BearingVariant = isBearingType
+    ? selectedBearingVariant || inferredBearingVariantFromRefs || 'deep_groove'
+    : 'deep_groove';
+  const activeBearingMeta = getBearingVariantMeta(activeBearingVariant);
+  const hasSpecificBearingCue =
+    isBearingType && (!!selectedBearingVariant || !!inferredBearingVariantFromRefs);
+  const effectiveDisplayName = isBearingType
+    ? hasSpecificBearingCue
+      ? activeBearingMeta.label
+      : activeType?.name || 'Bearing (Semua Jenis)'
+    : activeType?.name || '';
+
+  const displayedParams = useMemo(() => {
+    if (!activeType) return genericParams;
+    if (!isBearingType) return activeType.params;
+    const pl = activeBearingMeta.paramLabels;
+    return activeType.params.map((p) => {
+      if (p.key === 'ID') return { ...p, label: pl.ID.label, shortLabel: pl.ID.shortLabel };
+      if (p.key === 'OD') return { ...p, label: pl.OD.label, shortLabel: pl.OD.shortLabel };
+      if (p.key === 'W') return { ...p, label: pl.W.label, shortLabel: pl.W.shortLabel };
+      return p;
+    });
+  }, [activeType, genericParams, isBearingType, activeBearingMeta]);
   const effectiveOrder = activeType ? activeType.dimensionOrder : ['ID', 'OD', 'W'];
 
   const parsePositive = (raw: string | undefined) => {
@@ -644,13 +752,16 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       );
       if (matchedTerm) return rawQ;
     }
+    if (isBearingType && hasSpecificBearingCue) {
+      return activeBearingMeta.label;
+    }
     const cleanFromName = pickCleanAlias(activeType.name);
     if (cleanFromName.length >= 2) return cleanFromName;
     const firstKw = activeType.keywords
       .map((k) => pickCleanAlias(k))
       .find((k) => k.length >= 2);
     return firstKw || activeType.name;
-  }, [activeType, quickQuery, searchSynonyms]);
+  }, [activeType, quickQuery, searchSynonyms, isBearingType, hasSpecificBearingCue, activeBearingMeta]);
 
   // Search results ONLY appear when all required parameters are complete and valid
   const effectiveMatchQuery = useMemo(() => {
@@ -1068,7 +1179,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     const ref: SavedDimensionRef = {
       id: `ref_${activeType.id}_${slug}_${uniqueSuffix}`,
       partTypeId: activeType.id,
-      partTypeName: activeType.name,
+      partTypeName: isBearingType ? activeBearingMeta.label : activeType.name,
       queryKey: queryTuple,
       orderSnapshot: [...activeType.dimensionOrder],
       values: numericVals,
@@ -1192,11 +1303,14 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
       });
     }
 
-    const typeName = targetType?.name || r.partTypeName;
+    const isBrgRef = (targetType?.id || r.partTypeId) === 'bearing';
+    const refVariant = isBrgRef ? resolveBearingVariantFromRef(r) : null;
+    const typeName = refVariant ? getBearingVariantMeta(refVariant).label : targetType?.name || r.partTypeName;
     const cleanTuple = r.queryKey ? r.queryKey.trim() : '';
     const parsedSearchText = cleanTuple ? `${typeName} ${cleanTuple}` : typeName;
 
     setMatchedTypeId(targetType?.id || r.partTypeId);
+    setSelectedBearingVariant(refVariant);
     setQuickQuery(parsedSearchText);
     setInputs(next);
     setRefTitle(r.referenceTitle);
@@ -1366,7 +1480,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
     <div
       ref={scrollContainerRef}
       onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
-      className="flex h-full min-h-0 flex-col gap-2.5 overflow-y-auto overflow-x-hidden pb-16 md:pb-2"
+      className="flex h-full min-h-0 flex-col gap-2.5 overflow-y-auto overflow-x-hidden pb-2"
     >
       {/* Unified search + parameters only — no part selector buttons (#10, #19) */}
       <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
@@ -1406,10 +1520,10 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
           <div className="flex w-full min-w-0 items-center gap-1.5 text-[11px] sm:w-auto sm:shrink-0">
             <select
-              value={activeType?.id || ''}
+              value={isBearingType && selectedBearingVariant ? `bearing::${selectedBearingVariant}` : activeType?.id || ''}
               onChange={(e) => handleSelectRegisteredType(e.target.value)}
               aria-label="Pilih jenis part terdaftar"
-              className="h-9 min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:w-56 sm:flex-none"
+              className="h-9 min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:w-64 sm:flex-none"
             >
               <option value="">Pilih Part Terdaftar...</option>
               <optgroup label="Mekanik">
@@ -1422,6 +1536,18 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   );
                 })}
               </optgroup>
+              {dimensionTypes.some((d) => d.id === 'bearing' || d.template === 'bearing') && (
+                <optgroup label="Jenis Bearing (Skema Spesifik)">
+                  {BEARING_VARIANTS.map((bv) => {
+                    const cnt = bearingVariantCountMap.get(bv.id) || 0;
+                    return (
+                      <option key={bv.id} value={`bearing::${bv.id}`}>
+                        {cnt > 0 ? `• ${bv.label} (${cnt})` : `• ${bv.label}`}
+                      </option>
+                    );
+                  })}
+                </optgroup>
+              )}
               {archiveTypesMeta.elecAll.length > 0 && (
                 <optgroup label="Elektrik">
                   {archiveTypesMeta.elecAll.map((d) => {
@@ -1505,7 +1631,12 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               <span className="inline-flex items-center gap-1">
                 {isElectricalOrGeneric && <Zap className="h-3 w-3 text-amber-500" />}
                 Terdeteksi:{' '}
-                <strong className="text-blue-700 dark:text-blue-300">{activeType.name}</strong>
+                <strong className="text-blue-700 dark:text-blue-300">{effectiveDisplayName}</strong>
+                {isBearingType && hasSpecificBearingCue && (
+                  <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                    ({activeBearingMeta.seriesHint})
+                  </span>
+                )}
               </span>
               <span>·</span>
               {isElectricalOrGeneric ? (
@@ -1559,6 +1690,45 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
         {activeType ? (
           <>
+            {isBearingType && (
+              <div className="mt-2.5 rounded-md border border-slate-200 bg-slate-50/80 p-2 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                    Jenis Bearing Aktif:{' '}
+                    <span className="text-blue-700 dark:text-blue-300">{activeBearingMeta.label}</span>
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {activeBearingMeta.description}
+                  </span>
+                </div>
+                <div className="flex gap-1 overflow-x-auto pb-1">
+                  {BEARING_VARIANTS.map((bv) => {
+                    const active = activeBearingVariant === bv.id;
+                    const cnt = bearingVariantCountMap.get(bv.id) || 0;
+                    return (
+                      <button
+                        key={bv.id}
+                        type="button"
+                        onClick={() => setSelectedBearingVariant(bv.id)}
+                        title={`${bv.label} (${bv.seriesHint})`}
+                        className={`shrink-0 rounded border px-2 py-1 text-[10px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'border-blue-600 bg-blue-600 text-white'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {bv.shortLabel}
+                        {cnt > 0 && (
+                          <span className={`ml-1 font-mono text-[9px] ${active ? 'text-blue-100' : 'text-slate-400'}`}>
+                            {cnt}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div
               className={`mt-2.5 grid grid-cols-1 gap-2.5 ${
                 displayedParams.length >= 4 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'
@@ -1796,6 +1966,14 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
               Part Cocok Otomatis — <span className="font-mono text-blue-700 dark:text-blue-300">{effectiveMatchQuery}</span>{' '}
               <span className="font-mono font-normal text-slate-500">({liveMatches.length} ditemukan)</span>
+              {excludedInvalidCount > 0 && (
+                <span
+                  className="ml-1.5 font-normal text-slate-400 dark:text-slate-500"
+                  title={`${excludedInvalidCount} part berkode non-standar tidak diikutsertakan dalam pencocokan dimensi`}
+                >
+                  · {excludedInvalidCount} non-standar dikecualikan
+                </span>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {/* Filter buttons matching Stok view (#3) */}
@@ -2014,6 +2192,11 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                             <span className="font-semibold text-slate-900 dark:text-slate-100">
                               {r.referenceTitle}
                             </span>
+                            {r.partTypeId === 'bearing' && (
+                              <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[9px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                                {resolveBearingDisplayTypeName(r)}
+                              </span>
+                            )}
                             {isRatingStepUp && (
                               <span className="rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[9px] font-medium text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
                                 +1 tingkat{ratingStepLabel ? ` (${ratingStepLabel})` : ''}
@@ -2304,12 +2487,28 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
             <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
               <div className="mb-1.5 flex items-center justify-between text-xs">
                 <span className="font-display font-semibold text-slate-800 dark:text-slate-100">
-                  Skematik Teknis 2D ({activeType.name})
+                  Skematik Teknis 2D ({effectiveDisplayName})
                 </span>
                 <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                   Skala: {activeScaleObj.label} · SVG
                 </span>
               </div>
+              {isBearingType ? (
+                <BearingSchematicSvg
+                  variant={activeBearingVariant}
+                  idMm={computed.id}
+                  odMm={computed.od}
+                  widthMm={computed.width}
+                  rIn={svgMetrics.rIn}
+                  rOut={svgMetrics.rOut}
+                  crossW={svgMetrics.crossW}
+                  crossH={svgMetrics.crossH}
+                  barPx={svgMetrics.barPx}
+                  barMm={svgMetrics.barMm}
+                  isDark={isDark}
+                  scaleLabel={activeScaleObj.label}
+                />
+              ) : (
               <svg
                 viewBox="0 0 360 220"
                 className="h-56 w-full rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950 sm:h-60"
@@ -2665,12 +2864,13 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                   </text>
                 </g>
               </svg>
+              )}
             </div>
 
             <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
               <div className="mb-1.5 flex items-center justify-between text-xs">
                 <span className="font-display font-semibold text-slate-800 dark:text-slate-100">
-                  Pratinjau 3D Interaktif ({activeType.name})
+                  Pratinjau 3D Interaktif ({effectiveDisplayName})
                 </span>
                 <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                   Skala: {activeScaleObj.label} · WebGL
@@ -2678,6 +2878,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               </div>
               <Part3DViewer
                 template={activeType.template}
+                bearingVariant={activeBearingVariant}
                 idMm={computed.id}
                 odMm={computed.od}
                 widthMm={activeType.template === 'torus' ? computed.cs : computed.width}
@@ -2895,7 +3096,7 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
               .map(([k, v]) => `${k} ${v}`)
               .join(' ');
             const codeText = (r.searchCodes || []).join(' ');
-            return `${r.referenceTitle} ${r.partTypeName} ${r.queryKey} ${r.notes || ''} ${valsText} ${specText} ${codeText}`
+            return `${r.referenceTitle} ${resolveBearingDisplayTypeName(r)} ${r.partTypeName} ${r.queryKey} ${r.notes || ''} ${valsText} ${specText} ${codeText}`
               .toLowerCase()
               .includes(rf);
           });
@@ -2947,8 +3148,8 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
                       </div>
                       <div className="mt-1 font-mono text-[11px] text-blue-700 dark:text-blue-300">
                         {isNumericTuple
-                          ? `${r.partTypeName} · ${r.orderSnapshot.join('×')} = ${r.queryKey.replace(/x/gi, '×')} mm`
-                          : `${r.partTypeName} · ${r.queryKey}`}
+                          ? `${resolveBearingDisplayTypeName(r)} · ${r.orderSnapshot.join('×')} = ${r.queryKey.replace(/x/gi, '×')} mm`
+                          : `${resolveBearingDisplayTypeName(r)} · ${r.queryKey}`}
                       </div>
                       {specPairs.length > 0 && (
                         <div className="mt-1 flex flex-wrap gap-1">
@@ -3189,7 +3390,12 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
       {/* Add New Part Type Modal (#11, #5) */}
       {showAddPart && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Tambah Jenis Part Baru"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs"
+        >
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
               <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -3298,7 +3504,12 @@ export const DimensionFinderView: React.FC<DimensionFinderViewProps> = ({
 
       {/* Custom Parameter Editor Modal for Active Part (#11, #5) */}
       {showParamEditor && activeType && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Parameter Kustom"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs"
+        >
           <div className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
               <div>

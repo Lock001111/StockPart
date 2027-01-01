@@ -198,7 +198,12 @@ export const PartEditModal: React.FC<PartEditModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={initialPart ? 'Edit Sparepart' : 'Tambah Sparepart Baru'}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3"
+    >
       <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800 sm:px-4">
           <h2 className="min-w-0 truncate font-display text-sm font-semibold text-slate-900 dark:text-slate-100">

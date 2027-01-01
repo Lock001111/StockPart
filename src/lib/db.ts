@@ -91,15 +91,15 @@ function openDb(): Promise<IDBDatabase> {
 function reqToPromise<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onerror = () => reject(req.error || new Error('Operasi IndexedDB gagal.'));
   });
 }
 
 function txDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = () => reject(tx.error || new Error('Transaksi IndexedDB gagal.'));
+    tx.onabort = () => reject(tx.error || new Error('Transaksi IndexedDB dibatalkan.'));
   });
 }
 

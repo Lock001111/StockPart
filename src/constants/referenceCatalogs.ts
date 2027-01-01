@@ -1,5 +1,6 @@
 import type { SavedDimensionRef } from '../types';
 import { STANDARD_BEARING_REFS } from './bearingCatalog';
+import { detectBearingVariantFromText, getBearingVariantMeta } from './bearingVariants';
 
 const SEEDED_TS = '2026-12-26T00:00:00.000Z';
 
@@ -588,10 +589,12 @@ export const EXTRA_STANDARD_REFS: SavedDimensionRef[] = [
       .split(/\s*\/\s*/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const variant = detectBearingVariantFromText(`${code} ${family}`) || 'deep_groove';
+    const variantMeta = getBearingVariantMeta(variant);
     return makeRef(
       `brg_ext_${code}`,
       'bearing',
-      'Bearing (Bola Radial)',
+      variantMeta.label,
       `${idMm}x${odMm}x${wMm}`,
       ['ID', 'OD', 'W'],
       { ID: idMm, OD: odMm, W: wMm },

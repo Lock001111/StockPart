@@ -1,4 +1,4 @@
-import { SEED_VERSION } from '../constants/defaults';
+import { DEFAULT_UMUM_MACHINE_NAME, SEED_VERSION } from '../constants/defaults';
 import type { AppMeta, Machine, SparePart } from '../types';
 import {
   decodeBytesSmart,
@@ -59,7 +59,7 @@ export async function loadSeedFromCsv(): Promise<ParsedSeedResult> {
         name: link.isLetterPrefixed
           ? `Unit Subkode ${link.machineCode}`
           : link.machineCode === 'UMUM'
-            ? 'Umum / Tanpa Kode Mesin'
+            ? DEFAULT_UMUM_MACHINE_NAME
             : `Mesin ${link.machineCode}`,
         location: '',
         category: section,

@@ -2,7 +2,12 @@ import ExcelJS from 'exceljs';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
-import { formatSaldoId, formatTimestampId } from '../constants/defaults';
+import {
+  DEFAULT_UMUM_MACHINE_NAME,
+  formatSaldoId,
+  formatTimestampId,
+  normalizePartCategory,
+} from '../constants/defaults';
 import type { ColorRule, ImportColorAuditRow, Machine, OdsColumnKey, SparePart } from '../types';
 import {
   decodeBytesSmart,
@@ -1450,7 +1455,9 @@ export async function parseImportFile(
             prefixLetter: link.prefixLetter,
             name: link.isLetterPrefixed
               ? `Unit Subkode ${link.machineCode}`
-              : `Mesin ${link.machineCode}`,
+              : link.machineCode === 'UMUM'
+                ? DEFAULT_UMUM_MACHINE_NAME
+                : `Mesin ${link.machineCode}`,
             location: '',
             category: section,
             hashtags: [],
@@ -1473,7 +1480,7 @@ export async function parseImportFile(
           saldoRaw,
           lokasi,
           relocationNote: relocationNote || undefined,
-          kategori: cKat >= 0 ? String(row[cKat] || '').trim() || section : section,
+          kategori: normalizePartCategory(cKat >= 0 ? String(row[cKat] || '') : '', section),
           colorKey,
           hashtags:
             cTag >= 0
@@ -1555,7 +1562,9 @@ export async function parseImportFile(
         prefixLetter: link.prefixLetter,
         name: link.isLetterPrefixed
           ? `Unit Subkode ${link.machineCode}`
-          : `Mesin ${link.machineCode}`,
+          : link.machineCode === 'UMUM'
+            ? DEFAULT_UMUM_MACHINE_NAME
+            : `Mesin ${link.machineCode}`,
         location: '',
         category: section === 'SUBKODE' ? 'SUBKODE' : 'SPAREPART',
         hashtags: [],
@@ -1576,7 +1585,7 @@ export async function parseImportFile(
       saldoRaw,
       lokasi,
       relocationNote: relocationNote || undefined,
-      kategori: section === 'SUBKODE' ? 'Subkode' : 'Sparepart',
+      kategori: section,
       colorKey: saldo !== null && saldo > 0 ? 'biru-muda' : 'empty',
       hashtags: [],
       notes: [],

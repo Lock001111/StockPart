@@ -14,6 +14,7 @@ import {
   isLightSwatch,
   normalizeHex6,
 } from '../constants/defaults';
+import { extractDisplayPartCode } from '../lib/codeParser';
 import { computeImportDiff } from '../lib/diffEngine';
 import {
   exportToExcel,
@@ -323,7 +324,12 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Impor dan Ekspor Dokumen"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-xs sm:p-3"
+    >
       <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800 sm:px-5 sm:py-3">
@@ -517,7 +523,9 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                               color: cr ? `#${cr.excelTextHex}` : '#0F172A',
                             }}
                           >
-                            <td className="border border-slate-300 px-2 py-1 font-mono font-semibold">{p.kode}</td>
+                            <td className="border border-slate-300 px-2 py-1 font-mono font-semibold" title={p.kode}>
+                              {extractDisplayPartCode(p.kode)}
+                            </td>
                             <td className="border border-slate-300 px-2 py-1 font-mono">{p.machineCode}</td>
                             <td className="border border-slate-300 px-2 py-1">{m?.location || '-'}</td>
                             <td className="border border-slate-300 px-2 py-1">{p.namaBarang || '-'}</td>
@@ -931,8 +939,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                                   <td className="px-2 py-1.5 font-semibold text-red-700 dark:text-red-400">
                                     Dihapus
                                   </td>
-                                  <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100">
-                                    {item.kode}
+                                  <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100" title={item.kode}>
+                                    {extractDisplayPartCode(item.kode)}
                                   </td>
                                   <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">
                                     {item.namaBarang || '-'}
@@ -957,8 +965,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                                   <td className="px-2 py-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
                                     Part Baru
                                   </td>
-                                  <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100">
-                                    {item.kode}
+                                  <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100" title={item.kode}>
+                                    {extractDisplayPartCode(item.kode)}
                                   </td>
                                   <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">
                                     {item.namaBarang || '-'}
@@ -998,8 +1006,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                                   <td className="px-2 py-1.5 font-semibold text-blue-700 dark:text-blue-400">
                                     Ubah
                                   </td>
-                                  <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100">
-                                    {item.kode}
+                                  <td className="px-2 py-1.5 font-mono text-slate-900 dark:text-slate-100" title={item.kode}>
+                                    {extractDisplayPartCode(item.kode)}
                                   </td>
                                   <td className="px-2 py-1.5 text-slate-800 dark:text-slate-200">
                                     {item.namaBarang || '-'}

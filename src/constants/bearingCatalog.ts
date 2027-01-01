@@ -1,4 +1,5 @@
 import type { SavedDimensionRef } from '../types';
+import { detectBearingVariantFromText, getBearingVariantMeta } from './bearingVariants';
 
 interface BearingCatalogSpec {
   code: string;
@@ -140,16 +141,20 @@ const CATALOG_SPECS: BearingCatalogSpec[] = [
 
 const SEEDED_TIMESTAMP = '2026-12-25T00:00:00.000Z';
 
-export const STANDARD_BEARING_REFS: SavedDimensionRef[] = CATALOG_SPECS.map((spec) => ({
-  id: `ref_std_bearing_${spec.code.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
-  partTypeId: 'bearing',
-  partTypeName: 'Bearing (Bola Radial)',
-  queryKey: `${spec.idMm}x${spec.odMm}x${spec.wMm}`,
-  orderSnapshot: ['ID', 'OD', 'W'],
-  values: { ID: spec.idMm, OD: spec.odMm, W: spec.wMm },
-  searchCodes: [spec.code],
-  source: 'manual',
-  referenceTitle: `${spec.code} — ${spec.family}`,
-  notes: spec.notes,
-  savedAt: SEEDED_TIMESTAMP,
-}));
+export const STANDARD_BEARING_REFS: SavedDimensionRef[] = CATALOG_SPECS.map((spec) => {
+  const variant = detectBearingVariantFromText(`${spec.code} ${spec.family}`) || 'deep_groove';
+  const variantMeta = getBearingVariantMeta(variant);
+  return {
+    id: `ref_std_bearing_${spec.code.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+    partTypeId: 'bearing',
+    partTypeName: variantMeta.label,
+    queryKey: `${spec.idMm}x${spec.odMm}x${spec.wMm}`,
+    orderSnapshot: ['ID', 'OD', 'W'],
+    values: { ID: spec.idMm, OD: spec.odMm, W: spec.wMm },
+    searchCodes: [spec.code],
+    source: 'manual',
+    referenceTitle: `${spec.code} — ${spec.family}`,
+    notes: spec.notes,
+    savedAt: SEEDED_TIMESTAMP,
+  };
+});

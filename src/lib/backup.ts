@@ -1,3 +1,4 @@
+import { isPlainObject, MAX_SYNC_BUNDLE_BYTES, safeJsonParse } from './safeData';
 import type {
   AppMeta,
   AppSettings,
@@ -15,7 +16,7 @@ export function buildBackupBundle(params: {
   machines: Machine[];
   dimensionRefs: SavedDimensionRef[];
   partOverrides: PartOverride[];
-  settings: AppSettings;
+  settings?: Partial<AppSettings>;
   meta: AppMeta;
 }): SyncBundle {
   return {
@@ -74,9 +75,18 @@ export function downloadBackupBundle(bundle: SyncBundle, customName?: string): v
 }
 
 export async function parseBackupFile(file: File): Promise<SyncBundle> {
+  if (file.size > MAX_SYNC_BUNDLE_BYTES) {
+    throw new Error('Ukuran file backup melebihi batas aman (maks. 50 MB).');
+  }
   const text = await file.text();
-  const parsed = JSON.parse(text) as Partial<SyncBundle>;
-  if (!parsed || !Array.isArray(parsed.parts) || !Array.isArray(parsed.machines)) {
+  const parsed = safeJsonParse<Partial<SyncBundle>>(text);
+  if (
+    !isPlainObject(parsed) ||
+    !Array.isArray(parsed.parts) ||
+    !Array.isArray(parsed.machines) ||
+    !parsed.parts.every(isPlainObject) ||
+    !parsed.machines.every(isPlainObject)
+  ) {
     throw new Error('Format file backup tidak valid. Pilih file .gudangpart.json atau .json hasil backup aplikasi ini.');
   }
   return {
